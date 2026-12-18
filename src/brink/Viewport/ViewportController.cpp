@@ -101,9 +101,9 @@ void ViewportController::Initialize(
     m_tracker.MinScale(kMinZoom);
     m_tracker.MaxScale(kMaxZoom);
 
-    // Fluid legacy-Edge-like inertia decay (fraction of velocity decayed per second: lower = silkier glide).
-    m_tracker.PositionInertiaDecayRate(float3{ 0.965f, 0.965f, 0.965f });
-    m_tracker.ScaleInertiaDecayRate(0.97f);
+    // Fluid legacy-Edge-like inertia decay (0..1; closer to 1 stops faster, lower glides longer).
+    m_tracker.PositionInertiaDecayRate(float3{ 0.945f, 0.945f, 0.945f });
+    m_tracker.ScaleInertiaDecayRate(0.96f);
 
     m_tracker.TryUpdateScale(m_state.zoom, float3{ 0.0f, 0.0f, 0.0f });
 
@@ -113,8 +113,10 @@ void ViewportController::Initialize(
     m_source.ScaleSourceMode(interactions::InteractionSourceMode::EnabledWithInertia);
     m_source.PositionXChainingMode(interactions::InteractionChainingMode::Never);
     m_source.PositionYChainingMode(interactions::InteractionChainingMode::Never);
+    // CapableTouchpadOnly routes touchscreen & Precision Touchpad to InteractionTracker while
+    // letting discrete mouse wheel hit OnPointerWheelChanged for velocity-accelerated scrolling.
     m_source.ManipulationRedirectionMode(
-        interactions::VisualInteractionSourceRedirectionMode::CapableTouchpadAndPointerWheel);
+        interactions::VisualInteractionSourceRedirectionMode::CapableTouchpadOnly);
     m_source.IsPositionXRailsEnabled(false);
     m_source.IsPositionYRailsEnabled(false);
 
@@ -147,47 +149,10 @@ void ViewportController::UpdateBounds()
     const float maxX = std::max(0.0f, m_contentWidthPt * m_state.zoom - m_state.viewportWidthDip);
     const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
 
-    // Allow elastic overscroll into blank margin above Page 1 and below the last page;
-    // ConfigureOverscrollSprings() pulls the viewport smoothly back to [0, maxY].
-    m_tracker.MinPosition(float3{ 0.0f, -kOverscrollDip, 0.0f });
-    m_tracker.MaxPosition(float3{ maxX, maxY + kOverscrollDip, 0.0f });
-    ConfigureOverscrollSprings(maxY);
-}
-
-void ViewportController::ConfigureOverscrollSprings(float maxY)
-{
-    if (!m_tracker || !m_compositor)
-    {
-        return;
-    }
-
-    // Top overscroll bounce-back spring: if resting above 0, carry velocity into blank space
-    // and elastically settle back onto Page 1 (Y = 0).
-    auto topCondition = m_compositor.CreateExpressionAnimation(L"this.Target.NaturalRestingPosition.Y < 0.0");
-    auto topSpring = m_compositor.CreateSpringScalarAnimation();
-    topSpring.FinalValue(0.0f);
-    topSpring.DampingRatio(0.82f);
-    topSpring.Period(std::chrono::milliseconds(90));
-    auto topModifier = interactions::InteractionTrackerInertiaNaturalMotion::Create(m_compositor);
-    topModifier.Condition(topCondition);
-    topModifier.NaturalMotion(topSpring);
-
-    // Bottom overscroll bounce-back spring: if resting past maxY, carry velocity into blank space
-    // and elastically settle back onto the last page (Y = maxY).
-    auto bottomCondition = m_compositor.CreateExpressionAnimation(L"this.Target.NaturalRestingPosition.Y > maxY");
-    bottomCondition.SetScalarParameter(L"maxY", maxY);
-    auto bottomSpring = m_compositor.CreateSpringScalarAnimation();
-    bottomSpring.FinalValue(maxY);
-    bottomSpring.DampingRatio(0.82f);
-    bottomSpring.Period(std::chrono::milliseconds(90));
-    auto bottomModifier = interactions::InteractionTrackerInertiaNaturalMotion::Create(m_compositor);
-    bottomModifier.Condition(bottomCondition);
-    bottomModifier.NaturalMotion(bottomSpring);
-
-    std::vector<interactions::InteractionTrackerInertiaModifier> modifiers;
-    modifiers.push_back(topModifier);
-    modifiers.push_back(bottomModifier);
-    m_tracker.ConfigurePositionYInertiaModifiers(modifiers);
+    // InteractionTracker natively provides rubber-band resistance and elastic bounce-back
+    // when Position temporarily overshoots [MinPosition, MaxPosition] during Interacting/Inertia.
+    m_tracker.MinPosition(float3{ 0.0f, 0.0f, 0.0f });
+    m_tracker.MaxPosition(float3{ maxX, maxY, 0.0f });
 }
 
 float ViewportController::ClampScrollX(float x, float zoom) const noexcept
@@ -461,8 +426,8 @@ void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*
 {
     m_state.isInteracting = true;
 
-    // Consecutive fast touch/touchpad swipe acceleration:
-    // When flicking repeatedly in the same direction within 800ms, smoothly ramp up velocity
+    // Consecutive fast touchscreen & Precision Touchpad swipe acceleration:
+    // When flicking repeatedly in the same direction within 900ms, smoothly ramp up velocity
     // so you can rocket across long PDFs with natural momentum.
     if (m_canBoostNextInertia && m_tracker)
     {
@@ -470,7 +435,7 @@ void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*
         const float vy = velocityPxPerSec.y;
         const float absVy = std::abs(vy);
 
-        if (absVy > 350.0f)
+        if (absVy > 150.0f)
         {
             const auto now = std::chrono::steady_clock::now();
             const int sign = (vy > 0.0f) ? 1 : -1;
@@ -478,9 +443,9 @@ void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*
                 ? std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastFlingTime).count()
                 : 10000LL;
 
-            if (sign == m_lastFlingSign && elapsedMs <= 850)
+            if (sign == m_lastFlingSign && elapsedMs <= 900)
             {
-                m_flingStreak = std::min(5.0f, m_flingStreak + 1.0f);
+                m_flingStreak = std::min(6.0f, m_flingStreak + 1.0f);
             }
             else
             {
@@ -492,8 +457,8 @@ void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*
 
             if (m_flingStreak >= 1.0f)
             {
-                // Swipe 2: 1.55x, Swipe 3: 2.10x, Swipe 4: 2.65x, Swipe 5: 3.20x, Swipe 6: 3.75x
-                const float extraFactor = 0.55f * m_flingStreak;
+                // Progressive acceleration on consecutive swipes (1.65x -> 2.45x -> 3.40x -> 4.50x -> 5.75x -> 7.15x)
+                const float extraFactor = 0.65f * m_flingStreak + 0.075f * m_flingStreak * m_flingStreak;
                 const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
                 // Only boost when we are not already overscrolling past the edge we're heading toward.
                 const bool headingIntoTopEdge = (vy < 0.0f && m_state.scrollY <= 0.0f);

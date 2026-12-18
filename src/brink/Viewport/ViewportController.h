@@ -62,10 +62,7 @@ public:
 private:
     struct TrackerOwner;
 
-    static constexpr float kOverscrollDip = 180.0f;
-
     void UpdateBounds();
-    void ConfigureOverscrollSprings(float maxY);
     float ClampScrollX(float x, float zoom) const noexcept;
     float ClampScrollY(float y, float zoom) const noexcept;
 
