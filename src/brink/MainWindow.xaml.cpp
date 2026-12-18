@@ -125,8 +125,12 @@ MainWindow::MainWindow()
         }
         if (!args.Visible())
         {
-            // Free GPU tile textures when minimized so background RAM drops immediately (0% CPU).
+            // Free GPU tile textures and trim D3D11 driver pool when minimized (0% CPU).
             m_renderer->ReleaseGpuResources();
+            if (m_graphics)
+            {
+                m_graphics->Trim();
+            }
         }
         else if (m_canvasReady)
         {
@@ -202,7 +206,12 @@ void MainWindow::OnCanvasLoaded(IInspectable const&, RoutedEventArgs const&)
 
     m_viewport->Initialize(canvas, [this](const ::brink::ViewportState& state, bool settled)
     {
-        m_renderer->ScheduleVisibleTiles(state, settled);
+        const size_t freedBytes = m_renderer->ScheduleVisibleTiles(state, settled);
+        if (freedBytes >= 16ull * 1024ull * 1024ull && m_graphics)
+        {
+            // Release freed D3D11/iGPU driver texture pool back to Windows after big jumps.
+            m_graphics->Trim();
+        }
         UpdateStatusText();
         RequestRender();
     });

@@ -24,6 +24,7 @@ public:
 
     bool Initialize(winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel const& panel);
     bool Resize(uint32_t widthPx, uint32_t heightPx, float dpiScale);
+    void Trim();
     void Shutdown();
 
     bool IsReady() const noexcept { return m_swapChain != nullptr && m_d2dContext != nullptr; }

@@ -263,11 +263,12 @@ void TileRenderer::EvictTileCacheIfNeeded()
     }
 }
 
-void TileRenderer::PruneDistantPages(uint32_t firstVisible, uint32_t lastVisible)
+size_t TileRenderer::PruneDistantPages(uint32_t firstVisible, uint32_t lastVisible)
 {
     // Spatial distance-window pruning (event-driven on settle, zero background timers / 0% idle CPU):
     // Immediately frees crisp tiles & low-res previews from random checkpoint pages far away
     // while keeping a fast local reading window around the current viewport.
+    size_t freedBytes = 0;
     const uint32_t tileKeepStart = (firstVisible >= kSpatialTileKeepRadius) ? (firstVisible - kSpatialTileKeepRadius) : 0;
     const uint32_t tileKeepEnd = lastVisible + kSpatialTileKeepRadius;
 
@@ -277,6 +278,7 @@ void TileRenderer::PruneDistantPages(uint32_t firstVisible, uint32_t lastVisible
         const bool staleScale = (m_activeScaleBucket > 0 && it->key.scaleBucket != m_activeScaleBucket);
         if (outOfWindow || staleScale)
         {
+            freedBytes += it->bytes;
             m_tileGpuBytes = (m_tileGpuBytes >= it->bytes) ? (m_tileGpuBytes - it->bytes) : 0;
             m_tileMap.erase(it->key);
             it = m_tileLru.erase(it);
@@ -294,6 +296,7 @@ void TileRenderer::PruneDistantPages(uint32_t firstVisible, uint32_t lastVisible
     {
         if (it->pageIndex < lowKeepStart || it->pageIndex > lowKeepEnd)
         {
+            freedBytes += it->bytes;
             m_lowResGpuBytes = (m_lowResGpuBytes >= it->bytes) ? (m_lowResGpuBytes - it->bytes) : 0;
             m_lowResMap.erase(it->pageIndex);
             it = m_lowResLru.erase(it);
@@ -303,13 +306,15 @@ void TileRenderer::PruneDistantPages(uint32_t firstVisible, uint32_t lastVisible
             ++it;
         }
     }
+
+    return freedBytes;
 }
 
-void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExactScale)
+size_t TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExactScale)
 {
     if (m_pages.empty() || vp.viewportWidthDip <= 0.0f || vp.viewportHeightDip <= 0.0f)
     {
-        return;
+        return 0;
     }
 
     const float zoom = std::max(0.05f, vp.zoom);
@@ -386,14 +391,15 @@ void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExact
     {
         if (vp.isFastScrolling)
         {
-            return;
+            return 0;
         }
         if (vp.isInteracting && scaleChanging && !scaleDiverged)
         {
-            return;
+            return 0;
         }
     }
 
+    size_t freedBytes = 0;
     if (scaleBucket != m_activeScaleBucket || forceExactScale)
     {
         // On scale change OR settled viewport, bump generation and clear stale pending flags
@@ -405,7 +411,7 @@ void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExact
 
         if (forceExactScale)
         {
-            PruneDistantPages(firstVisible, lastVisible);
+            freedBytes = PruneDistantPages(firstVisible, lastVisible);
         }
     }
 
@@ -485,6 +491,8 @@ void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExact
             schedulePageTiles(firstVisible - 1, true, RenderPriority::Prefetch);
         }
     }
+
+    return freedBytes;
 }
 
 void TileRenderer::EnsureBrushes(GraphicsDevice& gfx)

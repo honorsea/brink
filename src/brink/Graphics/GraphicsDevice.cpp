@@ -21,6 +21,20 @@ bool GraphicsDevice::Initialize(winrt::Microsoft::UI::Xaml::Controls::SwapChainP
     return CreateSwapChain(16, 16, 1.0f);
 }
 
+void GraphicsDevice::Trim()
+{
+    if (!m_d3dDevice)
+    {
+        return;
+    }
+
+    winrt::com_ptr<IDXGIDevice3> dxgiDevice3;
+    if (SUCCEEDED(m_d3dDevice->QueryInterface(IID_PPV_ARGS(dxgiDevice3.put()))))
+    {
+        dxgiDevice3->Trim();
+    }
+}
+
 void GraphicsDevice::Shutdown()
 {
     if (m_d2dContext)

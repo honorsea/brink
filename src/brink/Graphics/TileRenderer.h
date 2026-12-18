@@ -76,7 +76,8 @@ public:
     void OnTileReady(GraphicsDevice& gfx, TileResult&& result);
 
     // Request Pass 1 + Pass 2 tiles for the current viewport (respecting gesture isolation).
-    void ScheduleVisibleTiles(const ViewportState& vp, bool forceExactScale);
+    // Returns bytes freed by spatial-window pruning (caller may call GraphicsDevice::Trim() if large).
+    size_t ScheduleVisibleTiles(const ViewportState& vp, bool forceExactScale);
 
     // Event-driven render pass onto the GraphicsDevice's Direct2D context.
     void Render(GraphicsDevice& gfx, const ViewportState& vp);
@@ -105,7 +106,7 @@ private:
 
     void EvictLowResCacheIfNeeded();
     void EvictTileCacheIfNeeded();
-    void PruneDistantPages(uint32_t firstVisible, uint32_t lastVisible);
+    size_t PruneDistantPages(uint32_t firstVisible, uint32_t lastVisible);
     void SyncDeviceGeneration(GraphicsDevice& gfx);
     winrt::com_ptr<ID2D1Bitmap1> UploadBitmap(GraphicsDevice& gfx, const PixelBuffer& pixels);
     void EnsureBrushes(GraphicsDevice& gfx);
