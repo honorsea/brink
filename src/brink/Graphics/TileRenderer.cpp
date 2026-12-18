@@ -66,10 +66,11 @@ void TileRenderer::ReleaseGpuResources()
     m_lowResLru.clear();
     m_lowResMap.clear();
     m_lowResPending.clear();
+    m_lowResGpuBytes = 0;
     m_tileLru.clear();
     m_tileMap.clear();
     m_tilePending.clear();
-    m_gpuCacheBytes = 0;
+    m_tileGpuBytes = 0;
 
     m_brushOwner = nullptr;
     m_paperBrush = nullptr;
@@ -168,16 +169,16 @@ void TileRenderer::OnLowResReady(GraphicsDevice& gfx, LowResResult&& result)
     auto existing = m_lowResMap.find(result.pageIndex);
     if (existing != m_lowResMap.end())
     {
-        m_gpuCacheBytes = (m_gpuCacheBytes >= existing->second->bytes) ? (m_gpuCacheBytes - existing->second->bytes) : 0;
+        m_lowResGpuBytes = (m_lowResGpuBytes >= existing->second->bytes) ? (m_lowResGpuBytes - existing->second->bytes) : 0;
         m_lowResLru.erase(existing->second);
         m_lowResMap.erase(existing);
     }
 
     m_lowResLru.push_front(CachedLowRes{ result.pageIndex, std::move(bitmap), bytes });
     m_lowResMap[result.pageIndex] = m_lowResLru.begin();
-    m_gpuCacheBytes += bytes;
+    m_lowResGpuBytes += bytes;
 
-    EvictGpuCacheIfNeeded();
+    EvictLowResCacheIfNeeded();
 }
 
 void TileRenderer::OnTileReady(GraphicsDevice& gfx, TileResult&& result)
@@ -201,7 +202,7 @@ void TileRenderer::OnTileReady(GraphicsDevice& gfx, TileResult&& result)
     auto existing = m_tileMap.find(result.key);
     if (existing != m_tileMap.end())
     {
-        m_gpuCacheBytes = (m_gpuCacheBytes >= existing->second->bytes) ? (m_gpuCacheBytes - existing->second->bytes) : 0;
+        m_tileGpuBytes = (m_tileGpuBytes >= existing->second->bytes) ? (m_tileGpuBytes - existing->second->bytes) : 0;
         m_tileLru.erase(existing->second);
         m_tileMap.erase(existing);
     }
@@ -214,29 +215,51 @@ void TileRenderer::OnTileReady(GraphicsDevice& gfx, TileResult&& result)
         result.pixels.height
     });
     m_tileMap[result.key] = m_tileLru.begin();
-    m_gpuCacheBytes += bytes;
+    m_tileGpuBytes += bytes;
 
-    EvictGpuCacheIfNeeded();
+    EvictTileCacheIfNeeded();
 }
 
-void TileRenderer::EvictGpuCacheIfNeeded()
+void TileRenderer::EvictLowResCacheIfNeeded()
 {
-    // First evict least-recently-used Pass 2 tiles.
-    while (m_gpuCacheBytes > kMaxGpuCacheBytes && !m_tileLru.empty())
-    {
-        const auto& victim = m_tileLru.back();
-        m_gpuCacheBytes = (m_gpuCacheBytes >= victim.bytes) ? (m_gpuCacheBytes - victim.bytes) : 0;
-        m_tileMap.erase(victim.key);
-        m_tileLru.pop_back();
-    }
-
-    // If still over budget, evict oldest Pass 1 low-res pages.
-    while (m_gpuCacheBytes > kMaxGpuCacheBytes && m_lowResLru.size() > 8)
+    while (m_lowResGpuBytes > kMaxLowResGpuBytes && m_lowResLru.size() > 8)
     {
         const auto& victim = m_lowResLru.back();
-        m_gpuCacheBytes = (m_gpuCacheBytes >= victim.bytes) ? (m_gpuCacheBytes - victim.bytes) : 0;
+        m_lowResGpuBytes = (m_lowResGpuBytes >= victim.bytes) ? (m_lowResGpuBytes - victim.bytes) : 0;
         m_lowResMap.erase(victim.pageIndex);
         m_lowResLru.pop_back();
+    }
+}
+
+void TileRenderer::EvictTileCacheIfNeeded()
+{
+    // First prefer evicting tiles from stale zoom scale buckets so zoom changes stay lean.
+    if (m_tileGpuBytes > kMaxTileGpuBytes && m_activeScaleBucket > 0)
+    {
+        for (auto it = m_tileLru.rbegin(); it != m_tileLru.rend() && m_tileGpuBytes > kMaxTileGpuBytes; )
+        {
+            if (it->key.scaleBucket != m_activeScaleBucket)
+            {
+                m_tileGpuBytes = (m_tileGpuBytes >= it->bytes) ? (m_tileGpuBytes - it->bytes) : 0;
+                m_tileMap.erase(it->key);
+                auto fwd = std::next(it).base();
+                fwd = m_tileLru.erase(fwd);
+                it = std::make_reverse_iterator(fwd);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
+
+    // Then evict least-recently-used crisp tiles from off-screen pages.
+    while (m_tileGpuBytes > kMaxTileGpuBytes && !m_tileLru.empty())
+    {
+        const auto& victim = m_tileLru.back();
+        m_tileGpuBytes = (m_tileGpuBytes >= victim.bytes) ? (m_tileGpuBytes - victim.bytes) : 0;
+        m_tileMap.erase(victim.key);
+        m_tileLru.pop_back();
     }
 }
 
@@ -308,18 +331,20 @@ void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExact
     }
 
     // Gesture Isolation: during active pan/zoom or intermediate tracker frames,
-    // only request new crisp tiles if scale diverges > 20% or when settled (forceExactScale).
+    // only request new crisp tiles if scale diverges > 20%, or when settled (forceExactScale / !isInteracting).
     const bool scaleDiverged = (m_lastRasterPixelScale <= 0.0f) ||
         (std::abs(pixelScale - m_lastRasterPixelScale) / m_lastRasterPixelScale > 0.20f);
 
-    if (!forceExactScale && !scaleDiverged)
+    if (!forceExactScale && vp.isInteracting && !scaleDiverged)
     {
         return;
     }
 
     const uint32_t scaleBucket = MakeScaleBucket(pixelScale);
-    if (scaleBucket != m_activeScaleBucket)
+    if (scaleBucket != m_activeScaleBucket || forceExactScale)
     {
+        // On scale change OR settled viewport, bump generation and clear stale pending flags
+        // so every missing visible crisp tile is guaranteed to be rasterized cleanly.
         m_generation = m_worker.BumpGeneration();
         m_tilePending.clear();
         m_activeScaleBucket = scaleBucket;

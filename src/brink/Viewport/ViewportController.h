@@ -87,10 +87,12 @@ private:
     int m_lastWheelSign = 0;
     float m_wheelStreak = 0.0f;
 
-    // Consecutive touch/touchpad fling acceleration state
+    // Consecutive touch/touchpad fling acceleration ("gas pedal" velocity stacking)
+    std::chrono::steady_clock::time_point m_interactStartTime{};
     std::chrono::steady_clock::time_point m_lastFlingTime{};
     int m_lastFlingSign = 0;
     float m_flingStreak = 0.0f;
+    float m_cruiseVelocityY = 0.0f;
     bool m_canBoostNextInertia = false;
 };
 

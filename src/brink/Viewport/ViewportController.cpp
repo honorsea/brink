@@ -102,7 +102,7 @@ void ViewportController::Initialize(
     m_tracker.MaxScale(kMaxZoom);
 
     // Fluid legacy-Edge-like inertia decay (0..1; closer to 1 stops faster, lower glides longer).
-    m_tracker.PositionInertiaDecayRate(float3{ 0.94f, 0.94f, 0.94f });
+    m_tracker.PositionInertiaDecayRate(float3{ 0.92f, 0.92f, 0.92f });
     m_tracker.ScaleInertiaDecayRate(0.96f);
 
     // Bind MinPosition and MaxPosition on the compositor thread directly to tracker.Scale so
@@ -355,6 +355,8 @@ void ViewportController::CancelInertia()
         return;
     }
     m_wheelAnimating = false;
+    m_cruiseVelocityY = 0.0f;
+    m_flingStreak = 0.0f;
     m_tracker.TryUpdatePosition(m_tracker.Position());
 }
 
@@ -422,18 +424,19 @@ void ViewportController::OnPointerWheelChanged(
 
         if (sign != m_lastWheelSign)
         {
-            // Instant reversal feels crisp without fighting old momentum.
+            // Instant reversal engages brakes cleanly without fighting old momentum.
             CancelInertia();
             m_wheelStreak = 0.0f;
         }
-        else if (elapsedMs <= 280)
+        else if (elapsedMs <= 320)
         {
-            // Rapid consecutive wheel notches ramp up momentum smoothly.
-            m_wheelStreak = std::min(10.0f, m_wheelStreak + 1.0f);
+            // Rapid consecutive wheel notches stack velocity like a gas pedal.
+            m_wheelStreak = std::min(16.0f, m_wheelStreak + 1.0f);
         }
         else
         {
-            m_wheelStreak = std::max(0.0f, m_wheelStreak - 2.5f);
+            m_wheelStreak = std::max(0.0f, m_wheelStreak - 3.0f);
+            m_cruiseVelocityY *= 0.25f;
         }
 
         m_lastWheelTime = now;
@@ -441,12 +444,14 @@ void ViewportController::OnPointerWheelChanged(
 
         const float notches = static_cast<float>(delta) / 120.0f;
         const float docScale = DocumentAccelScale();
-        // Single notch is always calm/precise (~1.0x). Rapid flicking scales smoothly with
-        // document length so short PDFs stay precise while 500-page PDFs fly when spun fast.
-        const float streakNorm = m_wheelStreak;
-        const float accel = 1.0f + (0.30f + 0.14f * docScale) * streakNorm +
-                            (0.03f * docScale) * streakNorm * streakNorm;
-        const float velocity = -notches * 420.0f * accel;
+        // Single notch is always calm/precise (~1.0x). Sustained rapid wheel spinning
+        // compounds speed smoothly on long PDFs while staying controlled on short PDFs.
+        const float s = m_wheelStreak;
+        const float accel = 1.0f + (0.28f + 0.22f * docScale) * s +
+                            (0.055f * docScale) * s * s;
+        const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
+        const float maxImpulse = std::max(8000.0f, maxY * 0.9f);
+        const float velocity = std::clamp(-notches * 420.0f * accel, -maxImpulse, maxImpulse);
 
         m_wheelAnimating = false;
         if (shiftDown || props.IsHorizontalMouseWheel())
@@ -482,65 +487,88 @@ void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*
 {
     m_state.isInteracting = true;
 
-    // Document-length-adaptive consecutive touchscreen & Precision Touchpad swipe acceleration:
-    // - Short documents (<= 8 screens): calm, precise scrolling (mild boost only).
-    // - Long documents (e.g. 500-page textbooks): single swipes stay normal/precise, while
-    //   consecutive rapid flicks in the same direction within 950ms ramp up strongly so you
-    //   can traverse hundreds of pages in a few quick swipes.
+    // "Gas-pedal" velocity stacking for touchscreen & Precision Touchpad:
+    // InteractionTracker resets its internal velocity to 0 whenever a finger touches down for the
+    // next swipe. To let speed genuinely build like stepping on a car's gas pedal, we retain a
+    // decayed rolling cruise speed (m_cruiseVelocityY) across consecutive same-direction flicks
+    // and stack each new flick on top of it, scaled by document length so short docs stay calm
+    // and precise while 500-page docs rocket across pages (and rebound elastically at the ends!).
     if (m_canBoostNextInertia && m_tracker)
     {
         m_canBoostNextInertia = false;
         const float vy = velocityPxPerSec.y;
         const float absVy = std::abs(vy);
+        const auto now = std::chrono::steady_clock::now();
+        const auto touchDurationMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - m_interactStartTime).count();
 
-        if (absVy > 150.0f)
+        // A slow, deliberate drag-and-release acts as a brake (precise reading).
+        const bool deliberateStop = (absVy < 120.0f) || (touchDurationMs > 380 && absVy < 420.0f);
+        if (deliberateStop)
         {
-            const auto now = std::chrono::steady_clock::now();
-            const int sign = (vy > 0.0f) ? 1 : -1;
-            const auto elapsedMs = (m_lastFlingSign != 0)
-                ? std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastFlingTime).count()
-                : 10000LL;
+            m_cruiseVelocityY = 0.0f;
+            m_flingStreak = 0.0f;
+            m_lastFlingSign = 0;
+            return;
+        }
 
-            if (sign == m_lastFlingSign && elapsedMs <= 950)
+        const int sign = (vy > 0.0f) ? 1 : -1;
+        const auto elapsedMs = (m_lastFlingSign != 0)
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastFlingTime).count()
+            : 10000LL;
+
+        const bool sameDirectionChain = (sign == m_lastFlingSign && elapsedMs <= 1150);
+
+        if (sameDirectionChain)
+        {
+            m_flingStreak = std::min(12.0f, m_flingStreak + 1.0f);
+
+            const float dtSec = std::clamp(static_cast<float>(elapsedMs) / 1000.0f, 0.02f, 1.2f);
+            // Retain momentum across consecutive flicks (flywheel effect).
+            const float carried = m_cruiseVelocityY * std::exp(-1.15f * dtSec);
+
+            const float docScale = DocumentAccelScale();
+            float targetVy = vy;
+            if (docScale <= 0.01f)
             {
-                m_flingStreak = std::min(7.0f, m_flingStreak + 1.0f);
+                // Short document (<= 8 screens): gentle, precise feel.
+                targetVy = carried * 0.35f + vy * 1.15f;
             }
             else
             {
-                m_flingStreak = 0.0f;
+                // Long document: stack carried speed + escalating gas-pedal push.
+                const float carryRatio = std::min(0.95f, 0.75f + 0.03f * docScale);
+                const float gasMultiplier = 1.0f + (0.38f * docScale) * m_flingStreak;
+                targetVy = carried * carryRatio + vy * gasMultiplier;
             }
 
+            const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
+            const float maxSpeed = std::max(12000.0f, maxY * 1.8f);
+            targetVy = std::clamp(targetVy, -maxSpeed, maxSpeed);
+
+            const bool headingIntoTopEdge = (vy < 0.0f && m_state.scrollY <= 0.0f);
+            const bool headingIntoBottomEdge = (vy > 0.0f && m_state.scrollY >= maxY);
+
+            m_cruiseVelocityY = targetVy;
             m_lastFlingTime = now;
             m_lastFlingSign = sign;
 
-            if (m_flingStreak >= 1.0f)
+            if (!headingIntoTopEdge && !headingIntoBottomEdge)
             {
-                const float docScale = DocumentAccelScale();
-                const float s = m_flingStreak;
-                // Short doc (docScale=0): 1.5x -> 2.1x -> 2.8x (gentle & precise).
-                // 500-page doc (docScale=6.5): 3.4x -> 8.6x -> 17.5x -> 31x -> 50x -> 75x -> 108x!
-                const float extraFactor =
-                    (0.50f + 0.25f * docScale) * s +
-                    (0.08f + 0.24f * docScale) * s * s +
-                    (0.025f * docScale) * s * s * s;
-
-                const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
-                const bool headingIntoTopEdge = (vy < 0.0f && m_state.scrollY <= 0.0f);
-                const bool headingIntoBottomEdge = (vy > 0.0f && m_state.scrollY >= maxY);
-
-                if (!headingIntoTopEdge && !headingIntoBottomEdge)
+                const float extraVy = targetVy - vy;
+                if (std::abs(extraVy) > 50.0f)
                 {
-                    // Cap added velocity so a single flick never teleports blindly past > 55% of doc height.
-                    const float maxExtraVel = std::max(6000.0f, maxY * 1.4f);
-                    const float extraVy = std::clamp(vy * extraFactor, -maxExtraVel, maxExtraVel);
                     m_tracker.TryUpdatePositionWithAdditionalVelocity(float3{ 0.0f, extraVy, 0.0f });
                 }
             }
         }
         else
         {
+            // First swipe from rest (or direction reversal): 1.0x natural & exact.
             m_flingStreak = 0.0f;
-            m_lastFlingSign = 0;
+            m_cruiseVelocityY = vy;
+            m_lastFlingTime = now;
+            m_lastFlingSign = sign;
         }
     }
 }
@@ -550,13 +578,16 @@ void ViewportController::HandleStateEntered(bool interacting, bool settled)
     m_state.isInteracting = interacting;
     if (interacting && !settled)
     {
-        // A new user interaction started — arm fling boost for when they release into inertia.
+        // A new user interaction started — arm fling boost and record finger-down time.
         m_canBoostNextInertia = true;
+        m_interactStartTime = std::chrono::steady_clock::now();
     }
     if (settled)
     {
         m_wheelAnimating = false;
         m_canBoostNextInertia = false;
+        m_cruiseVelocityY = 0.0f;
+        m_flingStreak = 0.0f;
     }
     if (m_onChanged && settled)
     {

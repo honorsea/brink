@@ -42,7 +42,9 @@ class TileRenderer
 public:
     static constexpr uint32_t kTileSizePx = 512;
     static constexpr uint32_t kLowResMaxDimPx = 512;
-    static constexpr size_t kMaxGpuCacheBytes = 220ull * 1024ull * 1024ull; // 220 MB GPU budget
+    // Separate budgets so Pass 1 low-res thumbnails can NEVER starve Pass 2 crisp tiles.
+    static constexpr size_t kMaxLowResGpuBytes = 40ull * 1024ull * 1024ull;  // ~50 low-res pages
+    static constexpr size_t kMaxTileGpuBytes = 160ull * 1024ull * 1024ull;   // ~160 crisp 512x512 tiles
     static constexpr float kPageGapPt = 16.0f;
     static constexpr float kHorizontalMarginPt = 24.0f;
     static constexpr float kVerticalMarginPt = 24.0f;
@@ -76,7 +78,7 @@ public:
     // Release all GPU textures (e.g. on device reset or background tab switch).
     void ReleaseGpuResources();
 
-    size_t GpuCacheBytes() const noexcept { return m_gpuCacheBytes; }
+    size_t GpuCacheBytes() const noexcept { return m_lowResGpuBytes + m_tileGpuBytes; }
 
 private:
     struct CachedTile
@@ -95,7 +97,8 @@ private:
         size_t bytes = 0;
     };
 
-    void EvictGpuCacheIfNeeded();
+    void EvictLowResCacheIfNeeded();
+    void EvictTileCacheIfNeeded();
     void SyncDeviceGeneration(GraphicsDevice& gfx);
     winrt::com_ptr<ID2D1Bitmap1> UploadBitmap(GraphicsDevice& gfx, const PixelBuffer& pixels);
     void EnsureBrushes(GraphicsDevice& gfx);
@@ -112,17 +115,17 @@ private:
     float m_lastRasterPixelScale = 0.0f;
     uint32_t m_activeScaleBucket = 0;
 
-    // Pass 1: Low-res full-page cache (LRU)
+    // Pass 1: Low-res full-page cache (LRU, dedicated 40 MB budget)
     std::list<CachedLowRes> m_lowResLru;
     std::unordered_map<uint32_t, std::list<CachedLowRes>::iterator> m_lowResMap;
     std::unordered_set<uint32_t> m_lowResPending;
+    size_t m_lowResGpuBytes = 0;
 
-    // Pass 2: 512x512 crisp tile cache (LRU)
+    // Pass 2: 512x512 crisp tile cache (LRU, dedicated 160 MB budget)
     std::list<CachedTile> m_tileLru;
     std::unordered_map<TileKey, std::list<CachedTile>::iterator, TileKeyHash> m_tileMap;
     std::unordered_set<TileKey, TileKeyHash> m_tilePending;
-
-    size_t m_gpuCacheBytes = 0;
+    size_t m_tileGpuBytes = 0;
 
     // Reusable Direct2D brushes (invalidated on device reset)
     ID2D1DeviceContext3* m_brushOwner = nullptr;
