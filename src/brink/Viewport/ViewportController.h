@@ -54,12 +54,18 @@ public:
     void HandleValuesChanged(
         winrt::Windows::Foundation::Numerics::float3 position,
         float scale);
+    void HandleInertiaEntered(
+        winrt::Windows::Foundation::Numerics::float3 velocityPxPerSec,
+        winrt::Windows::Foundation::Numerics::float3 naturalRestingPos);
     void HandleStateEntered(bool interacting, bool settled);
 
 private:
     struct TrackerOwner;
 
+    static constexpr float kOverscrollDip = 180.0f;
+
     void UpdateBounds();
+    void ConfigureOverscrollSprings(float maxY);
     float ClampScrollX(float x, float zoom) const noexcept;
     float ClampScrollY(float y, float zoom) const noexcept;
 
@@ -79,6 +85,12 @@ private:
     std::chrono::steady_clock::time_point m_lastWheelTime{};
     int m_lastWheelSign = 0;
     float m_wheelStreak = 0.0f;
+
+    // Consecutive touch/touchpad fling acceleration state
+    std::chrono::steady_clock::time_point m_lastFlingTime{};
+    int m_lastFlingSign = 0;
+    float m_flingStreak = 0.0f;
+    bool m_canBoostNextInertia = false;
 };
 
 } // namespace brink

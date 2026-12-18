@@ -37,11 +37,13 @@ struct ViewportController::TrackerOwner
 
     void InertiaStateEntered(
         interactions::InteractionTracker const&,
-        interactions::InteractionTrackerInertiaStateEnteredArgs const&)
+        interactions::InteractionTrackerInertiaStateEnteredArgs const& args)
     {
         if (m_owner)
         {
-            m_owner->HandleStateEntered(true, false);
+            m_owner->HandleInertiaEntered(
+                args.PositionVelocityInPixelsPerSecond(),
+                args.NaturalRestingPosition());
         }
     }
 
@@ -109,8 +111,8 @@ void ViewportController::Initialize(
     m_source.PositionXSourceMode(interactions::InteractionSourceMode::EnabledWithInertia);
     m_source.PositionYSourceMode(interactions::InteractionSourceMode::EnabledWithInertia);
     m_source.ScaleSourceMode(interactions::InteractionSourceMode::EnabledWithInertia);
-    m_source.PositionXChainingMode(interactions::InteractionChainingMode::Auto);
-    m_source.PositionYChainingMode(interactions::InteractionChainingMode::Auto);
+    m_source.PositionXChainingMode(interactions::InteractionChainingMode::Never);
+    m_source.PositionYChainingMode(interactions::InteractionChainingMode::Never);
     m_source.ManipulationRedirectionMode(
         interactions::VisualInteractionSourceRedirectionMode::CapableTouchpadAndPointerWheel);
     m_source.IsPositionXRailsEnabled(false);
@@ -145,8 +147,47 @@ void ViewportController::UpdateBounds()
     const float maxX = std::max(0.0f, m_contentWidthPt * m_state.zoom - m_state.viewportWidthDip);
     const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
 
-    m_tracker.MinPosition(float3{ 0.0f, 0.0f, 0.0f });
-    m_tracker.MaxPosition(float3{ maxX, maxY, 0.0f });
+    // Allow elastic overscroll into blank margin above Page 1 and below the last page;
+    // ConfigureOverscrollSprings() pulls the viewport smoothly back to [0, maxY].
+    m_tracker.MinPosition(float3{ 0.0f, -kOverscrollDip, 0.0f });
+    m_tracker.MaxPosition(float3{ maxX, maxY + kOverscrollDip, 0.0f });
+    ConfigureOverscrollSprings(maxY);
+}
+
+void ViewportController::ConfigureOverscrollSprings(float maxY)
+{
+    if (!m_tracker || !m_compositor)
+    {
+        return;
+    }
+
+    // Top overscroll bounce-back spring: if resting above 0, carry velocity into blank space
+    // and elastically settle back onto Page 1 (Y = 0).
+    auto topCondition = m_compositor.CreateExpressionAnimation(L"this.Target.NaturalRestingPosition.Y < 0.0");
+    auto topSpring = m_compositor.CreateSpringScalarAnimation();
+    topSpring.FinalValue(0.0f);
+    topSpring.DampingRatio(0.82f);
+    topSpring.Period(std::chrono::milliseconds(90));
+    auto topModifier = interactions::InteractionTrackerInertiaNaturalMotion::Create(m_compositor);
+    topModifier.Condition(topCondition);
+    topModifier.NaturalMotion(topSpring);
+
+    // Bottom overscroll bounce-back spring: if resting past maxY, carry velocity into blank space
+    // and elastically settle back onto the last page (Y = maxY).
+    auto bottomCondition = m_compositor.CreateExpressionAnimation(L"this.Target.NaturalRestingPosition.Y > maxY");
+    bottomCondition.SetScalarParameter(L"maxY", maxY);
+    auto bottomSpring = m_compositor.CreateSpringScalarAnimation();
+    bottomSpring.FinalValue(maxY);
+    bottomSpring.DampingRatio(0.82f);
+    bottomSpring.Period(std::chrono::milliseconds(90));
+    auto bottomModifier = interactions::InteractionTrackerInertiaNaturalMotion::Create(m_compositor);
+    bottomModifier.Condition(bottomCondition);
+    bottomModifier.NaturalMotion(bottomSpring);
+
+    std::vector<interactions::InteractionTrackerInertiaModifier> modifiers;
+    modifiers.push_back(topModifier);
+    modifiers.push_back(bottomModifier);
+    m_tracker.ConfigurePositionYInertiaModifiers(modifiers);
 }
 
 float ViewportController::ClampScrollX(float x, float zoom) const noexcept
@@ -304,11 +345,9 @@ void ViewportController::OnPointerPressed(winrt::Microsoft::UI::Xaml::Input::Poi
 
     const auto deviceType = args.Pointer().PointerDeviceType();
 
-    // Instant inertia cancellation on any touch or pen down.
-    CancelInertia();
-
     // Automatic palm rejection foundation:
-    // Touch routes to InteractionTracker (pan/zoom); Pen bypasses InteractionTracker (reserved for ink).
+    // Touch routes directly to InteractionTracker (pan/zoom + chained fast-swipe acceleration;
+    // resting a finger cancels inertia natively). Pen/Mouse cancel inertia immediately.
     if (deviceType == winrt::Microsoft::UI::Input::PointerDeviceType::Touch)
     {
         try
@@ -318,6 +357,10 @@ void ViewportController::OnPointerPressed(winrt::Microsoft::UI::Xaml::Input::Poi
         catch (...)
         {
         }
+    }
+    else
+    {
+        CancelInertia();
     }
 }
 
@@ -414,12 +457,73 @@ void ViewportController::HandleValuesChanged(float3 position, float scale)
     }
 }
 
+void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*naturalRestingPos*/)
+{
+    m_state.isInteracting = true;
+
+    // Consecutive fast touch/touchpad swipe acceleration:
+    // When flicking repeatedly in the same direction within 800ms, smoothly ramp up velocity
+    // so you can rocket across long PDFs with natural momentum.
+    if (m_canBoostNextInertia && m_tracker)
+    {
+        m_canBoostNextInertia = false;
+        const float vy = velocityPxPerSec.y;
+        const float absVy = std::abs(vy);
+
+        if (absVy > 350.0f)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            const int sign = (vy > 0.0f) ? 1 : -1;
+            const auto elapsedMs = (m_lastFlingSign != 0)
+                ? std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastFlingTime).count()
+                : 10000LL;
+
+            if (sign == m_lastFlingSign && elapsedMs <= 850)
+            {
+                m_flingStreak = std::min(5.0f, m_flingStreak + 1.0f);
+            }
+            else
+            {
+                m_flingStreak = 0.0f;
+            }
+
+            m_lastFlingTime = now;
+            m_lastFlingSign = sign;
+
+            if (m_flingStreak >= 1.0f)
+            {
+                // Swipe 2: 1.55x, Swipe 3: 2.10x, Swipe 4: 2.65x, Swipe 5: 3.20x, Swipe 6: 3.75x
+                const float extraFactor = 0.55f * m_flingStreak;
+                const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
+                // Only boost when we are not already overscrolling past the edge we're heading toward.
+                const bool headingIntoTopEdge = (vy < 0.0f && m_state.scrollY <= 0.0f);
+                const bool headingIntoBottomEdge = (vy > 0.0f && m_state.scrollY >= maxY);
+                if (!headingIntoTopEdge && !headingIntoBottomEdge)
+                {
+                    m_tracker.TryUpdatePositionWithAdditionalVelocity(float3{ 0.0f, vy * extraFactor, 0.0f });
+                }
+            }
+        }
+        else
+        {
+            m_flingStreak = 0.0f;
+            m_lastFlingSign = 0;
+        }
+    }
+}
+
 void ViewportController::HandleStateEntered(bool interacting, bool settled)
 {
     m_state.isInteracting = interacting;
+    if (interacting && !settled)
+    {
+        // A new user interaction started — arm fling boost for when they release into inertia.
+        m_canBoostNextInertia = true;
+    }
     if (settled)
     {
         m_wheelAnimating = false;
+        m_canBoostNextInertia = false;
     }
     if (m_onChanged && settled)
     {
