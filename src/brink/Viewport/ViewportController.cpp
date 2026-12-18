@@ -98,12 +98,19 @@ void ViewportController::Initialize(
     m_tracker = interactions::InteractionTracker::CreateWithOwner(m_compositor, *m_owner);
     m_tracker.MinScale(kMinZoom);
     m_tracker.MaxScale(kMaxZoom);
+
+    // Fluid legacy-Edge-like inertia decay (fraction of velocity decayed per second: lower = silkier glide).
+    m_tracker.PositionInertiaDecayRate(float3{ 0.965f, 0.965f, 0.965f });
+    m_tracker.ScaleInertiaDecayRate(0.97f);
+
     m_tracker.TryUpdateScale(m_state.zoom, float3{ 0.0f, 0.0f, 0.0f });
 
     m_source = interactions::VisualInteractionSource::Create(visual);
     m_source.PositionXSourceMode(interactions::InteractionSourceMode::EnabledWithInertia);
     m_source.PositionYSourceMode(interactions::InteractionSourceMode::EnabledWithInertia);
     m_source.ScaleSourceMode(interactions::InteractionSourceMode::EnabledWithInertia);
+    m_source.PositionXChainingMode(interactions::InteractionChainingMode::Auto);
+    m_source.PositionYChainingMode(interactions::InteractionChainingMode::Auto);
     m_source.ManipulationRedirectionMode(
         interactions::VisualInteractionSourceRedirectionMode::CapableTouchpadAndPointerWheel);
     m_source.IsPositionXRailsEnabled(false);
@@ -244,7 +251,7 @@ void ViewportController::ScrollBy(float deltaXDip, float deltaYDip, bool animate
         auto anim = m_compositor.CreateVector3KeyFrameAnimation();
         auto easing = m_compositor.CreateCubicBezierEasingFunction({ 0.16f, 1.0f }, { 0.30f, 1.0f });
         anim.InsertKeyFrame(1.0f, float3{ targetX, targetY, 0.0f }, easing);
-        anim.Duration(std::chrono::milliseconds(140));
+        anim.Duration(std::chrono::milliseconds(220));
         m_tracker.TryUpdatePositionWithAnimation(anim);
     }
     else
@@ -338,16 +345,48 @@ void ViewportController::OnPointerWheelChanged(
         const auto pos = point.Position();
         ZoomAroundPoint(m_state.zoom * factor, pos.X, pos.Y);
     }
-    else
+    else if (m_tracker)
     {
-        const float stepDip = -(static_cast<float>(delta) / 120.0f) * 110.0f;
-        if (shiftDown || props.IsHorizontalMouseWheel())
+        // Velocity-based wheel scrolling with rapid-flick acceleration and native
+        // InteractionTracker overscroll rubber-band bounce at document edges.
+        const auto now = std::chrono::steady_clock::now();
+        const int sign = (delta > 0) ? 1 : -1;
+        const auto elapsedMs = (m_lastWheelSign != 0)
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastWheelTime).count()
+            : 1000LL;
+
+        if (sign != m_lastWheelSign)
         {
-            ScrollBy(stepDip, 0.0f, true);
+            // Instant reversal feels crisp without fighting old momentum.
+            CancelInertia();
+            m_wheelStreak = 0.0f;
+        }
+        else if (elapsedMs <= 260)
+        {
+            // Rapid consecutive wheel notches ramp up momentum smoothly (up to ~3.2x).
+            m_wheelStreak = std::min(6.0f, m_wheelStreak + 1.0f);
         }
         else
         {
-            ScrollBy(0.0f, stepDip, true);
+            m_wheelStreak = std::max(0.0f, m_wheelStreak - 2.0f);
+        }
+
+        m_lastWheelTime = now;
+        m_lastWheelSign = sign;
+
+        const float notches = static_cast<float>(delta) / 120.0f;
+        const float accel = 1.0f + 0.36f * m_wheelStreak;
+        // Base impulse ~420 DIP/s per notch -> ~125 DIP travel at 0.965 decay, scaling smoothly on fast flicks.
+        const float velocity = -notches * 420.0f * accel;
+
+        m_wheelAnimating = false;
+        if (shiftDown || props.IsHorizontalMouseWheel())
+        {
+            m_tracker.TryUpdatePositionWithAdditionalVelocity(float3{ velocity, 0.0f, 0.0f });
+        }
+        else
+        {
+            m_tracker.TryUpdatePositionWithAdditionalVelocity(float3{ 0.0f, velocity, 0.0f });
         }
     }
 
@@ -364,8 +403,10 @@ void ViewportController::HandleValuesChanged(float3 position, float scale)
         UpdateBounds();
     }
 
-    m_state.scrollX = ClampScrollX(position.x, m_state.zoom);
-    m_state.scrollY = ClampScrollY(position.y, m_state.zoom);
+    // Do NOT hard-clamp position here: allow InteractionTracker's native rubber-band
+    // overscroll into the blank area above Page 1 / below the last page and elastic settle-back.
+    m_state.scrollX = position.x;
+    m_state.scrollY = position.y;
 
     if (m_onChanged)
     {

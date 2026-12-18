@@ -7,6 +7,7 @@
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 
+#include <chrono>
 #include <functional>
 
 namespace brink
@@ -73,6 +74,11 @@ private:
     float m_contentHeightPt = 0.0f;
     float m_pendingWheelTargetY = 0.0f;
     bool m_wheelAnimating = false;
+
+    // Velocity-based wheel acceleration state
+    std::chrono::steady_clock::time_point m_lastWheelTime{};
+    int m_lastWheelSign = 0;
+    float m_wheelStreak = 0.0f;
 };
 
 } // namespace brink
