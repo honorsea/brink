@@ -1,7 +1,10 @@
 #pragma once
 
+#include "AnnotationStore.h"
+
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace brink
@@ -32,6 +35,23 @@ struct DocumentMetadata
     std::wstring filePath;
     uint32_t pageCount = 0;
     std::vector<PageSize> pageSizes;
+    bool hasDigitalSignatures = false;
+};
+
+struct SaveRequest
+{
+    std::wstring targetPath;       // Empty => save in-place over opened document
+    bool saveAsCopy = false;       // True => write to targetPath without replacing opened doc
+    AnnotationSavePayload payload; // Delta for in-place save, or all live strokes for copy
+};
+
+struct SaveResult
+{
+    bool success = false;
+    bool incremental = false;
+    bool savedAsCopy = false;
+    std::wstring savedPath;
+    std::string error;
 };
 
 // Abstract document engine boundary (MuPDF in v1; EPUB/CBZ/XPS in v2+).
@@ -48,6 +68,7 @@ public:
     virtual uint32_t PageCount() const = 0;
     virtual PageSize GetPageSize(uint32_t pageIndex) const = 0;
     virtual const std::vector<PageSize>& GetAllPageSizes() const = 0;
+    virtual bool HasDigitalSignatures() const = 0;
 
     // Render a pixel rectangle of a page at `scale` (pixels per 72-DPI PDF point).
     // `originXPx` / `originYPx` are in scaled page pixel coordinates.
@@ -65,6 +86,13 @@ public:
         uint32_t pageIndex,
         uint32_t maxDimensionPx,
         PixelBuffer& outPixels) = 0;
+
+    // Serialize ink annotations into PDF (/InkList + custom variable-width /AP) and atomically save.
+    virtual bool SaveWithAnnotations(const SaveRequest& request, SaveResult& outResult) = 0;
+
+    // Hide in-session live-edited annotations by /NM name during page display-list rendering
+    // so saved strokes remain editable/undoable without double-rendering.
+    virtual void SetHiddenAnnotNames(std::unordered_set<std::string> names) = 0;
 
     virtual size_t DisplayListCacheBytes() const = 0;
     virtual void TrimDisplayListCache(size_t maxBytes) = 0;

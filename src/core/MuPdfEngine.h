@@ -3,11 +3,14 @@
 #include "IDocumentEngine.h"
 
 #include <list>
+#include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 struct fz_context;
 struct fz_document;
 struct fz_display_list;
+struct pdf_document;
 
 namespace brink
 {
@@ -30,6 +33,7 @@ public:
     uint32_t PageCount() const override;
     PageSize GetPageSize(uint32_t pageIndex) const override;
     const std::vector<PageSize>& GetAllPageSizes() const override;
+    bool HasDigitalSignatures() const override;
 
     bool RenderTile(
         uint32_t pageIndex,
@@ -45,6 +49,9 @@ public:
         uint32_t maxDimensionPx,
         PixelBuffer& outPixels) override;
 
+    bool SaveWithAnnotations(const SaveRequest& request, SaveResult& outResult) override;
+    void SetHiddenAnnotNames(std::unordered_set<std::string> names) override;
+
     size_t DisplayListCacheBytes() const override;
     void TrimDisplayListCache(size_t maxBytes) override;
 
@@ -56,14 +63,23 @@ private:
         size_t estimatedBytes = 0;
     };
 
+    bool OpenInternal(const std::wstring& filePath, bool preserveSessionState, std::string& outError);
+    bool DetectDigitalSignatures(pdf_document* pdfDoc) const;
     fz_display_list* GetOrCreateDisplayList(uint32_t pageIndex);
     void EvictToBudget(size_t maxBytes);
     void ClearCache();
 
     fz_context* m_ctx = nullptr;
     fz_document* m_doc = nullptr;
+    std::wstring m_filePath;
+    bool m_hasDigitalSignatures = false;
     std::vector<PageSize> m_pageSizes;
     std::vector<std::pair<float, float>> m_pageOrigins; // MediaBox/CropBox (x0, y0) per page
+
+    // Tracks in-session saved annotation names -> pageIndex so deletes don't scan all pages.
+    std::unordered_map<std::string, uint32_t> m_savedAnnotPages;
+    // Live-edited annotation /NM names suppressed from MuPDF rendering to avoid double-blending.
+    std::unordered_set<std::string> m_hiddenAnnotNames;
 
     size_t m_budgetBytes = kDefaultDisplayListBudgetBytes;
     size_t m_cachedBytes = 0;

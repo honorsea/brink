@@ -18,6 +18,7 @@ namespace brink
 enum class RenderPriority : uint8_t
 {
     Open = 0,
+    Save = 0,
     Page1Immediate = 1,
     VisibleLowRes = 2,
     VisibleTile = 3,
@@ -83,6 +84,7 @@ public:
     using OpenCallback = std::function<void(uint64_t docId, OpenResult&&)>;
     using LowResCallback = std::function<void(LowResResult&&)>;
     using TileCallback = std::function<void(TileResult&&)>;
+    using SaveCallback = std::function<void(uint64_t docId, SaveResult&&, AnnotationSavePayload&&)>;
 
     explicit DocumentWorker(std::unique_ptr<IDocumentEngine> engine);
     ~DocumentWorker();
@@ -90,10 +92,17 @@ public:
     DocumentWorker(const DocumentWorker&) = delete;
     DocumentWorker& operator=(const DocumentWorker&) = delete;
 
-    void SetCallbacks(OpenCallback onOpen, LowResCallback onLowRes, TileCallback onTile);
+    void SetCallbacks(
+        OpenCallback onOpen,
+        LowResCallback onLowRes,
+        TileCallback onTile,
+        SaveCallback onSave = nullptr);
 
     // Returns a new document ID.
     uint64_t RequestOpen(const std::wstring& filePath);
+
+    // Execute crash-safe atomic PDF save on the worker thread owning MuPDF.
+    void RequestSave(uint64_t docId, SaveRequest request);
 
     // Bump viewport generation to cancel stale tile jobs.
     uint64_t BumpGeneration();
@@ -125,6 +134,7 @@ private:
     enum class JobKind : uint8_t
     {
         Open,
+        Save,
         LowRes,
         Tile
     };
@@ -139,6 +149,9 @@ private:
 
         // Open
         std::wstring filePath;
+
+        // Save
+        SaveRequest saveRequest;
 
         // LowRes & Tile
         uint32_t pageIndex = 0;
@@ -181,6 +194,7 @@ private:
     OpenCallback m_onOpen;
     LowResCallback m_onLowRes;
     TileCallback m_onTile;
+    SaveCallback m_onSave;
 };
 
 } // namespace brink

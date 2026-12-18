@@ -14,12 +14,17 @@ DocumentWorker::~DocumentWorker()
     Shutdown();
 }
 
-void DocumentWorker::SetCallbacks(OpenCallback onOpen, LowResCallback onLowRes, TileCallback onTile)
+void DocumentWorker::SetCallbacks(
+    OpenCallback onOpen,
+    LowResCallback onLowRes,
+    TileCallback onTile,
+    SaveCallback onSave)
 {
     std::lock_guard lock(m_mutex);
     m_onOpen = std::move(onOpen);
     m_onLowRes = std::move(onLowRes);
     m_onTile = std::move(onTile);
+    m_onSave = std::move(onSave);
 }
 
 uint64_t DocumentWorker::RequestOpen(const std::wstring& filePath)
@@ -43,6 +48,25 @@ uint64_t DocumentWorker::RequestOpen(const std::wstring& filePath)
     }
     m_cv.notify_one();
     return newDocId;
+}
+
+void DocumentWorker::RequestSave(uint64_t docId, SaveRequest request)
+{
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        Job job{};
+        job.priority = RenderPriority::Save;
+        job.sequence = m_nextSequence++;
+        job.kind = JobKind::Save;
+        job.docId = docId;
+        job.saveRequest = std::move(request);
+        m_queue.push(std::move(job));
+    }
+    m_cv.notify_one();
 }
 
 uint64_t DocumentWorker::BumpGeneration()
@@ -140,6 +164,7 @@ void DocumentWorker::WorkerLoop()
         OpenCallback onOpen;
         LowResCallback onLowRes;
         TileCallback onTile;
+        SaveCallback onSave;
 
         {
             std::unique_lock lock(m_mutex);
@@ -153,6 +178,7 @@ void DocumentWorker::WorkerLoop()
             onOpen = m_onOpen;
             onLowRes = m_onLowRes;
             onTile = m_onTile;
+            onSave = m_onSave;
         }
 
         // Discard jobs for superseded documents.
@@ -170,6 +196,7 @@ void DocumentWorker::WorkerLoop()
             {
                 result.metadata.pageCount = m_engine->PageCount();
                 result.metadata.pageSizes = m_engine->GetAllPageSizes();
+                result.metadata.hasDigitalSignatures = m_engine->HasDigitalSignatures();
             }
 
             if (onOpen)
@@ -187,6 +214,15 @@ void DocumentWorker::WorkerLoop()
                 {
                     onLowRes(std::move(page1));
                 }
+            }
+        }
+        else if (job.kind == JobKind::Save)
+        {
+            SaveResult result{};
+            m_engine->SaveWithAnnotations(job.saveRequest, result);
+            if (onSave)
+            {
+                onSave(job.docId, std::move(result), std::move(job.saveRequest.payload));
             }
         }
         else if (job.kind == JobKind::LowRes)

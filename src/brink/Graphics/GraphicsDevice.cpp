@@ -11,6 +11,7 @@ GraphicsDevice::~GraphicsDevice()
 
 bool GraphicsDevice::Initialize(winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel const& panel)
 {
+    std::lock_guard lock(m_renderMutex);
     m_panel = panel;
     if (!CreateDeviceResources())
     {
@@ -23,6 +24,7 @@ bool GraphicsDevice::Initialize(winrt::Microsoft::UI::Xaml::Controls::SwapChainP
 
 void GraphicsDevice::Trim()
 {
+    ScopedRenderLock lock(*this);
     if (!m_d3dDevice)
     {
         return;
@@ -37,6 +39,7 @@ void GraphicsDevice::Trim()
 
 void GraphicsDevice::Shutdown()
 {
+    std::lock_guard lock(m_renderMutex);
     if (m_d2dContext)
     {
         m_d2dContext->SetTarget(nullptr);
@@ -50,6 +53,7 @@ void GraphicsDevice::Shutdown()
     m_swapChain = nullptr;
     m_d2dContext = nullptr;
     m_d2dDevice = nullptr;
+    m_d2dMultithread = nullptr;
     m_d2dFactory = nullptr;
     m_dwriteFactory = nullptr;
     m_d3dContext = nullptr;
@@ -156,6 +160,8 @@ bool GraphicsDevice::CreateDeviceResources()
         return false;
     }
 
+    m_d2dFactory->QueryInterface(IID_PPV_ARGS(m_d2dMultithread.put()));
+
     winrt::com_ptr<IDXGIDevice> dxgiDevice;
     hr = m_d3dDevice->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()));
     if (FAILED(hr))
@@ -248,6 +254,7 @@ bool GraphicsDevice::CreateSwapChain(uint32_t widthPx, uint32_t heightPx, float 
 
 bool GraphicsDevice::Resize(uint32_t widthPx, uint32_t heightPx, float dpiScale)
 {
+    ScopedRenderLock lock(*this);
     widthPx = std::max(1u, widthPx);
     heightPx = std::max(1u, heightPx);
     dpiScale = std::max(0.5f, dpiScale);
@@ -335,6 +342,7 @@ bool GraphicsDevice::BindBackBuffer()
 
 bool GraphicsDevice::BeginDraw()
 {
+    std::lock_guard lock(m_renderMutex);
     if (!IsReady())
     {
         return false;
@@ -352,6 +360,7 @@ bool GraphicsDevice::BeginDraw()
 
 bool GraphicsDevice::EndDrawAndPresent()
 {
+    std::lock_guard lock(m_renderMutex);
     if (!IsReady())
     {
         return false;

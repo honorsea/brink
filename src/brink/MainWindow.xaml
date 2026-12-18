@@ -19,12 +19,13 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Minimal Mica Alt titlebar (Milestone 1; upgraded to Edge-style TabView in Milestone 3) -->
+        <!-- Minimal Mica Alt titlebar (Milestone 1-2; upgraded to Edge-style TabView in Milestone 3) -->
         <Grid x:Name="AppTitleBar"
               Grid.Row="0"
               Padding="12,0,140,0"
-              ColumnSpacing="12">
+              ColumnSpacing="10">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -48,18 +49,54 @@
                 VerticalAlignment="Center"
                 Click="OnOpenClicked" />
 
-            <TextBlock
-                x:Name="DocumentTitleText"
+            <Button
+                x:Name="SaveButton"
                 Grid.Column="2"
-                Text=""
+                Height="28"
+                Padding="10,0"
                 FontSize="12"
-                Opacity="0.72"
-                TextTrimming="CharacterEllipsis"
-                VerticalAlignment="Center" />
+                IsEnabled="False"
+                ToolTipService.ToolTip="Save (Ctrl+S)"
+                VerticalAlignment="Center"
+                Click="OnSaveClicked">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE74E;" FontSize="12" />
+                    <TextBlock Text="Save" VerticalAlignment="Center" />
+                    <Ellipse
+                        x:Name="UnsavedDot"
+                        Width="7"
+                        Height="7"
+                        Fill="#F59E0B"
+                        Visibility="Collapsed"
+                        VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+
+            <StackPanel
+                Grid.Column="3"
+                Orientation="Horizontal"
+                Spacing="6"
+                VerticalAlignment="Center">
+                <TextBlock
+                    x:Name="DocumentTitleText"
+                    Text=""
+                    FontSize="12"
+                    Opacity="0.78"
+                    TextTrimming="CharacterEllipsis"
+                    VerticalAlignment="Center" />
+                <TextBlock
+                    x:Name="SignatureBadgeText"
+                    Text="[Signed]"
+                    FontSize="11"
+                    FontWeight="SemiBold"
+                    Foreground="#D97706"
+                    Visibility="Collapsed"
+                    VerticalAlignment="Center" />
+            </StackPanel>
 
             <TextBlock
                 x:Name="StatusText"
-                Grid.Column="3"
+                Grid.Column="4"
                 Text=""
                 FontSize="12"
                 Opacity="0.65"
@@ -74,7 +111,192 @@
             SizeChanged="OnCanvasSizeChanged"
             CompositionScaleChanged="OnCanvasCompositionScaleChanged"
             PointerPressed="OnCanvasPointerPressed"
+            PointerMoved="OnCanvasPointerMoved"
+            PointerReleased="OnCanvasPointerReleased"
+            PointerCaptureLost="OnCanvasPointerCaptureLost"
             PointerWheelChanged="OnCanvasPointerWheelChanged" />
+
+        <!-- Minimal floating Fluent 2 markup toolbar (shown once a document is open) -->
+        <Border
+            x:Name="MarkupToolbar"
+            Grid.Row="1"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Top"
+            Margin="0,10,0,0"
+            Padding="6,4"
+            CornerRadius="8"
+            BorderThickness="1"
+            Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            Visibility="Collapsed">
+            <StackPanel Orientation="Horizontal" Spacing="4">
+                <ToggleButton
+                    x:Name="PanToolButton"
+                    Height="30"
+                    Padding="8,0"
+                    IsChecked="True"
+                    ToolTipService.ToolTip="Pan &amp; Scroll (Esc)"
+                    Click="OnToolSelected">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7C2;" FontSize="13" />
+                        <TextBlock Text="Pan" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </ToggleButton>
+
+                <ToggleButton
+                    x:Name="PenToolButton"
+                    Height="30"
+                    Padding="8,0"
+                    ToolTipService.ToolTip="Pen (P)"
+                    Click="OnToolSelected">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xEE56;" FontSize="13" />
+                        <TextBlock Text="Pen" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </ToggleButton>
+
+                <ToggleButton
+                    x:Name="HighlighterToolButton"
+                    Height="30"
+                    Padding="8,0"
+                    ToolTipService.ToolTip="Freehand Highlighter (H)"
+                    Click="OnToolSelected">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7E6;" FontSize="13" />
+                        <TextBlock Text="Highlight" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </ToggleButton>
+
+                <ToggleButton
+                    x:Name="StrokeEraserToolButton"
+                    Height="30"
+                    Padding="8,0"
+                    ToolTipService.ToolTip="Whole-Stroke Eraser (E)"
+                    Click="OnToolSelected">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE75C;" FontSize="13" />
+                        <TextBlock Text="Erase" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </ToggleButton>
+
+                <ToggleButton
+                    x:Name="PrecisionEraserToolButton"
+                    Height="30"
+                    Padding="8,0"
+                    ToolTipService.ToolTip="Precision Segment Eraser (Shift+E)"
+                    Click="OnToolSelected">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xED60;" FontSize="13" />
+                        <TextBlock Text="Split Erase" FontSize="12" VerticalAlignment="Center" />
+                    </StackPanel>
+                </ToggleButton>
+
+                <Border Width="1" Height="20" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                <!-- Color & Thickness preset flyout -->
+                <Button
+                    x:Name="StyleButton"
+                    Height="30"
+                    Padding="8,0"
+                    ToolTipService.ToolTip="Color &amp; Thickness">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Ellipse
+                            x:Name="StyleColorDot"
+                            Width="12"
+                            Height="12"
+                            Stroke="{ThemeResource ControlStrokeColorDefaultBrush}"
+                            StrokeThickness="1"
+                            Fill="#1A1A1F" />
+                        <TextBlock
+                            x:Name="StyleWidthText"
+                            Text="2.0 pt"
+                            FontSize="12"
+                            VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <Flyout x:Name="StyleFlyout" Placement="Bottom">
+                            <StackPanel Spacing="10" MinWidth="216">
+                                <TextBlock x:Name="FlyoutHeaderText" Text="Pen Color" FontSize="12" FontWeight="SemiBold" />
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button x:Name="Swatch0" Width="28" Height="28" Padding="0" CornerRadius="14" Click="OnColorSwatchClicked">
+                                        <Ellipse x:Name="SwatchDot0" Width="18" Height="18" Fill="#1A1A1F" />
+                                    </Button>
+                                    <Button x:Name="Swatch1" Width="28" Height="28" Padding="0" CornerRadius="14" Click="OnColorSwatchClicked">
+                                        <Ellipse x:Name="SwatchDot1" Width="18" Height="18" Fill="#1D5BFF" />
+                                    </Button>
+                                    <Button x:Name="Swatch2" Width="28" Height="28" Padding="0" CornerRadius="14" Click="OnColorSwatchClicked">
+                                        <Ellipse x:Name="SwatchDot2" Width="18" Height="18" Fill="#DC2626" />
+                                    </Button>
+                                    <Button x:Name="Swatch3" Width="28" Height="28" Padding="0" CornerRadius="14" Click="OnColorSwatchClicked">
+                                        <Ellipse x:Name="SwatchDot3" Width="18" Height="18" Fill="#16A34A" />
+                                    </Button>
+                                    <Button x:Name="Swatch4" Width="28" Height="28" Padding="0" CornerRadius="14" Click="OnColorSwatchClicked">
+                                        <Ellipse x:Name="SwatchDot4" Width="18" Height="18" Fill="#7C3AED" />
+                                    </Button>
+                                    <Button x:Name="Swatch5" Width="28" Height="28" Padding="0" CornerRadius="14" Click="OnColorSwatchClicked">
+                                        <Ellipse x:Name="SwatchDot5" Width="18" Height="18" Fill="#EA580C" />
+                                    </Button>
+                                </StackPanel>
+
+                                <TextBlock Text="Thickness" FontSize="12" FontWeight="SemiBold" />
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button x:Name="WidthPreset0" Content="Fine" Height="28" Padding="8,0" FontSize="12" Click="OnWidthPresetClicked" />
+                                    <Button x:Name="WidthPreset1" Content="Med" Height="28" Padding="8,0" FontSize="12" Click="OnWidthPresetClicked" />
+                                    <Button x:Name="WidthPreset2" Content="Bold" Height="28" Padding="8,0" FontSize="12" Click="OnWidthPresetClicked" />
+                                    <Button x:Name="WidthPreset3" Content="Wide" Height="28" Padding="8,0" FontSize="12" Click="OnWidthPresetClicked" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+
+                <Border Width="1" Height="20" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                <ToggleButton
+                    x:Name="PressureToggleButton"
+                    Height="30"
+                    Padding="8,0"
+                    IsChecked="True"
+                    ToolTipService.ToolTip="Pen Pressure Sensitivity On/Off"
+                    Click="OnPressureToggled">
+                    <TextBlock Text="Pressure" FontSize="12" VerticalAlignment="Center" />
+                </ToggleButton>
+
+                <ToggleButton
+                    x:Name="TouchDrawToggleButton"
+                    Height="30"
+                    Padding="8,0"
+                    IsChecked="False"
+                    ToolTipService.ToolTip="Draw with Touch / Mouse (Off = Automatic Palm Rejection)"
+                    Click="OnTouchDrawToggled">
+                    <TextBlock Text="Touch Draw" FontSize="12" VerticalAlignment="Center" />
+                </ToggleButton>
+
+                <Border Width="1" Height="20" Margin="3,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                <Button
+                    x:Name="UndoButton"
+                    Height="30"
+                    Width="32"
+                    Padding="0"
+                    IsEnabled="False"
+                    ToolTipService.ToolTip="Undo (Ctrl+Z)"
+                    Click="OnUndoClicked">
+                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7A7;" FontSize="13" />
+                </Button>
+
+                <Button
+                    x:Name="RedoButton"
+                    Height="30"
+                    Width="32"
+                    Padding="0"
+                    IsEnabled="False"
+                    ToolTipService.ToolTip="Redo (Ctrl+Y)"
+                    Click="OnRedoClicked">
+                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7A6;" FontSize="13" />
+                </Button>
+            </StackPanel>
+        </Border>
 
         <!-- Minimal empty state, collapsed immediately when a document is opened -->
         <StackPanel

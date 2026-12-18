@@ -86,6 +86,10 @@
   </ItemDefinitionGroup>
 
   <ItemGroup>
+    <ClInclude Include="..\core\InkTypes.h" />
+    <ClInclude Include="..\core\StrokeGeometry.h" />
+    <ClInclude Include="..\core\StrokeSplitter.h" />
+    <ClInclude Include="..\core\AnnotationStore.h" />
     <ClInclude Include="..\core\IDocumentEngine.h" />
     <ClInclude Include="..\core\MuPdfEngine.h" />
     <ClInclude Include="..\core\DocumentWorker.h" />
@@ -93,6 +97,9 @@
 
   <ItemGroup>
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="..\core\StrokeGeometry.cpp" />
+    <ClCompile Include="..\core\StrokeSplitter.cpp" />
+    <ClCompile Include="..\core\AnnotationStore.cpp" />
     <ClCompile Include="..\core\MuPdfEngine.cpp" />
     <ClCompile Include="..\core\DocumentWorker.cpp" />
   </ItemGroup>
