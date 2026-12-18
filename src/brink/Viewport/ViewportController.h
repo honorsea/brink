@@ -63,12 +63,16 @@ private:
     struct TrackerOwner;
 
     void UpdateBounds();
+    float MinScrollX(float zoom) const noexcept;
+    float MaxScrollX(float zoom) const noexcept;
     float ClampScrollX(float x, float zoom) const noexcept;
     float ClampScrollY(float y, float zoom) const noexcept;
+    float DocumentAccelScale() const noexcept;
 
     winrt::Microsoft::UI::Composition::Compositor m_compositor{ nullptr };
     winrt::Microsoft::UI::Composition::Interactions::InteractionTracker m_tracker{ nullptr };
     winrt::Microsoft::UI::Composition::Interactions::VisualInteractionSource m_source{ nullptr };
+    winrt::Microsoft::UI::Composition::CompositionPropertySet m_boundsProps{ nullptr };
     winrt::com_ptr<TrackerOwner> m_owner;
 
     ChangedCallback m_onChanged;

@@ -294,9 +294,8 @@ void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExact
         m_lastRasterPixelScale = pixelScale;
     }
 
-    const float centerOffsetX = std::max(0.0f, (vp.viewportWidthDip - m_contentWidthPt * zoom) * 0.5f);
-    const float visLeftPt = (vp.scrollX - centerOffsetX) / zoom;
-    const float visRightPt = (vp.scrollX - centerOffsetX + vp.viewportWidthDip) / zoom;
+    const float visLeftPt = vp.scrollX / zoom;
+    const float visRightPt = (vp.scrollX + vp.viewportWidthDip) / zoom;
 
     for (uint32_t p = firstVisible; p <= lastVisible; ++p)
     {
@@ -386,7 +385,6 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
     {
         const float zoom = std::max(0.05f, vp.zoom);
         const float dpiScale = std::max(1.0f, vp.dpiScale);
-        const float centerOffsetX = std::max(0.0f, (vp.viewportWidthDip - m_contentWidthPt * zoom) * 0.5f);
 
         const float visTopPt = vp.scrollY / zoom;
         const float visBottomPt = (vp.scrollY + vp.viewportHeightDip) / zoom;
@@ -407,7 +405,7 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
                 break;
             }
 
-            const float leftDip = page.xPt * zoom - vp.scrollX + centerOffsetX;
+            const float leftDip = page.xPt * zoom - vp.scrollX;
             const float topDip = page.yPt * zoom - vp.scrollY;
             const float widthDip = page.widthPt * zoom;
             const float heightDip = page.heightPt * zoom;

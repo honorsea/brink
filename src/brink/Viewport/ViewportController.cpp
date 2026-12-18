@@ -102,8 +102,32 @@ void ViewportController::Initialize(
     m_tracker.MaxScale(kMaxZoom);
 
     // Fluid legacy-Edge-like inertia decay (0..1; closer to 1 stops faster, lower glides longer).
-    m_tracker.PositionInertiaDecayRate(float3{ 0.945f, 0.945f, 0.945f });
+    m_tracker.PositionInertiaDecayRate(float3{ 0.94f, 0.94f, 0.94f });
     m_tracker.ScaleInertiaDecayRate(0.96f);
+
+    // Bind MinPosition and MaxPosition on the compositor thread directly to tracker.Scale so
+    // pinch-to-zoom focal point math and horizontal centering stay 100% locked at 120Hz with
+    // zero UI-thread lag.
+    m_boundsProps = m_compositor.CreatePropertySet();
+    m_boundsProps.InsertScalar(L"contentW", 0.0f);
+    m_boundsProps.InsertScalar(L"contentH", 0.0f);
+    m_boundsProps.InsertScalar(L"viewW", 1.0f);
+    m_boundsProps.InsertScalar(L"viewH", 1.0f);
+
+    auto minPosExpr = m_compositor.CreateExpressionAnimation(
+        L"Vector3(Min(0.0, (props.contentW * tracker.Scale - props.viewW) * 0.5), 0.0, 0.0)");
+    minPosExpr.SetReferenceParameter(L"props", m_boundsProps);
+    minPosExpr.SetReferenceParameter(L"tracker", m_tracker);
+    m_tracker.StartAnimation(L"MinPosition", minPosExpr);
+
+    auto maxPosExpr = m_compositor.CreateExpressionAnimation(
+        L"Vector3((props.contentW * tracker.Scale < props.viewW) ? "
+        L"((props.contentW * tracker.Scale - props.viewW) * 0.5) : "
+        L"(props.contentW * tracker.Scale - props.viewW), "
+        L"Max(0.0, props.contentH * tracker.Scale - props.viewH), 0.0)");
+    maxPosExpr.SetReferenceParameter(L"props", m_boundsProps);
+    maxPosExpr.SetReferenceParameter(L"tracker", m_tracker);
+    m_tracker.StartAnimation(L"MaxPosition", maxPosExpr);
 
     m_tracker.TryUpdateScale(m_state.zoom, float3{ 0.0f, 0.0f, 0.0f });
 
@@ -137,34 +161,72 @@ void ViewportController::SetViewportSize(float widthDip, float heightDip, float 
     m_state.viewportHeightDip = std::max(0.0f, heightDip);
     m_state.dpiScale = std::max(0.5f, dpiScale);
     UpdateBounds();
+
+    if (m_tracker && !m_state.isInteracting && m_contentWidthPt > 0.0f)
+    {
+        const float clampedX = ClampScrollX(m_state.scrollX, m_state.zoom);
+        const float clampedY = ClampScrollY(m_state.scrollY, m_state.zoom);
+        m_state.scrollX = clampedX;
+        m_state.scrollY = clampedY;
+        m_tracker.TryUpdatePosition(float3{ clampedX, clampedY, 0.0f });
+    }
 }
 
 void ViewportController::UpdateBounds()
 {
-    if (!m_tracker)
+    if (!m_boundsProps)
     {
         return;
     }
 
-    const float maxX = std::max(0.0f, m_contentWidthPt * m_state.zoom - m_state.viewportWidthDip);
-    const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
+    m_boundsProps.InsertScalar(L"contentW", m_contentWidthPt);
+    m_boundsProps.InsertScalar(L"contentH", m_contentHeightPt);
+    m_boundsProps.InsertScalar(L"viewW", std::max(1.0f, m_state.viewportWidthDip));
+    m_boundsProps.InsertScalar(L"viewH", std::max(1.0f, m_state.viewportHeightDip));
+}
 
-    // InteractionTracker natively provides rubber-band resistance and elastic bounce-back
-    // when Position temporarily overshoots [MinPosition, MaxPosition] during Interacting/Inertia.
-    m_tracker.MinPosition(float3{ 0.0f, 0.0f, 0.0f });
-    m_tracker.MaxPosition(float3{ maxX, maxY, 0.0f });
+float ViewportController::MinScrollX(float zoom) const noexcept
+{
+    const float scaledW = m_contentWidthPt * zoom;
+    if (scaledW < m_state.viewportWidthDip)
+    {
+        return (scaledW - m_state.viewportWidthDip) * 0.5f;
+    }
+    return 0.0f;
+}
+
+float ViewportController::MaxScrollX(float zoom) const noexcept
+{
+    const float scaledW = m_contentWidthPt * zoom;
+    if (scaledW < m_state.viewportWidthDip)
+    {
+        return (scaledW - m_state.viewportWidthDip) * 0.5f;
+    }
+    return scaledW - m_state.viewportWidthDip;
 }
 
 float ViewportController::ClampScrollX(float x, float zoom) const noexcept
 {
-    const float maxX = std::max(0.0f, m_contentWidthPt * zoom - m_state.viewportWidthDip);
-    return std::clamp(x, 0.0f, maxX);
+    return std::clamp(x, MinScrollX(zoom), MaxScrollX(zoom));
 }
 
 float ViewportController::ClampScrollY(float y, float zoom) const noexcept
 {
     const float maxY = std::max(0.0f, m_contentHeightPt * zoom - m_state.viewportHeightDip);
     return std::clamp(y, 0.0f, maxY);
+}
+
+float ViewportController::DocumentAccelScale() const noexcept
+{
+    const float viewH = std::max(1.0f, m_state.viewportHeightDip);
+    const float screens = (m_contentHeightPt * m_state.zoom) / viewH;
+    // Short docs (<= 8 screens) stay calm and precise (scale ~0);
+    // long docs (e.g. 500-page PDF ~550 screens) unlock deep progressive fling acceleration (~6.5).
+    if (screens <= 8.0f)
+    {
+        return 0.0f;
+    }
+    return std::clamp(std::log2(screens / 8.0f), 0.0f, 6.5f);
 }
 
 void ViewportController::SetZoomAndScroll(float zoom, float scrollX, float scrollY, bool animate)
@@ -209,22 +271,17 @@ void ViewportController::ZoomAroundPoint(float newZoom, float focalXDip, float f
         return;
     }
 
-    // Preserve document point under focal point F: T' = F - (s' / s) * (F - T)
-    const float oldCenterOffsetX = std::max(0.0f, (m_state.viewportWidthDip - m_contentWidthPt * oldZoom) * 0.5f);
-    const float newCenterOffsetX = std::max(0.0f, (m_state.viewportWidthDip - m_contentWidthPt * newZoom) * 0.5f);
-
-    const float docX = (focalXDip - oldCenterOffsetX + m_state.scrollX) / oldZoom;
-    const float docY = (focalYDip + m_state.scrollY) / oldZoom;
-
-    const float newScrollX = ClampScrollX(docX * newZoom - (focalXDip - newCenterOffsetX), newZoom);
-    const float newScrollY = ClampScrollY(docY * newZoom - focalYDip, newZoom);
+    // Preserve document point under focal point F: P' = (s' / s) * (P + F) - F
+    // Because centering is encoded directly in [MinScrollX, MaxScrollX], this matches
+    // InteractionTracker's exact coordinate space with zero offset drift.
+    const float ratio = newZoom / oldZoom;
+    const float newScrollX = ClampScrollX(ratio * (m_state.scrollX + focalXDip) - focalXDip, newZoom);
+    const float newScrollY = ClampScrollY(ratio * (m_state.scrollY + focalYDip) - focalYDip, newZoom);
 
     m_state.zoom = newZoom;
     m_state.scrollX = newScrollX;
     m_state.scrollY = newScrollY;
     m_wheelAnimating = false;
-
-    UpdateBounds();
 
     if (m_tracker)
     {
@@ -369,22 +426,26 @@ void ViewportController::OnPointerWheelChanged(
             CancelInertia();
             m_wheelStreak = 0.0f;
         }
-        else if (elapsedMs <= 260)
+        else if (elapsedMs <= 280)
         {
-            // Rapid consecutive wheel notches ramp up momentum smoothly (up to ~3.2x).
-            m_wheelStreak = std::min(6.0f, m_wheelStreak + 1.0f);
+            // Rapid consecutive wheel notches ramp up momentum smoothly.
+            m_wheelStreak = std::min(10.0f, m_wheelStreak + 1.0f);
         }
         else
         {
-            m_wheelStreak = std::max(0.0f, m_wheelStreak - 2.0f);
+            m_wheelStreak = std::max(0.0f, m_wheelStreak - 2.5f);
         }
 
         m_lastWheelTime = now;
         m_lastWheelSign = sign;
 
         const float notches = static_cast<float>(delta) / 120.0f;
-        const float accel = 1.0f + 0.36f * m_wheelStreak;
-        // Base impulse ~420 DIP/s per notch -> ~125 DIP travel at 0.965 decay, scaling smoothly on fast flicks.
+        const float docScale = DocumentAccelScale();
+        // Single notch is always calm/precise (~1.0x). Rapid flicking scales smoothly with
+        // document length so short PDFs stay precise while 500-page PDFs fly when spun fast.
+        const float streakNorm = m_wheelStreak;
+        const float accel = 1.0f + (0.30f + 0.14f * docScale) * streakNorm +
+                            (0.03f * docScale) * streakNorm * streakNorm;
         const float velocity = -notches * 420.0f * accel;
 
         m_wheelAnimating = false;
@@ -403,16 +464,11 @@ void ViewportController::OnPointerWheelChanged(
 
 void ViewportController::HandleValuesChanged(float3 position, float scale)
 {
-    const bool scaleChanged = std::abs(scale - m_state.zoom) > 0.0005f;
     m_state.zoom = std::clamp(scale, kMinZoom, kMaxZoom);
-
-    if (scaleChanged)
-    {
-        UpdateBounds();
-    }
 
     // Do NOT hard-clamp position here: allow InteractionTracker's native rubber-band
     // overscroll into the blank area above Page 1 / below the last page and elastic settle-back.
+    // Centering is handled atomically on the compositor thread via MinPosition/MaxPosition expressions.
     m_state.scrollX = position.x;
     m_state.scrollY = position.y;
 
@@ -426,9 +482,11 @@ void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*
 {
     m_state.isInteracting = true;
 
-    // Consecutive fast touchscreen & Precision Touchpad swipe acceleration:
-    // When flicking repeatedly in the same direction within 900ms, smoothly ramp up velocity
-    // so you can rocket across long PDFs with natural momentum.
+    // Document-length-adaptive consecutive touchscreen & Precision Touchpad swipe acceleration:
+    // - Short documents (<= 8 screens): calm, precise scrolling (mild boost only).
+    // - Long documents (e.g. 500-page textbooks): single swipes stay normal/precise, while
+    //   consecutive rapid flicks in the same direction within 950ms ramp up strongly so you
+    //   can traverse hundreds of pages in a few quick swipes.
     if (m_canBoostNextInertia && m_tracker)
     {
         m_canBoostNextInertia = false;
@@ -443,9 +501,9 @@ void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*
                 ? std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastFlingTime).count()
                 : 10000LL;
 
-            if (sign == m_lastFlingSign && elapsedMs <= 900)
+            if (sign == m_lastFlingSign && elapsedMs <= 950)
             {
-                m_flingStreak = std::min(6.0f, m_flingStreak + 1.0f);
+                m_flingStreak = std::min(7.0f, m_flingStreak + 1.0f);
             }
             else
             {
@@ -457,15 +515,25 @@ void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*
 
             if (m_flingStreak >= 1.0f)
             {
-                // Progressive acceleration on consecutive swipes (1.65x -> 2.45x -> 3.40x -> 4.50x -> 5.75x -> 7.15x)
-                const float extraFactor = 0.65f * m_flingStreak + 0.075f * m_flingStreak * m_flingStreak;
+                const float docScale = DocumentAccelScale();
+                const float s = m_flingStreak;
+                // Short doc (docScale=0): 1.5x -> 2.1x -> 2.8x (gentle & precise).
+                // 500-page doc (docScale=6.5): 3.4x -> 8.6x -> 17.5x -> 31x -> 50x -> 75x -> 108x!
+                const float extraFactor =
+                    (0.50f + 0.25f * docScale) * s +
+                    (0.08f + 0.24f * docScale) * s * s +
+                    (0.025f * docScale) * s * s * s;
+
                 const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
-                // Only boost when we are not already overscrolling past the edge we're heading toward.
                 const bool headingIntoTopEdge = (vy < 0.0f && m_state.scrollY <= 0.0f);
                 const bool headingIntoBottomEdge = (vy > 0.0f && m_state.scrollY >= maxY);
+
                 if (!headingIntoTopEdge && !headingIntoBottomEdge)
                 {
-                    m_tracker.TryUpdatePositionWithAdditionalVelocity(float3{ 0.0f, vy * extraFactor, 0.0f });
+                    // Cap added velocity so a single flick never teleports blindly past > 55% of doc height.
+                    const float maxExtraVel = std::max(6000.0f, maxY * 1.4f);
+                    const float extraVy = std::clamp(vy * extraFactor, -maxExtraVel, maxExtraVel);
+                    m_tracker.TryUpdatePositionWithAdditionalVelocity(float3{ 0.0f, extraVy, 0.0f });
                 }
             }
         }
