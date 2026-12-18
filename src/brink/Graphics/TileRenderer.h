@@ -96,12 +96,14 @@ private:
     };
 
     void EvictGpuCacheIfNeeded();
+    void SyncDeviceGeneration(GraphicsDevice& gfx);
     winrt::com_ptr<ID2D1Bitmap1> UploadBitmap(GraphicsDevice& gfx, const PixelBuffer& pixels);
     void EnsureBrushes(GraphicsDevice& gfx);
 
     DocumentWorker& m_worker;
     uint64_t m_docId = 0;
     uint64_t m_generation = 0;
+    uint64_t m_deviceGeneration = 0;
 
     std::vector<PageLayout> m_pages;
     float m_contentWidthPt = 0.0f;

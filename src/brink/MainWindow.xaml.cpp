@@ -91,6 +91,7 @@ MainWindow::MainWindow()
                     return;
                 }
                 self->m_renderer->OnLowResReady(*self->m_graphics, std::move(*sharedResult));
+                self->UpdateStatusText();
                 self->RequestRender();
             });
         },
@@ -111,6 +112,7 @@ MainWindow::MainWindow()
                     return;
                 }
                 self->m_renderer->OnTileReady(*self->m_graphics, std::move(*sharedResult));
+                self->UpdateStatusText();
                 self->RequestRender();
             });
         });
@@ -378,8 +380,8 @@ void MainWindow::OnRootKeyDown(IInspectable const&, KeyRoutedEventArgs const& ar
     }
     else if (key == VirtualKey::End)
     {
-        const uint32_t lastPage = m_renderer->PageCount() > 0 ? m_renderer->PageCount() - 1 : 0;
-        m_viewport->ScrollToY(m_renderer->PageTopYDip(lastPage, vp.zoom), true);
+        const float maxY = std::max(0.0f, m_renderer->ContentHeightPt() * vp.zoom - vp.viewportHeightDip);
+        m_viewport->ScrollToY(maxY, true);
         args.Handled(true);
     }
 }

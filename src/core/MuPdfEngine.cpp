@@ -1,6 +1,9 @@
 #include "MuPdfEngine.h"
 
+#pragma warning(push)
+#pragma warning(disable : 4100 4611)
 #include <mupdf/fitz.h>
+#pragma warning(pop)
 
 #include <Windows.h>
 #include <algorithm>
@@ -87,16 +90,22 @@ bool MuPdfEngine::Open(const std::wstring& filePath, std::string& outError)
 
         m_pageSizes.clear();
         m_pageSizes.reserve(static_cast<size_t>(count));
+        m_pageOrigins.clear();
+        m_pageOrigins.reserve(static_cast<size_t>(count));
 
         // Fast page bounds scan. For huge PDFs, MuPDF caches page tree refs cleanly.
         for (int i = 0; i < count; ++i)
         {
             PageSize ps{};
+            float ox = 0.0f;
+            float oy = 0.0f;
             fz_page* page = nullptr;
             fz_try(m_ctx)
             {
                 page = fz_load_page(m_ctx, m_doc, i);
                 fz_rect bounds = fz_bound_page(m_ctx, page);
+                ox = bounds.x0;
+                oy = bounds.y0;
                 ps.widthPt = std::max(1.0f, bounds.x1 - bounds.x0);
                 ps.heightPt = std::max(1.0f, bounds.y1 - bounds.y0);
             }
@@ -111,8 +120,11 @@ bool MuPdfEngine::Open(const std::wstring& filePath, std::string& outError)
             {
                 // Fallback to US Letter if an individual page dict is corrupt.
                 ps = PageSize{};
+                ox = 0.0f;
+                oy = 0.0f;
             }
             m_pageSizes.push_back(ps);
+            m_pageOrigins.emplace_back(ox, oy);
         }
 
         ok = true;
@@ -131,6 +143,7 @@ void MuPdfEngine::Close()
 {
     ClearCache();
     m_pageSizes.clear();
+    m_pageOrigins.clear();
     if (m_doc && m_ctx)
     {
         fz_drop_document(m_ctx, m_doc);
@@ -185,9 +198,12 @@ fz_display_list* MuPdfEngine::GetOrCreateDisplayList(uint32_t pageIndex)
     {
         page = fz_load_page(m_ctx, m_doc, static_cast<int>(pageIndex));
         fz_rect bounds = fz_bound_page(m_ctx, page);
-        list = fz_new_display_list(m_ctx, bounds);
+        // Normalize non-zero CropBox/MediaBox origins to (0, 0) so every page renders aligned.
+        fz_matrix norm = fz_translate(-bounds.x0, -bounds.y0);
+        fz_rect normBounds{ 0.0f, 0.0f, std::max(1.0f, bounds.x1 - bounds.x0), std::max(1.0f, bounds.y1 - bounds.y0) };
+        list = fz_new_display_list(m_ctx, normBounds);
         dev = fz_new_list_device(m_ctx, list);
-        fz_run_page(m_ctx, page, dev, fz_identity, nullptr);
+        fz_run_page(m_ctx, page, dev, norm, nullptr);
         fz_close_device(m_ctx, dev);
     }
     fz_always(m_ctx)

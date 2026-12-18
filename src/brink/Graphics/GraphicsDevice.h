@@ -39,6 +39,7 @@ public:
     uint32_t WidthPx() const noexcept { return m_widthPx; }
     uint32_t HeightPx() const noexcept { return m_heightPx; }
     float DpiScale() const noexcept { return m_dpiScale; }
+    uint64_t DeviceGeneration() const noexcept { return m_deviceGeneration; }
     std::wstring AdapterDescription() const { return m_adapterDesc; }
 
 private:
@@ -64,6 +65,7 @@ private:
     uint32_t m_widthPx = 0;
     uint32_t m_heightPx = 0;
     float m_dpiScale = 1.0f;
+    uint64_t m_deviceGeneration = 0;
     std::wstring m_adapterDesc;
 };
 

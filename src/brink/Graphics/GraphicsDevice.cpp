@@ -175,6 +175,7 @@ bool GraphicsDevice::CreateDeviceResources()
         return false;
     }
 
+    ++m_deviceGeneration;
     return true;
 }
 

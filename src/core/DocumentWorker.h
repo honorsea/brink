@@ -98,6 +98,10 @@ public:
     // Bump viewport generation to cancel stale tile jobs.
     uint64_t BumpGeneration();
 
+    // Update the currently visible page range so stale off-screen jobs queued during
+    // high-speed flings are culled in O(1) before rasterizing.
+    void UpdateVisiblePageRange(uint32_t firstPage, uint32_t lastPage) noexcept;
+
     void RequestLowResPage(
         uint64_t docId,
         uint32_t pageIndex,
@@ -171,6 +175,8 @@ private:
     uint64_t m_nextSequence = 1;
     std::atomic<uint64_t> m_activeDocId{ 0 };
     std::atomic<uint64_t> m_generation{ 1 };
+    std::atomic<uint32_t> m_visibleFirstPage{ 0 };
+    std::atomic<uint32_t> m_visibleLastPage{ 0 };
 
     OpenCallback m_onOpen;
     LowResCallback m_onLowRes;

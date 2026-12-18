@@ -63,6 +63,7 @@ private:
     fz_context* m_ctx = nullptr;
     fz_document* m_doc = nullptr;
     std::vector<PageSize> m_pageSizes;
+    std::vector<std::pair<float, float>> m_pageOrigins; // MediaBox/CropBox (x0, y0) per page
 
     size_t m_budgetBytes = kDefaultDisplayListBudgetBytes;
     size_t m_cachedBytes = 0;

@@ -135,6 +135,18 @@ winrt::com_ptr<ID2D1Bitmap1> TileRenderer::UploadBitmap(GraphicsDevice& gfx, con
     return SUCCEEDED(hr) ? bitmap : nullptr;
 }
 
+void TileRenderer::SyncDeviceGeneration(GraphicsDevice& gfx)
+{
+    const uint64_t gen = gfx.DeviceGeneration();
+    if (m_deviceGeneration != gen)
+    {
+        ReleaseGpuResources();
+        m_lastRasterPixelScale = 0.0f;
+        m_activeScaleBucket = 0;
+        m_deviceGeneration = gen;
+    }
+}
+
 void TileRenderer::OnLowResReady(GraphicsDevice& gfx, LowResResult&& result)
 {
     if (result.docId != m_docId)
@@ -142,6 +154,7 @@ void TileRenderer::OnLowResReady(GraphicsDevice& gfx, LowResResult&& result)
         return;
     }
 
+    SyncDeviceGeneration(gfx);
     m_lowResPending.erase(result.pageIndex);
 
     auto bitmap = UploadBitmap(gfx, result.pixels);
@@ -174,6 +187,7 @@ void TileRenderer::OnTileReady(GraphicsDevice& gfx, TileResult&& result)
         return;
     }
 
+    SyncDeviceGeneration(gfx);
     m_tilePending.erase(result.key);
 
     auto bitmap = UploadBitmap(gfx, result.pixels);
@@ -257,6 +271,24 @@ void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExact
         }
         lastVisible = i;
     }
+
+    // Inform DocumentWorker of the active visible range so stale jobs from fast flings are culled in O(1).
+    m_worker.UpdateVisiblePageRange(firstVisible, lastVisible);
+
+    // Prune pending flags for pages culled outside the active window so scrolling back later always re-requests them.
+    const uint32_t keepLowStart = (firstVisible >= 3) ? (firstVisible - 3) : 0;
+    const uint32_t keepLowEnd = lastVisible + 3;
+    std::erase_if(m_lowResPending, [keepLowStart, keepLowEnd](uint32_t pageIdx)
+    {
+        return pageIdx < keepLowStart || pageIdx > keepLowEnd;
+    });
+
+    const uint32_t keepTileStart = (firstVisible >= 1) ? (firstVisible - 1) : 0;
+    const uint32_t keepTileEnd = lastVisible + 1;
+    std::erase_if(m_tilePending, [keepTileStart, keepTileEnd](const TileKey& k)
+    {
+        return k.pageIndex < keepTileStart || k.pageIndex > keepTileEnd;
+    });
 
     // Pass 1: Always ensure low-res full-page textures exist for visible + 2 prefetch pages.
     const uint32_t lowResStart = (firstVisible >= 2) ? (firstVisible - 2) : 0;
@@ -373,6 +405,13 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
         return;
     }
 
+    const bool deviceReset = (m_deviceGeneration != gfx.DeviceGeneration());
+    SyncDeviceGeneration(gfx);
+    if (deviceReset && HasDocument())
+    {
+        ScheduleVisibleTiles(vp, true);
+    }
+
     ID2D1DeviceContext3* ctx = gfx.D2DContext();
     EnsureBrushes(gfx);
 
@@ -405,8 +444,17 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
                 break;
             }
 
-            const float leftDip = page.xPt * zoom - vp.scrollX;
-            const float topDip = page.yPt * zoom - vp.scrollY;
+            const bool exactPixelAligned = !vp.isInteracting &&
+                (m_lastRasterPixelScale > 0.0f) &&
+                (std::abs(zoom * dpiScale - m_lastRasterPixelScale) < 0.01f);
+
+            const auto snapDip = [dpiScale, exactPixelAligned](float v) noexcept -> float
+            {
+                return exactPixelAligned ? (std::round(v * dpiScale) / dpiScale) : v;
+            };
+
+            const float leftDip = snapDip(page.xPt * zoom - vp.scrollX);
+            const float topDip = snapDip(page.yPt * zoom - vp.scrollY);
             const float widthDip = page.widthPt * zoom;
             const float heightDip = page.heightPt * zoom;
             const D2D1_RECT_F pageRect = D2D1::RectF(leftDip, topDip, leftDip + widthDip, topDip + heightDip);
@@ -481,10 +529,12 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
                                 std::min(tileRightDip, pageRect.right),
                                 std::min(tileBottomDip, pageRect.bottom));
 
-                            const D2D1_INTERPOLATION_MODE interp =
-                                (std::abs(zoom * dpiScale - tilePixelScale) < 0.01f)
-                                    ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
-                                    : D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+                            // Fast hardware bilinear during 120Hz gestures; exact 1:1 nearest or high-quality cubic when settled.
+                            const D2D1_INTERPOLATION_MODE interp = exactPixelAligned
+                                ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+                                : (vp.isInteracting
+                                    ? D2D1_INTERPOLATION_MODE_LINEAR
+                                    : D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
 
                             ctx->DrawBitmap(tileIt->second->bitmap.get(), destRect, 1.0f, interp);
                         }

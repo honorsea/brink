@@ -50,6 +50,12 @@ uint64_t DocumentWorker::BumpGeneration()
     return m_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
 }
 
+void DocumentWorker::UpdateVisiblePageRange(uint32_t firstPage, uint32_t lastPage) noexcept
+{
+    m_visibleFirstPage.store(firstPage, std::memory_order_release);
+    m_visibleLastPage.store(lastPage, std::memory_order_release);
+}
+
 void DocumentWorker::RequestLowResPage(
     uint64_t docId,
     uint32_t pageIndex,
@@ -185,19 +191,41 @@ void DocumentWorker::WorkerLoop()
         }
         else if (job.kind == JobKind::LowRes)
         {
+            // Cull pages the user already flew past during rapid scrolling so stopping
+            // on a distant page paints immediately without draining a stale backlog.
+            const uint32_t visFirst = m_visibleFirstPage.load(std::memory_order_acquire);
+            const uint32_t visLast = m_visibleLastPage.load(std::memory_order_acquire);
+            const uint32_t keepStart = (visFirst >= 3) ? (visFirst - 3) : 0;
+            const uint32_t keepEnd = visLast + 3;
+            if (job.pageIndex < keepStart || job.pageIndex > keepEnd)
+            {
+                continue;
+            }
+
             LowResResult result{};
             result.docId = job.docId;
             result.pageIndex = job.pageIndex;
-            if (m_engine->RenderLowResPage(job.pageIndex, job.maxDimensionPx, result.pixels) && onLowRes)
+            m_engine->RenderLowResPage(job.pageIndex, job.maxDimensionPx, result.pixels);
+            if (onLowRes)
             {
+                // Always notify even on failure (empty pixels) so pending tracking never leaks.
                 onLowRes(std::move(result));
             }
         }
         else if (job.kind == JobKind::Tile)
         {
-            // Skip stale tiles when the viewport has zoomed/scrolled to a newer generation.
+            // Skip stale tiles when the viewport has zoomed or scrolled away.
             if (job.priority == RenderPriority::VisibleTile &&
                 job.generation != m_generation.load(std::memory_order_acquire))
+            {
+                continue;
+            }
+
+            const uint32_t visFirst = m_visibleFirstPage.load(std::memory_order_acquire);
+            const uint32_t visLast = m_visibleLastPage.load(std::memory_order_acquire);
+            const uint32_t keepStart = (visFirst >= 1) ? (visFirst - 1) : 0;
+            const uint32_t keepEnd = visLast + 1;
+            if (job.pageIndex < keepStart || job.pageIndex > keepEnd)
             {
                 continue;
             }
@@ -205,15 +233,15 @@ void DocumentWorker::WorkerLoop()
             TileResult result{};
             result.docId = job.docId;
             result.key = job.tileKey;
-            if (m_engine->RenderTile(
-                    job.pageIndex,
-                    job.scale,
-                    job.originXPx,
-                    job.originYPx,
-                    job.widthPx,
-                    job.heightPx,
-                    result.pixels) &&
-                onTile)
+            m_engine->RenderTile(
+                job.pageIndex,
+                job.scale,
+                job.originXPx,
+                job.originYPx,
+                job.widthPx,
+                job.heightPx,
+                result.pixels);
+            if (onTile)
             {
                 onTile(std::move(result));
             }
