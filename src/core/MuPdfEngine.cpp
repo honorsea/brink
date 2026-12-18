@@ -180,6 +180,217 @@ std::string FormatRgbFillOp(const InkColor& c)
     return std::string(buf);
 }
 
+void AppendUtf8(std::string& out, uint32_t cp)
+{
+    if (cp <= 0x7F)
+    {
+        out.push_back(static_cast<char>(cp));
+    }
+    else if (cp <= 0x7FF)
+    {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+    else if (cp <= 0xFFFF)
+    {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+    else if (cp <= 0x10FFFF)
+    {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+uint32_t AsciiLower(uint32_t cp) noexcept
+{
+    return (cp >= 'A' && cp <= 'Z') ? (cp + 32) : cp;
+}
+
+std::vector<uint32_t> DecodeUtf8Lower(const std::string& s)
+{
+    std::vector<uint32_t> out;
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size())
+    {
+        const unsigned char b0 = static_cast<unsigned char>(s[i]);
+        uint32_t cp = b0;
+        size_t adv = 1;
+        if ((b0 & 0xE0) == 0xC0 && i + 1 < s.size())
+        {
+            cp = ((b0 & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
+            adv = 2;
+        }
+        else if ((b0 & 0xF0) == 0xE0 && i + 2 < s.size())
+        {
+            cp = ((b0 & 0x0F) << 12) |
+                 ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(s[i + 2]) & 0x3F);
+            adv = 3;
+        }
+        else if ((b0 & 0xF8) == 0xF0 && i + 3 < s.size())
+        {
+            cp = ((b0 & 0x07) << 18) |
+                 ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 12) |
+                 ((static_cast<unsigned char>(s[i + 2]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(s[i + 3]) & 0x3F);
+            adv = 4;
+        }
+        out.push_back(AsciiLower(cp));
+        i += adv;
+    }
+    return out;
+}
+
+std::string EscapePdfWinAnsiString(const std::string& utf8)
+{
+    std::string out;
+    out.reserve(utf8.size() + 8);
+    for (size_t i = 0; i < utf8.size(); ++i)
+    {
+        const unsigned char ch = static_cast<unsigned char>(utf8[i]);
+        if (ch == '(' || ch == ')' || ch == '\\')
+        {
+            out.push_back('\\');
+            out.push_back(static_cast<char>(ch));
+        }
+        else if (ch >= 32 && ch < 127)
+        {
+            out.push_back(static_cast<char>(ch));
+        }
+        else if (ch >= 0xC0)
+        {
+            // Decode UTF-8 to codepoint; pass Latin-1 bytes directly, replace others with '?'.
+            uint32_t cp = '?';
+            if ((ch & 0xE0) == 0xC0 && i + 1 < utf8.size())
+            {
+                cp = ((ch & 0x1F) << 6) | (static_cast<unsigned char>(utf8[i + 1]) & 0x3F);
+                i += 1;
+            }
+            else if ((ch & 0xF0) == 0xE0 && i + 2 < utf8.size())
+            {
+                cp = ((ch & 0x0F) << 12) |
+                     ((static_cast<unsigned char>(utf8[i + 1]) & 0x3F) << 6) |
+                     (static_cast<unsigned char>(utf8[i + 2]) & 0x3F);
+                i += 2;
+            }
+            else if ((ch & 0xF8) == 0xF0 && i + 3 < utf8.size())
+            {
+                i += 3;
+            }
+            out.push_back((cp >= 0xA0 && cp <= 0xFF) ? static_cast<char>(cp) : '?');
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> WrapFreeTextLines(const std::string& text, float boxWidthPt, float fontSizePt)
+{
+    std::vector<std::string> lines;
+    const float avgCharPt = std::max(3.0f, fontSizePt * 0.52f);
+    const size_t maxChars = std::max<size_t>(4, static_cast<size_t>(std::max(10.0f, boxWidthPt - 8.0f) / avgCharPt));
+
+    size_t pos = 0;
+    while (pos <= text.size())
+    {
+        const size_t nl = text.find('\n', pos);
+        const size_t end = (nl == std::string::npos) ? text.size() : nl;
+        std::string para = text.substr(pos, end - pos);
+        if (!para.empty() && para.back() == '\r') para.pop_back();
+
+        if (para.empty())
+        {
+            lines.emplace_back();
+        }
+        else
+        {
+            size_t lp = 0;
+            while (lp < para.size())
+            {
+                if (para.size() - lp <= maxChars)
+                {
+                    lines.push_back(para.substr(lp));
+                    break;
+                }
+                size_t brk = para.rfind(' ', lp + maxChars);
+                if (brk == std::string::npos || brk <= lp)
+                {
+                    brk = lp + maxChars;
+                    lines.push_back(para.substr(lp, brk - lp));
+                    lp = brk;
+                }
+                else
+                {
+                    lines.push_back(para.substr(lp, brk - lp));
+                    lp = brk + 1;
+                }
+            }
+        }
+
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    return lines;
+}
+
+void FlattenOutlineRecursive(
+    fz_outline* node,
+    uint32_t depth,
+    uint32_t pageCount,
+    std::vector<OutlineItem>& out)
+{
+    if (depth > 32) return;
+    for (fz_outline* cur = node; cur != nullptr; cur = cur->next)
+    {
+        OutlineItem item{};
+        item.title = cur->title ? cur->title : "";
+        item.depth = depth;
+        if (cur->page.page >= 0 && static_cast<uint32_t>(cur->page.page) < pageCount)
+        {
+            item.pageIndex = cur->page.page;
+            item.destYPt = std::max(0.0f, cur->y);
+        }
+        else
+        {
+            item.pageIndex = -1;
+        }
+        out.push_back(std::move(item));
+        if (cur->down)
+        {
+            FlattenOutlineRecursive(cur->down, depth + 1, pageCount, out);
+        }
+    }
+}
+
+void AppendQuadAsLineMerged(std::vector<TextQuad>& out, const PdfRect& charBox)
+{
+    if (charBox.Empty()) return;
+    if (!out.empty())
+    {
+        TextQuad& last = out.back();
+        const float lastMinY = std::min({ last.ulY, last.urY, last.llY, last.lrY });
+        const float lastMaxY = std::max({ last.ulY, last.urY, last.llY, last.lrY });
+        const float lastMaxX = std::max(last.urX, last.lrX);
+        const float overlapY = std::min(lastMaxY, charBox.y1) - std::max(lastMinY, charBox.y0);
+        const float minH = std::max(1.0f, std::min(lastMaxY - lastMinY, charBox.Height()));
+        if (overlapY >= minH * 0.45f && (charBox.x0 - lastMaxX) <= minH * 1.4f)
+        {
+            const float top = std::min(lastMinY, charBox.y0);
+            const float bot = std::max(lastMaxY, charBox.y1);
+            const float left = std::min(last.ulX, charBox.x0);
+            const float right = std::max(lastMaxX, charBox.x1);
+            last = TextQuad::FromRect(PdfRect{ left, top, right, bot });
+            return;
+        }
+    }
+    out.push_back(TextQuad::FromRect(charBox));
+}
+
 } // namespace
 
 MuPdfEngine::MuPdfEngine(size_t displayListBudgetBytes)
@@ -359,6 +570,8 @@ bool MuPdfEngine::OpenInternal(const std::wstring& filePath, bool preserveSessio
 void MuPdfEngine::Close()
 {
     ClearCache();
+    m_textLruList.clear();
+    m_textLruMap.clear();
     m_pageSizes.clear();
     m_pageOrigins.clear();
     m_savedAnnotPages.clear();
@@ -587,6 +800,251 @@ bool MuPdfEngine::RenderLowResPage(
     return RenderTile(pageIndex, scale, 0, 0, widthPx, heightPx, outPixels);
 }
 
+const PageTextData* MuPdfEngine::GetOrCreateTextPage(uint32_t pageIndex)
+{
+    auto it = m_textLruMap.find(pageIndex);
+    if (it != m_textLruMap.end())
+    {
+        m_textLruList.splice(m_textLruList.begin(), m_textLruList, it->second);
+        return &it->second->data;
+    }
+
+    if (!m_ctx || !m_doc || pageIndex >= m_pageSizes.size())
+    {
+        return nullptr;
+    }
+
+    PageTextData extracted{};
+    extracted.pageIndex = pageIndex;
+
+    fz_page* page = nullptr;
+    fz_stext_page* stext = nullptr;
+    fz_device* dev = nullptr;
+    bool ok = false;
+
+    fz_try(m_ctx)
+    {
+        page = fz_load_page(m_ctx, m_doc, static_cast<int>(pageIndex));
+        fz_rect bounds = fz_bound_page(m_ctx, page);
+        const float ox = bounds.x0;
+        const float oy = bounds.y0;
+        fz_rect normBounds{ 0.0f, 0.0f, std::max(1.0f, bounds.x1 - ox), std::max(1.0f, bounds.y1 - oy) };
+        stext = fz_new_stext_page(m_ctx, normBounds);
+
+        fz_stext_options opts{};
+        opts.flags = FZ_STEXT_PRESERVE_WHITESPACE;
+        dev = fz_new_stext_device(m_ctx, stext, &opts);
+        fz_run_page(m_ctx, page, dev, fz_translate(-ox, -oy), nullptr);
+        fz_close_device(m_ctx, dev);
+        ok = true;
+    }
+    fz_always(m_ctx)
+    {
+        if (dev)
+        {
+            fz_drop_device(m_ctx, dev);
+            dev = nullptr;
+        }
+        if (page)
+        {
+            fz_drop_page(m_ctx, page);
+            page = nullptr;
+        }
+    }
+    fz_catch(m_ctx)
+    {
+        if (stext)
+        {
+            fz_drop_stext_page(m_ctx, stext);
+            stext = nullptr;
+        }
+        ok = false;
+    }
+
+    if (ok && stext)
+    {
+        for (fz_stext_block* blk = stext->first_block; blk != nullptr; blk = blk->next)
+        {
+            if (blk->type != FZ_STEXT_BLOCK_TEXT) continue;
+            for (fz_stext_line* line = blk->u.t.first_line; line != nullptr; line = line->next)
+            {
+                const uint32_t lineIdx = static_cast<uint32_t>(extracted.lines.size());
+                const uint32_t firstChar = static_cast<uint32_t>(extracted.chars.size());
+                float lminX = 1e9f, lminY = 1e9f, lmaxX = -1e9f, lmaxY = -1e9f;
+
+                for (fz_stext_char* ch = line->first_char; ch != nullptr; ch = ch->next)
+                {
+                    if (ch->c <= 0) continue;
+                    const fz_rect r = fz_rect_from_quad(ch->quad);
+                    PdfRect box{ r.x0, r.y0, r.x1, r.y1 };
+                    lminX = std::min(lminX, box.x0);
+                    lminY = std::min(lminY, box.y0);
+                    lmaxX = std::max(lmaxX, box.x1);
+                    lmaxY = std::max(lmaxY, box.y1);
+
+                    TextCharInfo ci{};
+                    ci.codepoint = static_cast<uint32_t>(ch->c);
+                    ci.bbox = box;
+                    ci.lineIndex = lineIdx;
+                    extracted.chars.push_back(ci);
+                }
+
+                const uint32_t charCount = static_cast<uint32_t>(extracted.chars.size()) - firstChar;
+                if (charCount > 0)
+                {
+                    TextLineInfo li{};
+                    li.firstChar = firstChar;
+                    li.charCount = charCount;
+                    li.bbox = PdfRect{ lminX, lminY, lmaxX, lmaxY };
+                    extracted.lines.push_back(li);
+                }
+            }
+        }
+        fz_drop_stext_page(m_ctx, stext);
+    }
+
+    if (m_textLruList.size() >= kMaxCachedTextPages)
+    {
+        auto& victim = m_textLruList.back();
+        m_textLruMap.erase(victim.pageIndex);
+        m_textLruList.pop_back();
+    }
+
+    m_textLruList.push_front(CachedTextPage{ pageIndex, std::move(extracted) });
+    m_textLruMap[pageIndex] = m_textLruList.begin();
+    return &m_textLruList.front().data;
+}
+
+bool MuPdfEngine::ExtractPageText(uint32_t pageIndex, PageTextData& outText)
+{
+    const PageTextData* data = GetOrCreateTextPage(pageIndex);
+    if (!data)
+    {
+        outText = PageTextData{};
+        return false;
+    }
+    outText = *data;
+    return true;
+}
+
+bool MuPdfEngine::SearchPageText(
+    uint32_t pageIndex,
+    const std::string& queryUtf8,
+    std::vector<SearchMatch>& outMatches)
+{
+    outMatches.clear();
+    if (queryUtf8.empty() || pageIndex >= m_pageSizes.size())
+    {
+        return false;
+    }
+
+    const std::vector<uint32_t> needle = DecodeUtf8Lower(queryUtf8);
+    if (needle.empty())
+    {
+        return false;
+    }
+
+    const PageTextData* data = GetOrCreateTextPage(pageIndex);
+    if (!data || data->chars.size() < needle.size())
+    {
+        return true;
+    }
+
+    // Build lowered flat codepoint array mapping index -> char index.
+    const size_t nChars = data->chars.size();
+    std::vector<uint32_t> hay;
+    hay.reserve(nChars);
+    for (const auto& c : data->chars)
+    {
+        hay.push_back(AsciiLower(c.codepoint));
+    }
+
+    const size_t nLen = needle.size();
+    for (size_t i = 0; i + nLen <= nChars; )
+    {
+        bool match = true;
+        for (size_t k = 0; k < nLen; ++k)
+        {
+            if (hay[i + k] != needle[k])
+            {
+                match = false;
+                break;
+            }
+        }
+        if (!match)
+        {
+            ++i;
+            continue;
+        }
+
+        SearchMatch m{};
+        m.pageIndex = pageIndex;
+        for (size_t k = 0; k < nLen; ++k)
+        {
+            AppendQuadAsLineMerged(m.quads, data->chars[i + k].bbox);
+        }
+        if (!m.quads.empty())
+        {
+            m.focusRect = m.quads[0].Bounds();
+        }
+
+        // Build compact context snippet around the match.
+        const size_t snipStart = (i > 24) ? (i - 24) : 0;
+        const size_t snipEnd = std::min(nChars, i + nLen + 36);
+        if (snipStart > 0) m.snippet.append("...");
+        for (size_t s = snipStart; s < snipEnd; ++s)
+        {
+            if (s > snipStart && data->chars[s].lineIndex != data->chars[s - 1].lineIndex)
+            {
+                if (!m.snippet.empty() && m.snippet.back() != ' ') m.snippet.push_back(' ');
+            }
+            const uint32_t cp = data->chars[s].codepoint;
+            if (cp == '\n' || cp == '\r' || cp == '\t')
+            {
+                if (m.snippet.empty() || m.snippet.back() != ' ') m.snippet.push_back(' ');
+            }
+            else
+            {
+                AppendUtf8(m.snippet, cp);
+            }
+        }
+        if (snipEnd < nChars) m.snippet.append("...");
+
+        outMatches.push_back(std::move(m));
+        i += nLen;
+    }
+
+    return true;
+}
+
+bool MuPdfEngine::GetOutline(std::vector<OutlineItem>& outOutline)
+{
+    outOutline.clear();
+    if (!m_ctx || !m_doc)
+    {
+        return false;
+    }
+
+    fz_outline* outline = nullptr;
+    fz_try(m_ctx)
+    {
+        outline = fz_load_outline(m_ctx, m_doc);
+    }
+    fz_catch(m_ctx)
+    {
+        outline = nullptr;
+    }
+
+    if (!outline)
+    {
+        return true; // Valid document with no bookmarks
+    }
+
+    FlattenOutlineRecursive(outline, 0, static_cast<uint32_t>(m_pageSizes.size()), outOutline);
+    fz_drop_outline(m_ctx, outline);
+    return true;
+}
+
 bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& outResult)
 {
     outResult = SaveResult{};
@@ -622,8 +1080,11 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
         return false;
     }
 
-    // Group strokes to add by pageIndex, and collect pages touched by deletions.
+    // Group markups to add by pageIndex, and collect pages touched by deletions.
     std::unordered_map<uint32_t, std::vector<const InkStroke*>> addsByPage;
+    std::unordered_map<uint32_t, std::vector<const HighlightAnnot*>> highlightsByPage;
+    std::unordered_map<uint32_t, std::vector<const FreeTextAnnot*>> freeTextsByPage;
+    std::unordered_map<uint32_t, std::vector<const StickyNoteAnnot*>> notesByPage;
     std::set<uint32_t> touchedPages;
 
     for (const auto& stroke : request.payload.strokesToAdd)
@@ -632,6 +1093,30 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
         {
             addsByPage[stroke.pageIndex].push_back(&stroke);
             touchedPages.insert(stroke.pageIndex);
+        }
+    }
+    for (const auto& hl : request.payload.highlightsToAdd)
+    {
+        if (hl.pageIndex < m_pageSizes.size() && !hl.quads.empty())
+        {
+            highlightsByPage[hl.pageIndex].push_back(&hl);
+            touchedPages.insert(hl.pageIndex);
+        }
+    }
+    for (const auto& ft : request.payload.freeTextsToAdd)
+    {
+        if (ft.pageIndex < m_pageSizes.size())
+        {
+            freeTextsByPage[ft.pageIndex].push_back(&ft);
+            touchedPages.insert(ft.pageIndex);
+        }
+    }
+    for (const auto& note : request.payload.stickyNotesToAdd)
+    {
+        if (note.pageIndex < m_pageSizes.size())
+        {
+            notesByPage[note.pageIndex].push_back(&note);
+            touchedPages.insert(note.pageIndex);
         }
     }
 
@@ -855,6 +1340,341 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
                         fz_catch(m_ctx)
                         {
                             fz_rethrow(m_ctx);
+                        }
+                    }
+                }
+
+                // Compute page coordinate transform once if we have Highlight, FreeText, or StickyNote.
+                const bool hasOtherAnnots =
+                    highlightsByPage.find(pageIndex) != highlightsByPage.end() ||
+                    freeTextsByPage.find(pageIndex) != freeTextsByPage.end() ||
+                    notesByPage.find(pageIndex) != notesByPage.end();
+
+                if (hasOtherAnnots)
+                {
+                    fz_rect fitzBounds = pdf_bound_page(m_ctx, pdfPage, FZ_CROP_BOX);
+                    fz_rect pageBox{};
+                    fz_matrix pageCtm = fz_identity;
+                    pdf_page_transform(m_ctx, pdfPage, &pageBox, &pageCtm);
+                    const fz_matrix fitzToPdf = fz_invert_matrix(pageCtm);
+
+                    // 3. Smart text-snapping /Highlight annotations (/QuadPoints + Multiply /AP /N)
+                    auto hlIt = highlightsByPage.find(pageIndex);
+                    if (hlIt != highlightsByPage.end())
+                    {
+                        for (const HighlightAnnot* hlPtr : hlIt->second)
+                        {
+                            const HighlightAnnot& hl = *hlPtr;
+                            HighlightAnnot boundsCopy = hl;
+                            boundsCopy.RecomputeBounds();
+                            if (boundsCopy.bounds.Empty()) continue;
+
+                            constexpr float kPadPt = 0.5f;
+                            const fz_rect fitzRect{
+                                boundsCopy.bounds.x0 + fitzBounds.x0 - kPadPt,
+                                boundsCopy.bounds.y0 + fitzBounds.y0 - kPadPt,
+                                boundsCopy.bounds.x1 + fitzBounds.x0 + kPadPt,
+                                boundsCopy.bounds.y1 + fitzBounds.y0 + kPadPt
+                            };
+                            fz_rect rawPdfRect = fz_transform_rect(fitzRect, fitzToPdf);
+                            if (rawPdfRect.x1 < rawPdfRect.x0) std::swap(rawPdfRect.x0, rawPdfRect.x1);
+                            if (rawPdfRect.y1 < rawPdfRect.y0) std::swap(rawPdfRect.y0, rawPdfRect.y1);
+
+                            const std::string annotName = hl.PdfAnnotName();
+                            const std::string contentsText = hl.selectedText;
+                            std::vector<fz_quad> fitzQuads;
+                            fitzQuads.reserve(hl.quads.size());
+
+                            std::string apStream;
+                            apStream.append("q\n/GS0 gs\n");
+                            apStream.append(FormatRgbFillOp(hl.color));
+                            for (const auto& q : hl.quads)
+                            {
+                                fz_quad fq{};
+                                fq.ul = fz_point{ q.ulX + fitzBounds.x0, q.ulY + fitzBounds.y0 };
+                                fq.ur = fz_point{ q.urX + fitzBounds.x0, q.urY + fitzBounds.y0 };
+                                fq.ll = fz_point{ q.llX + fitzBounds.x0, q.llY + fitzBounds.y0 };
+                                fq.lr = fz_point{ q.lrX + fitzBounds.x0, q.lrY + fitzBounds.y0 };
+                                fitzQuads.push_back(fq);
+
+                                fz_quad pq = fz_transform_quad(fq, fitzToPdf);
+                                char qbuf[192]{};
+                                std::snprintf(
+                                    qbuf, sizeof(qbuf),
+                                    "%.3f %.3f m %.3f %.3f l %.3f %.3f l %.3f %.3f l h\n",
+                                    pq.ul.x - rawPdfRect.x0, pq.ul.y - rawPdfRect.y0,
+                                    pq.ur.x - rawPdfRect.x0, pq.ur.y - rawPdfRect.y0,
+                                    pq.lr.x - rawPdfRect.x0, pq.lr.y - rawPdfRect.y0,
+                                    pq.ll.x - rawPdfRect.x0, pq.ll.y - rawPdfRect.y0);
+                                apStream.append(qbuf);
+                            }
+                            apStream.append("f\nQ\n");
+
+                            pdf_annot* annot = pdf_create_annot(m_ctx, pdfPage, PDF_ANNOT_HIGHLIGHT);
+                            fz_try(m_ctx)
+                            {
+                                pdf_set_annot_flags(m_ctx, annot, PDF_ANNOT_IS_PRINT);
+                                pdf_set_annot_name(m_ctx, annot, annotName.c_str());
+                                const float rgb[3] = {
+                                    std::clamp(hl.color.r, 0.0f, 1.0f),
+                                    std::clamp(hl.color.g, 0.0f, 1.0f),
+                                    std::clamp(hl.color.b, 0.0f, 1.0f)
+                                };
+                                pdf_set_annot_color(m_ctx, annot, 3, rgb);
+                                pdf_set_annot_opacity(m_ctx, annot, std::clamp(hl.color.a, 0.05f, 1.0f));
+                                if (!contentsText.empty())
+                                {
+                                    pdf_set_annot_contents(m_ctx, annot, contentsText.c_str());
+                                }
+                                pdf_set_annot_quad_points(m_ctx, annot, static_cast<int>(fitzQuads.size()), fitzQuads.data());
+
+                                pdf_obj* annotObj = pdf_annot_obj(m_ctx, annot);
+                                pdf_dict_put_rect(m_ctx, annotObj, PDF_NAME(Rect), rawPdfRect);
+
+                                pdf_obj* apDict = pdf_new_dict(m_ctx, pdfDoc, 8);
+                                pdf_obj* apRef = nullptr;
+                                fz_buffer* stmBuf = nullptr;
+                                fz_try(m_ctx)
+                                {
+                                    pdf_dict_put_name(m_ctx, apDict, PDF_NAME(Type), "XObject");
+                                    pdf_dict_put_name(m_ctx, apDict, PDF_NAME(Subtype), "Form");
+                                    pdf_dict_put_int(m_ctx, apDict, PDF_NAME(FormType), 1);
+                                    pdf_dict_put_rect(m_ctx, apDict, PDF_NAME(BBox), fz_rect{
+                                        0.0f, 0.0f,
+                                        std::max(0.5f, rawPdfRect.x1 - rawPdfRect.x0),
+                                        std::max(0.5f, rawPdfRect.y1 - rawPdfRect.y0)
+                                    });
+                                    pdf_dict_put_matrix(m_ctx, apDict, PDF_NAME(Matrix), fz_identity);
+
+                                    pdf_obj* resDict = pdf_dict_put_dict(m_ctx, apDict, PDF_NAME(Resources), 1);
+                                    pdf_obj* extGState = pdf_dict_put_dict(m_ctx, resDict, PDF_NAME(ExtGState), 1);
+                                    pdf_obj* gs0 = pdf_dict_puts_dict(m_ctx, extGState, "GS0", 4);
+                                    pdf_dict_put_name(m_ctx, gs0, PDF_NAME(Type), "ExtGState");
+                                    pdf_dict_put_real(m_ctx, gs0, PDF_NAME(ca), std::clamp(hl.color.a, 0.05f, 1.0f));
+                                    pdf_dict_put_real(m_ctx, gs0, PDF_NAME(CA), std::clamp(hl.color.a, 0.05f, 1.0f));
+                                    pdf_dict_put_name(m_ctx, gs0, PDF_NAME(BM), "Multiply");
+
+                                    stmBuf = fz_new_buffer_from_copied_data(
+                                        m_ctx,
+                                        reinterpret_cast<const unsigned char*>(apStream.data()),
+                                        apStream.size());
+                                    apRef = pdf_add_stream(m_ctx, pdfDoc, stmBuf, apDict, 0);
+
+                                    pdf_obj* apEntry = pdf_new_dict(m_ctx, pdfDoc, 1);
+                                    pdf_dict_put_drop(m_ctx, apEntry, PDF_NAME(N), apRef);
+                                    apRef = nullptr;
+                                    pdf_dict_put_drop(m_ctx, annotObj, PDF_NAME(AP), apEntry);
+                                    pdf_set_annot_resynthesised(m_ctx, annot);
+                                    pdf_dirty_obj(m_ctx, annotObj);
+                                }
+                                fz_always(m_ctx)
+                                {
+                                    if (stmBuf) fz_drop_buffer(m_ctx, stmBuf);
+                                    if (apRef) pdf_drop_obj(m_ctx, apRef);
+                                    pdf_drop_obj(m_ctx, apDict);
+                                }
+                                fz_catch(m_ctx)
+                                {
+                                    fz_rethrow(m_ctx);
+                                }
+                                newlyAddedMap[annotName] = pageIndex;
+                            }
+                            fz_always(m_ctx)
+                            {
+                                pdf_drop_annot(m_ctx, annot);
+                            }
+                            fz_catch(m_ctx)
+                            {
+                                fz_rethrow(m_ctx);
+                            }
+                        }
+                    }
+
+                    // 4. /FreeText text box annotations (/DA + custom Helvetica /AP /N)
+                    auto ftIt = freeTextsByPage.find(pageIndex);
+                    if (ftIt != freeTextsByPage.end())
+                    {
+                        for (const FreeTextAnnot* ftPtr : ftIt->second)
+                        {
+                            const FreeTextAnnot& ft = *ftPtr;
+                            const fz_rect fitzRect{
+                                ft.rect.x0 + fitzBounds.x0,
+                                ft.rect.y0 + fitzBounds.y0,
+                                ft.rect.x1 + fitzBounds.x0,
+                                ft.rect.y1 + fitzBounds.y0
+                            };
+                            fz_rect rawPdfRect = fz_transform_rect(fitzRect, fitzToPdf);
+                            if (rawPdfRect.x1 < rawPdfRect.x0) std::swap(rawPdfRect.x0, rawPdfRect.x1);
+                            if (rawPdfRect.y1 < rawPdfRect.y0) std::swap(rawPdfRect.y0, rawPdfRect.y1);
+
+                            const float boxW = std::max(10.0f, rawPdfRect.x1 - rawPdfRect.x0);
+                            const float boxH = std::max(10.0f, rawPdfRect.y1 - rawPdfRect.y0);
+                            const float fontSize = std::clamp(ft.fontSizePt, 6.0f, 72.0f);
+                            const std::string annotName = ft.PdfAnnotName();
+                            const std::string contentsText = ft.text;
+                            const std::vector<std::string> lines = WrapFreeTextLines(ft.text, boxW, fontSize);
+
+                            std::string apStream;
+                            apStream.append("q\n");
+                            if (ft.hasBackground)
+                            {
+                                apStream.append(FormatRgbFillOp(ft.bgColor));
+                                char rbuf[96]{};
+                                std::snprintf(rbuf, sizeof(rbuf), "0 0 %.3f %.3f re f\n", boxW, boxH);
+                                apStream.append(rbuf);
+                            }
+                            apStream.append("0.75 0.75 0.78 RG 0.5 w ");
+                            char bbuf[96]{};
+                            std::snprintf(bbuf, sizeof(bbuf), "0.25 0.25 %.3f %.3f re S\n", std::max(1.0f, boxW - 0.5f), std::max(1.0f, boxH - 0.5f));
+                            apStream.append(bbuf);
+
+                            apStream.append("BT\n");
+                            char fbuf[64]{};
+                            std::snprintf(fbuf, sizeof(fbuf), "/Helv %.2f Tf\n", fontSize);
+                            apStream.append(fbuf);
+                            apStream.append(FormatRgbFillOp(ft.textColor));
+                            const float lineStep = fontSize * 1.25f;
+                            float curY = boxH - fontSize - 3.0f;
+                            for (const auto& line : lines)
+                            {
+                                char tbuf[96]{};
+                                std::snprintf(tbuf, sizeof(tbuf), "1 0 0 1 4.00 %.2f Tm\n", curY);
+                                apStream.append(tbuf);
+                                apStream.push_back('(');
+                                apStream.append(EscapePdfWinAnsiString(line));
+                                apStream.append(") Tj\n");
+                                curY -= lineStep;
+                                if (curY < 1.0f) break;
+                            }
+                            apStream.append("ET\nQ\n");
+
+                            pdf_annot* annot = pdf_create_annot(m_ctx, pdfPage, PDF_ANNOT_FREE_TEXT);
+                            fz_try(m_ctx)
+                            {
+                                pdf_set_annot_flags(m_ctx, annot, PDF_ANNOT_IS_PRINT);
+                                pdf_set_annot_name(m_ctx, annot, annotName.c_str());
+                                pdf_set_annot_contents(m_ctx, annot, contentsText.c_str());
+                                const float textRgb[3] = {
+                                    std::clamp(ft.textColor.r, 0.0f, 1.0f),
+                                    std::clamp(ft.textColor.g, 0.0f, 1.0f),
+                                    std::clamp(ft.textColor.b, 0.0f, 1.0f)
+                                };
+                                pdf_set_annot_default_appearance(m_ctx, annot, "Helv", fontSize, 3, textRgb);
+                                if (ft.hasBackground)
+                                {
+                                    const float bgRgb[3] = {
+                                        std::clamp(ft.bgColor.r, 0.0f, 1.0f),
+                                        std::clamp(ft.bgColor.g, 0.0f, 1.0f),
+                                        std::clamp(ft.bgColor.b, 0.0f, 1.0f)
+                                    };
+                                    pdf_set_annot_color(m_ctx, annot, 3, bgRgb);
+                                }
+                                pdf_obj* annotObj = pdf_annot_obj(m_ctx, annot);
+                                pdf_dict_put_rect(m_ctx, annotObj, PDF_NAME(Rect), rawPdfRect);
+
+                                pdf_obj* apDict = pdf_new_dict(m_ctx, pdfDoc, 8);
+                                pdf_obj* apRef = nullptr;
+                                fz_buffer* stmBuf = nullptr;
+                                fz_try(m_ctx)
+                                {
+                                    pdf_dict_put_name(m_ctx, apDict, PDF_NAME(Type), "XObject");
+                                    pdf_dict_put_name(m_ctx, apDict, PDF_NAME(Subtype), "Form");
+                                    pdf_dict_put_int(m_ctx, apDict, PDF_NAME(FormType), 1);
+                                    pdf_dict_put_rect(m_ctx, apDict, PDF_NAME(BBox), fz_rect{ 0.0f, 0.0f, boxW, boxH });
+                                    pdf_dict_put_matrix(m_ctx, apDict, PDF_NAME(Matrix), fz_identity);
+
+                                    pdf_obj* resDict = pdf_dict_put_dict(m_ctx, apDict, PDF_NAME(Resources), 1);
+                                    pdf_obj* fontDict = pdf_dict_put_dict(m_ctx, resDict, PDF_NAME(Font), 1);
+                                    pdf_obj* helv = pdf_dict_puts_dict(m_ctx, fontDict, "Helv", 4);
+                                    pdf_dict_put_name(m_ctx, helv, PDF_NAME(Type), "Font");
+                                    pdf_dict_put_name(m_ctx, helv, PDF_NAME(Subtype), "Type1");
+                                    pdf_dict_put_name(m_ctx, helv, PDF_NAME(BaseFont), "Helvetica");
+                                    pdf_dict_put_name(m_ctx, helv, PDF_NAME(Encoding), "WinAnsiEncoding");
+
+                                    stmBuf = fz_new_buffer_from_copied_data(
+                                        m_ctx,
+                                        reinterpret_cast<const unsigned char*>(apStream.data()),
+                                        apStream.size());
+                                    apRef = pdf_add_stream(m_ctx, pdfDoc, stmBuf, apDict, 0);
+
+                                    pdf_obj* apEntry = pdf_new_dict(m_ctx, pdfDoc, 1);
+                                    pdf_dict_put_drop(m_ctx, apEntry, PDF_NAME(N), apRef);
+                                    apRef = nullptr;
+                                    pdf_dict_put_drop(m_ctx, annotObj, PDF_NAME(AP), apEntry);
+                                    pdf_set_annot_resynthesised(m_ctx, annot);
+                                    pdf_dirty_obj(m_ctx, annotObj);
+                                }
+                                fz_always(m_ctx)
+                                {
+                                    if (stmBuf) fz_drop_buffer(m_ctx, stmBuf);
+                                    if (apRef) pdf_drop_obj(m_ctx, apRef);
+                                    pdf_drop_obj(m_ctx, apDict);
+                                }
+                                fz_catch(m_ctx)
+                                {
+                                    fz_rethrow(m_ctx);
+                                }
+                                newlyAddedMap[annotName] = pageIndex;
+                            }
+                            fz_always(m_ctx)
+                            {
+                                pdf_drop_annot(m_ctx, annot);
+                            }
+                            fz_catch(m_ctx)
+                            {
+                                fz_rethrow(m_ctx);
+                            }
+                        }
+                    }
+
+                    // 5. /Text Sticky Note annotations
+                    auto noteIt = notesByPage.find(pageIndex);
+                    if (noteIt != notesByPage.end())
+                    {
+                        for (const StickyNoteAnnot* notePtr : noteIt->second)
+                        {
+                            const StickyNoteAnnot& note = *notePtr;
+                            const PdfRect pr = note.PinRect();
+                            const fz_rect fitzRect{
+                                pr.x0 + fitzBounds.x0,
+                                pr.y0 + fitzBounds.y0,
+                                pr.x1 + fitzBounds.x0,
+                                pr.y1 + fitzBounds.y0
+                            };
+                            fz_rect rawPdfRect = fz_transform_rect(fitzRect, fitzToPdf);
+                            if (rawPdfRect.x1 < rawPdfRect.x0) std::swap(rawPdfRect.x0, rawPdfRect.x1);
+                            if (rawPdfRect.y1 < rawPdfRect.y0) std::swap(rawPdfRect.y0, rawPdfRect.y1);
+
+                            const std::string annotName = note.PdfAnnotName();
+                            const std::string contentsText = note.text;
+
+                            pdf_annot* annot = pdf_create_annot(m_ctx, pdfPage, PDF_ANNOT_TEXT);
+                            fz_try(m_ctx)
+                            {
+                                pdf_set_annot_flags(m_ctx, annot, PDF_ANNOT_IS_PRINT | PDF_ANNOT_IS_NO_ZOOM | PDF_ANNOT_IS_NO_ROTATE);
+                                pdf_set_annot_name(m_ctx, annot, annotName.c_str());
+                                pdf_set_annot_icon_name(m_ctx, annot, "Comment");
+                                pdf_set_annot_is_open(m_ctx, annot, 0);
+                                pdf_set_annot_contents(m_ctx, annot, contentsText.c_str());
+                                const float rgb[3] = {
+                                    std::clamp(note.color.r, 0.0f, 1.0f),
+                                    std::clamp(note.color.g, 0.0f, 1.0f),
+                                    std::clamp(note.color.b, 0.0f, 1.0f)
+                                };
+                                pdf_set_annot_color(m_ctx, annot, 3, rgb);
+                                pdf_obj* annotObj = pdf_annot_obj(m_ctx, annot);
+                                pdf_dict_put_rect(m_ctx, annotObj, PDF_NAME(Rect), rawPdfRect);
+                                pdf_dirty_obj(m_ctx, annotObj);
+                                newlyAddedMap[annotName] = pageIndex;
+                            }
+                            fz_always(m_ctx)
+                            {
+                                pdf_drop_annot(m_ctx, annot);
+                            }
+                            fz_catch(m_ctx)
+                            {
+                                fz_rethrow(m_ctx);
+                            }
                         }
                     }
                 }

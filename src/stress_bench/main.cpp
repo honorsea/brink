@@ -1,7 +1,15 @@
 #include "MuPdfEngine.h"
 #include "AnnotationStore.h"
+#include "AppStateStore.h"
+#include "PageLayout.h"
 #include "StrokeGeometry.h"
 #include "StrokeSplitter.h"
+
+#pragma warning(push)
+#pragma warning(disable : 4100 4611)
+#include <mupdf/fitz.h>
+#include <mupdf/pdf.h>
+#pragma warning(pop)
 
 #include <Windows.h>
 #include <psapi.h>
@@ -670,6 +678,281 @@ int RunMilestone2Tests()
     return 1;
 }
 
+bool TestPageLayoutSpread()
+{
+    std::vector<brink::PageSize> sizes = {
+        { 612.0f, 792.0f },
+        { 612.0f, 792.0f },
+        { 612.0f, 792.0f },
+        { 612.0f, 792.0f },
+        { 612.0f, 792.0f }
+    };
+
+    const auto cont = brink::PageLayoutCalculator::Compute(sizes, brink::ReadingLayoutMode::Continuous, true);
+    if (cont.pages.size() != 5 || cont.rowCount != 5)
+    {
+        std::cerr << "[FAIL] Continuous layout count mismatch\n";
+        return false;
+    }
+    if (!(cont.pages[1].yPt > cont.pages[0].yPt + cont.pages[0].heightPt))
+    {
+        std::cerr << "[FAIL] Continuous pages overlap vertically\n";
+        return false;
+    }
+
+    const auto spreadCover = brink::PageLayoutCalculator::Compute(sizes, brink::ReadingLayoutMode::TwoPageSpread, true);
+    if (spreadCover.rowCount != 3 ||
+        spreadCover.pages[0].spreadRow != 0 ||
+        spreadCover.pages[1].spreadRow != 1 ||
+        spreadCover.pages[2].spreadRow != 1 ||
+        !(spreadCover.pages[2].xPt > spreadCover.pages[1].xPt + spreadCover.pages[1].widthPt))
+    {
+        std::cerr << "[FAIL] TwoPageSpread with cover offset geometry invalid\n";
+        return false;
+    }
+
+    const auto spreadNoCover = brink::PageLayoutCalculator::Compute(sizes, brink::ReadingLayoutMode::TwoPageSpread, false);
+    if (spreadNoCover.rowCount != 3 ||
+        spreadNoCover.pages[0].spreadRow != 0 ||
+        spreadNoCover.pages[1].spreadRow != 0 ||
+        spreadNoCover.pages[4].spreadRow != 2)
+    {
+        std::cerr << "[FAIL] TwoPageSpread without cover offset geometry invalid\n";
+        return false;
+    }
+
+    std::cout << "[PASS] TestPageLayoutSpread\n";
+    return true;
+}
+
+bool TestAppStatePersistence()
+{
+    namespace fs = std::filesystem;
+    const fs::path tempPath = fs::temp_directory_path() / L"brink_test_state.json";
+    std::error_code ec;
+    fs::remove(tempPath, ec);
+
+    brink::PersistedAppState out{};
+    out.window = { true, 120, 80, 1440, 900, false };
+    out.toolPresets.penColor = { 0.8f, 0.1f, 0.2f, 1.0f };
+    out.toolPresets.penWidthPt = 3.5f;
+    out.toolPresets.pressureSensitive = false;
+    out.toolPresets.highlighterMode = brink::HighlighterMode::Freehand;
+    out.defaultLayout = brink::ReadingLayoutMode::TwoPageSpread;
+    out.defaultTwoPageCoverOffset = false;
+    brink::AppStateStore::RecordFileOpened(out, L"C:\\Docs\\Alpha.pdf");
+    brink::AppStateStore::RecordFileOpened(out, L"C:\\Docs\\Beta.pdf");
+    brink::AppStateStore::UpdateFileState(out, L"C:\\Docs\\Alpha.pdf", { 7, 1.75f, brink::ReadingLayoutMode::SinglePageFit, true });
+
+    if (!brink::AppStateStore::Save(tempPath.wstring(), out))
+    {
+        std::cerr << "[FAIL] AppStateStore::Save failed\n";
+        return false;
+    }
+
+    brink::PersistedAppState loaded{};
+    if (!brink::AppStateStore::Load(tempPath.wstring(), loaded))
+    {
+        std::cerr << "[FAIL] AppStateStore::Load failed\n";
+        fs::remove(tempPath, ec);
+        return false;
+    }
+
+    brink::FileReadingState alpha{};
+    const bool ok =
+        loaded.window.valid &&
+        loaded.window.width == 1440 &&
+        loaded.window.height == 900 &&
+        std::abs(loaded.toolPresets.penWidthPt - 3.5f) < 0.01f &&
+        !loaded.toolPresets.pressureSensitive &&
+        loaded.toolPresets.highlighterMode == brink::HighlighterMode::Freehand &&
+        loaded.defaultLayout == brink::ReadingLayoutMode::TwoPageSpread &&
+        !loaded.defaultTwoPageCoverOffset &&
+        loaded.recentFiles.size() == 2 &&
+        loaded.recentFiles[0] == L"C:\\Docs\\Beta.pdf" &&
+        brink::AppStateStore::TryGetFileState(loaded, L"c:/docs/alpha.pdf", alpha) &&
+        alpha.lastPage == 7 &&
+        std::abs(alpha.zoom - 1.75f) < 0.01f &&
+        alpha.layout == brink::ReadingLayoutMode::SinglePageFit;
+
+    fs::remove(tempPath, ec);
+    if (!ok)
+    {
+        std::cerr << "[FAIL] AppStateStore round-trip values mismatch\n";
+        return false;
+    }
+    std::cout << "[PASS] TestAppStatePersistence\n";
+    return true;
+}
+
+bool TestMilestone3TextAndMarkupRoundTrip()
+{
+    namespace fs = std::filesystem;
+    const fs::path tempDir = fs::temp_directory_path() / L"brink_m3_tests";
+    std::error_code ec;
+    fs::remove_all(tempDir, ec);
+    fs::create_directories(tempDir, ec);
+    const fs::path pdfPath = tempDir / L"reader_m3.pdf";
+
+    if (!GenerateSyntheticPdf(pdfPath, 3))
+    {
+        std::cerr << "[FAIL] Failed to generate M3 test PDF\n";
+        return false;
+    }
+
+    brink::MuPdfEngine engine;
+    std::string err;
+    if (!engine.Open(pdfPath.wstring(), err))
+    {
+        std::cerr << "[FAIL] MuPdfEngine::Open failed: " << err << "\n";
+        return false;
+    }
+
+    brink::PageTextData pageText{};
+    if (!engine.ExtractPageText(0, pageText) || pageText.Empty())
+    {
+        std::cerr << "[FAIL] ExtractPageText returned empty on page 0\n";
+        return false;
+    }
+
+    std::vector<brink::SearchMatch> matches;
+    if (!engine.SearchPageText(0, "Page 1", matches) || matches.empty())
+    {
+        std::cerr << "[FAIL] SearchPageText failed to find 'Page 1' on page 0\n";
+        return false;
+    }
+
+    brink::AnnotationStore store;
+    brink::HighlightAnnot hl{};
+    hl.pageIndex = 0;
+    hl.quads = matches[0].quads;
+    hl.selectedText = "Page 1";
+    hl.color = { 1.0f, 0.91f, 0.22f, 0.45f };
+    store.AddHighlight(hl);
+
+    brink::FreeTextAnnot ft{};
+    ft.pageIndex = 0;
+    ft.rect = { 80.0f, 180.0f, 280.0f, 230.0f };
+    ft.text = "Milestone 3 FreeText (verified)";
+    ft.fontSizePt = 12.0f;
+    store.AddFreeText(ft);
+
+    brink::StickyNoteAnnot note{};
+    note.pageIndex = 0;
+    note.xPt = 320.0f;
+    note.yPt = 180.0f;
+    note.text = "Review this section later";
+    store.AddStickyNote(note);
+
+    if (store.GetAllMarkupSummaries().size() != 3)
+    {
+        std::cerr << "[FAIL] Expected 3 markup summaries\n";
+        return false;
+    }
+
+    store.Undo();
+    if (store.TotalMarkupCount() != 2)
+    {
+        std::cerr << "[FAIL] Undo sticky note failed\n";
+        return false;
+    }
+    store.Redo();
+    if (store.TotalMarkupCount() != 3)
+    {
+        std::cerr << "[FAIL] Redo sticky note failed\n";
+        return false;
+    }
+
+    brink::SaveRequest req{};
+    req.targetPath = pdfPath.wstring();
+    req.saveAsCopy = false;
+    req.payload = store.BuildSavePayload();
+    brink::SaveResult res{};
+    if (!engine.SaveWithAnnotations(req, res) || !res.success)
+    {
+        std::cerr << "[FAIL] M3 SaveWithAnnotations failed: " << res.error << "\n";
+        return false;
+    }
+    store.MarkSaved(req.payload);
+    engine.Close();
+
+    fz_context* ctx = fz_new_context(nullptr, nullptr, 16 * 1024 * 1024);
+    fz_register_document_handlers(ctx);
+    bool foundHl = false, foundFt = false, foundNote = false;
+    fz_try(ctx)
+    {
+        std::string utf8Path;
+        int n = WideCharToMultiByte(CP_UTF8, 0, pdfPath.wstring().c_str(), -1, nullptr, 0, nullptr, nullptr);
+        utf8Path.resize(static_cast<size_t>(n > 0 ? n - 1 : 0));
+        WideCharToMultiByte(CP_UTF8, 0, pdfPath.wstring().c_str(), -1, utf8Path.data(), n, nullptr, nullptr);
+
+        fz_document* doc = fz_open_document(ctx, utf8Path.c_str());
+        pdf_document* pdf = pdf_specifics(ctx, doc);
+        pdf_page* p = pdf_load_page(ctx, pdf, 0);
+        for (pdf_annot* a = pdf_first_annot(ctx, p); a != nullptr; a = pdf_next_annot(ctx, a))
+        {
+            const auto t = pdf_annot_type(ctx, a);
+            pdf_obj* obj = pdf_annot_obj(ctx, a);
+            if (t == PDF_ANNOT_HIGHLIGHT && pdf_dict_get(ctx, obj, PDF_NAME(QuadPoints)) && pdf_dict_get(ctx, obj, PDF_NAME(AP)))
+            {
+                foundHl = true;
+            }
+            if (t == PDF_ANNOT_FREE_TEXT && pdf_dict_get(ctx, obj, PDF_NAME(DA)) && pdf_dict_get(ctx, obj, PDF_NAME(AP)))
+            {
+                const char* c = pdf_annot_contents(ctx, a);
+                if (c && std::string(c).find("Milestone 3 FreeText") != std::string::npos)
+                {
+                    foundFt = true;
+                }
+            }
+            if (t == PDF_ANNOT_TEXT)
+            {
+                const char* c = pdf_annot_contents(ctx, a);
+                if (c && std::string(c).find("Review this section") != std::string::npos)
+                {
+                    foundNote = true;
+                }
+            }
+        }
+        pdf_drop_page(ctx, p);
+        fz_drop_document(ctx, doc);
+    }
+    fz_catch(ctx)
+    {
+        std::cerr << "[FAIL] Exception verifying M3 saved PDF: " << fz_caught_message(ctx) << "\n";
+    }
+    fz_drop_context(ctx);
+
+    fs::remove_all(tempDir, ec);
+
+    if (!foundHl || !foundFt || !foundNote)
+    {
+        std::cerr << "[FAIL] Missing saved M3 annotations (hl=" << foundHl
+                  << ", ft=" << foundFt << ", note=" << foundNote << ")\n";
+        return false;
+    }
+
+    std::cout << "[PASS] TestMilestone3TextAndMarkupRoundTrip\n";
+    return true;
+}
+
+int RunMilestone3Tests()
+{
+    std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
+    bool ok = true;
+    ok = TestPageLayoutSpread() && ok;
+    ok = TestAppStatePersistence() && ok;
+    ok = TestMilestone3TextAndMarkupRoundTrip() && ok;
+    if (ok)
+    {
+        std::cout << "ALL MILESTONE 3 TESTS PASSED!\n";
+        return 0;
+    }
+    std::cerr << "ONE OR MORE MILESTONE 3 TESTS FAILED.\n";
+    return 1;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t* argv[])
@@ -687,6 +970,10 @@ int wmain(int argc, wchar_t* argv[])
     if (arg1 == L"--test-m2")
     {
         return RunMilestone2Tests();
+    }
+    if (arg1 == L"--test-m3")
+    {
+        return RunMilestone3Tests();
     }
     if (arg1 == L"--generate")
     {

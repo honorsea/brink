@@ -2,6 +2,7 @@
 
 #include "AnnotationStore.h"
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <unordered_set>
@@ -42,7 +43,7 @@ struct SaveRequest
 {
     std::wstring targetPath;       // Empty => save in-place over opened document
     bool saveAsCopy = false;       // True => write to targetPath without replacing opened doc
-    AnnotationSavePayload payload; // Delta for in-place save, or all live strokes for copy
+    AnnotationSavePayload payload; // Delta for in-place save, or all live markups for copy
 };
 
 struct SaveResult
@@ -81,17 +82,29 @@ public:
         uint32_t heightPx,
         PixelBuffer& outPixels) = 0;
 
-    // Render a low-resolution full-page bitmap (Pass 1, zero white flash).
+    // Render a low-resolution full-page bitmap (Pass 1, zero white flash, or sidebar thumbnail).
     virtual bool RenderLowResPage(
         uint32_t pageIndex,
         uint32_t maxDimensionPx,
         PixelBuffer& outPixels) = 0;
 
-    // Serialize ink annotations into PDF (/InkList + custom variable-width /AP) and atomically save.
+    // On-demand structured text extraction (never parsed eagerly on open).
+    virtual bool ExtractPageText(uint32_t pageIndex, PageTextData& outText) = 0;
+
+    // Case-insensitive substring search on a single page (returns quads + context snippets).
+    virtual bool SearchPageText(
+        uint32_t pageIndex,
+        const std::string& queryUtf8,
+        std::vector<SearchMatch>& outMatches) = 0;
+
+    // Load PDF Table of Contents (outline) flattened with depth.
+    virtual bool GetOutline(std::vector<OutlineItem>& outOutline) = 0;
+
+    // Serialize /Ink, /Highlight, /FreeText, and /Text annotations and atomically save.
     virtual bool SaveWithAnnotations(const SaveRequest& request, SaveResult& outResult) = 0;
 
     // Hide in-session live-edited annotations by /NM name during page display-list rendering
-    // so saved strokes remain editable/undoable without double-rendering.
+    // so saved markups remain editable/undoable without double-rendering.
     virtual void SetHiddenAnnotNames(std::unordered_set<std::string> names) = 0;
 
     virtual size_t DisplayListCacheBytes() const = 0;

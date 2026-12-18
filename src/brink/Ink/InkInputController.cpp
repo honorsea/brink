@@ -162,6 +162,20 @@ void InkInputController::UpdateToolSettings(const InkToolSettings& settings) noe
     m_settings = settings;
 }
 
+void InkInputController::SetActiveStore(AnnotationStore* store)
+{
+    std::lock_guard lock(m_gestureMutex);
+    if (m_penGesture.op != ActiveOp::None)
+    {
+        EndGesture(m_penGesture, true);
+    }
+    if (m_uiGesture.op != ActiveOp::None)
+    {
+        EndGesture(m_uiGesture, true);
+    }
+    m_store = store;
+}
+
 InkToolSettings InkInputController::ToolSettings() const noexcept
 {
     std::lock_guard lock(m_sharedMutex);
@@ -215,7 +229,14 @@ bool InkInputController::BeginGesture(
             : InkTool::Pen;
     }
 
-    if (effectiveTool == InkTool::Pan)
+    if (effectiveTool == InkTool::Pan ||
+        effectiveTool == InkTool::TextBox ||
+        effectiveTool == InkTool::StickyNote)
+    {
+        return false;
+    }
+    if (effectiveTool == InkTool::Highlighter &&
+        settings.highlighterMode == HighlighterMode::SmartText)
     {
         return false;
     }
@@ -544,7 +565,12 @@ bool InkInputController::HandleUiPointerPressed(
         settings = m_settings;
     }
 
-    if (!settings.drawWithTouchOrMouse || settings.activeTool == InkTool::Pan)
+    if (!settings.drawWithTouchOrMouse ||
+        settings.activeTool == InkTool::Pan ||
+        settings.activeTool == InkTool::TextBox ||
+        settings.activeTool == InkTool::StickyNote ||
+        (settings.activeTool == InkTool::Highlighter &&
+         settings.highlighterMode == HighlighterMode::SmartText))
     {
         return false;
     }

@@ -16,7 +16,15 @@ enum class InkTool : uint8_t
     Pen = 1,
     Highlighter = 2,
     WholeStrokeEraser = 3,
-    PrecisionEraser = 4
+    PrecisionEraser = 4,
+    TextBox = 5,
+    StickyNote = 6
+};
+
+enum class HighlighterMode : uint8_t
+{
+    SmartText = 0, // Text-snapping PDF /Highlight (QuadPoints + Multiply /AP)
+    Freehand = 1   // Freehand Multiply-blended PDF /Ink highlighter
 };
 
 enum class InkStrokeKind : uint8_t
@@ -143,6 +151,7 @@ struct InkToolSettings
 
     bool pressureSensitive = true;
     bool drawWithTouchOrMouse = false; // Default OFF: automatic palm rejection (touch always pans/zooms)
+    HighlighterMode highlighterMode = HighlighterMode::SmartText;
 };
 
 } // namespace brink

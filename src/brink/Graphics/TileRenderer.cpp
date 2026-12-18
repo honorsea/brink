@@ -47,9 +47,25 @@ D2D1_INK_BEZIER_SEGMENT MakeQuadraticSegment(
     return seg;
 }
 
+std::wstring Utf8ToWideLocal(const std::string& utf8)
+{
+    if (utf8.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), w.data(), n);
+    return w;
+}
+
+D2D1_RECT_F QuadToD2DRect(const TextQuad& q) noexcept
+{
+    const PdfRect r = q.Bounds();
+    return D2D1::RectF(r.x0, r.y0, r.x1, r.y1);
+}
+
 } // namespace
 
-TileRenderer::TileRenderer(DocumentWorker& worker)
+TileRenderer::TileRenderer(DocumentWorker* worker)
     : m_worker(worker)
 {
 }
@@ -62,6 +78,109 @@ void TileRenderer::SetAnnotationStore(AnnotationStore* store) noexcept
     m_lastStoreRevision = 0;
 }
 
+void TileRenderer::ResetCachesLocked(bool keepDocument)
+{
+    m_lastRasterPixelScale = 0.0f;
+    m_activeScaleBucket = 0;
+
+    m_lowResLru.clear();
+    m_lowResMap.clear();
+    m_lowResPending.clear();
+    m_lowResGpuBytes = 0;
+    m_tileLru.clear();
+    m_tileMap.clear();
+    m_tilePending.clear();
+    m_tileGpuBytes = 0;
+    m_dryInkCache.clear();
+    m_lastStoreRevision = 0;
+
+    m_wetActive = false;
+    m_wetStroke = InkStroke{};
+    m_wetInk = nullptr;
+
+    if (!keepDocument)
+    {
+        m_docId = 0;
+        m_pageSizes.clear();
+        m_pages.clear();
+        m_contentWidthPt = 0.0f;
+        m_contentHeightPt = 0.0f;
+        m_selection = TextSelectionSpan{};
+        m_searchByPage.clear();
+        m_editingFreeTextId = 0;
+        m_hasPreviewHighlight = false;
+        m_previewHighlightQuads.clear();
+        ReleaseHighlighterScratch();
+    }
+}
+
+void TileRenderer::RecomputeLayoutLocked()
+{
+    const DocumentLayoutResult res = PageLayoutCalculator::Compute(
+        m_pageSizes, m_layoutMode, m_twoPageCoverOffset);
+    m_pages = res.pages;
+    m_contentWidthPt = res.contentWidthPt;
+    m_contentHeightPt = res.contentHeightPt;
+}
+
+void TileRenderer::SetActiveSession(
+    DocumentWorker* worker,
+    AnnotationStore* store,
+    uint64_t docId,
+    const DocumentMetadata& metadata,
+    ReadingLayoutMode layoutMode,
+    bool twoPageCoverOffset)
+{
+    std::lock_guard lock(m_stateMutex);
+    ResetCachesLocked(false);
+    m_worker = worker;
+    m_annotationStore = store;
+    m_docId = docId;
+    m_pageSizes = metadata.pageSizes;
+    m_layoutMode = layoutMode;
+    m_twoPageCoverOffset = twoPageCoverOffset;
+    RecomputeLayoutLocked();
+}
+
+void TileRenderer::SetDocument(uint64_t docId, const DocumentMetadata& metadata)
+{
+    std::lock_guard lock(m_stateMutex);
+    ResetCachesLocked(false);
+    m_docId = docId;
+    m_pageSizes = metadata.pageSizes;
+    RecomputeLayoutLocked();
+}
+
+void TileRenderer::ClearDocument()
+{
+    std::lock_guard lock(m_stateMutex);
+    ResetCachesLocked(false);
+}
+
+void TileRenderer::SetLayoutMode(ReadingLayoutMode mode, bool twoPageCoverOffset)
+{
+    std::lock_guard lock(m_stateMutex);
+    if (m_layoutMode == mode && m_twoPageCoverOffset == twoPageCoverOffset)
+    {
+        return;
+    }
+    m_layoutMode = mode;
+    m_twoPageCoverOffset = twoPageCoverOffset;
+    RecomputeLayoutLocked();
+}
+
+ReadingLayoutMode TileRenderer::LayoutMode() const noexcept
+{
+    std::lock_guard lock(m_stateMutex);
+    return m_layoutMode;
+}
+
+bool TileRenderer::TwoPageCoverOffset() const noexcept
+{
+    std::lock_guard lock(m_stateMutex);
+    return m_twoPageCoverOffset;
+}
+
 bool TileRenderer::HasDocument() const noexcept
 {
     std::lock_guard lock(m_stateMutex);
@@ -72,81 +191,6 @@ uint32_t TileRenderer::PageCount() const noexcept
 {
     std::lock_guard lock(m_stateMutex);
     return static_cast<uint32_t>(m_pages.size());
-}
-
-void TileRenderer::SetDocument(uint64_t docId, const DocumentMetadata& metadata)
-{
-    std::lock_guard lock(m_stateMutex);
-    m_docId = 0;
-    m_pages.clear();
-    m_contentWidthPt = 0.0f;
-    m_contentHeightPt = 0.0f;
-    m_lastRasterPixelScale = 0.0f;
-    m_activeScaleBucket = 0;
-
-    m_lowResLru.clear();
-    m_lowResMap.clear();
-    m_lowResPending.clear();
-    m_lowResGpuBytes = 0;
-    m_tileLru.clear();
-    m_tileMap.clear();
-    m_tilePending.clear();
-    m_tileGpuBytes = 0;
-    m_dryInkCache.clear();
-    m_wetActive = false;
-    m_wetStroke = InkStroke{};
-    m_wetInk = nullptr;
-
-    m_docId = docId;
-
-    float maxWidth = 0.0f;
-    for (const auto& ps : metadata.pageSizes)
-    {
-        maxWidth = std::max(maxWidth, ps.widthPt);
-    }
-    m_contentWidthPt = maxWidth + 2.0f * kHorizontalMarginPt;
-
-    float cursorY = kVerticalMarginPt;
-    m_pages.reserve(metadata.pageSizes.size());
-    for (uint32_t i = 0; i < metadata.pageSizes.size(); ++i)
-    {
-        const auto& ps = metadata.pageSizes[i];
-        PageLayout layout{};
-        layout.pageIndex = i;
-        layout.widthPt = ps.widthPt;
-        layout.heightPt = ps.heightPt;
-        layout.xPt = (m_contentWidthPt - ps.widthPt) * 0.5f;
-        layout.yPt = cursorY;
-        m_pages.push_back(layout);
-
-        cursorY += ps.heightPt + kPageGapPt;
-    }
-
-    m_contentHeightPt = m_pages.empty() ? 0.0f : (cursorY - kPageGapPt + kVerticalMarginPt);
-}
-
-void TileRenderer::ClearDocument()
-{
-    std::lock_guard lock(m_stateMutex);
-    m_docId = 0;
-    m_pages.clear();
-    m_contentWidthPt = 0.0f;
-    m_contentHeightPt = 0.0f;
-    m_lastRasterPixelScale = 0.0f;
-    m_activeScaleBucket = 0;
-    m_lowResLru.clear();
-    m_lowResMap.clear();
-    m_lowResPending.clear();
-    m_lowResGpuBytes = 0;
-    m_tileLru.clear();
-    m_tileMap.clear();
-    m_tilePending.clear();
-    m_tileGpuBytes = 0;
-    m_dryInkCache.clear();
-    m_wetActive = false;
-    m_wetStroke = InkStroke{};
-    m_wetInk = nullptr;
-    ReleaseHighlighterScratch();
 }
 
 void TileRenderer::ReleaseGpuResources()
@@ -169,6 +213,9 @@ void TileRenderer::ReleaseGpuResources()
     m_borderBrush = nullptr;
     m_inkBrush = nullptr;
     m_eraserBrush = nullptr;
+    m_selectionBrush = nullptr;
+    m_searchBrush = nullptr;
+    m_searchActiveBrush = nullptr;
     m_inkStyle = nullptr;
 
     ReleaseHighlighterScratch();
@@ -186,11 +233,91 @@ void TileRenderer::ReleaseHighlighterScratch()
 
 float TileRenderer::FitWidthZoom(float viewportWidthDip) const noexcept
 {
+    std::lock_guard lock(m_stateMutex);
     if (m_contentWidthPt <= 1.0f || viewportWidthDip <= 1.0f)
     {
         return 1.333333f;
     }
-    return std::clamp((viewportWidthDip * 0.92f) / m_contentWidthPt, 0.5f, 2.0f);
+    return std::clamp((viewportWidthDip * 0.94f) / m_contentWidthPt, 0.35f, 2.5f);
+}
+
+float TileRenderer::FitPageZoom(float viewportWidthDip, float viewportHeightDip, uint32_t pageIndex) const noexcept
+{
+    std::lock_guard lock(m_stateMutex);
+    if (m_pages.empty() || viewportWidthDip <= 1.0f || viewportHeightDip <= 1.0f)
+    {
+        return 1.333333f;
+    }
+    const uint32_t idx = std::min(pageIndex, static_cast<uint32_t>(m_pages.size() - 1));
+    const PageLayout& p = m_pages[idx];
+    const float zw = (viewportWidthDip * 0.92f) / std::max(1.0f, p.widthPt + 2.0f * PageLayoutCalculator::kHorizontalMarginPt);
+    const float zh = (viewportHeightDip * 0.92f) / std::max(1.0f, p.heightPt + 2.0f * PageLayoutCalculator::kVerticalMarginPt);
+    return std::clamp(std::min(zw, zh), 0.25f, 4.0f);
+}
+
+void TileRenderer::FindVisiblePagesLocked(
+    float visTopPt,
+    float visBottomPt,
+    uint32_t& outFirst,
+    uint32_t& outLast) const noexcept
+{
+    outFirst = 0;
+    outLast = 0;
+    if (m_pages.empty())
+    {
+        return;
+    }
+
+    // Because TwoPageSpread places two pages per row with identical/overlapping yPt,
+    // scan rows conservatively using a monotonic lower_bound on row bottom, then step back if needed.
+    bool foundAny = false;
+    uint32_t first = static_cast<uint32_t>(m_pages.size() - 1);
+    uint32_t last = 0;
+
+    auto it = std::lower_bound(
+        m_pages.begin(), m_pages.end(), visTopPt,
+        [](const PageLayout& p, float y) { return (p.yPt + p.heightPt) < y; });
+
+    size_t startIdx = (it == m_pages.end()) ? (m_pages.size() - 1) : static_cast<size_t>(it - m_pages.begin());
+    // Step back to cover sibling page in TwoPageSpread if heights differ.
+    while (startIdx > 0 && m_pages[startIdx - 1].spreadRow == m_pages[startIdx].spreadRow)
+    {
+        --startIdx;
+    }
+
+    for (size_t i = startIdx; i < m_pages.size(); ++i)
+    {
+        const PageLayout& p = m_pages[i];
+        if (p.yPt > visBottomPt && (!foundAny || p.spreadRow != m_pages[last].spreadRow))
+        {
+            break;
+        }
+        if ((p.yPt + p.heightPt) >= visTopPt && p.yPt <= visBottomPt)
+        {
+            if (!foundAny)
+            {
+                first = p.pageIndex;
+                last = p.pageIndex;
+                foundAny = true;
+            }
+            else
+            {
+                first = std::min(first, p.pageIndex);
+                last = std::max(last, p.pageIndex);
+            }
+        }
+    }
+
+    if (!foundAny)
+    {
+        outFirst = m_pages[startIdx].pageIndex;
+        outLast = outFirst;
+    }
+    else
+    {
+        outFirst = first;
+        outLast = last;
+    }
 }
 
 uint32_t TileRenderer::CurrentPageIndex(const ViewportState& vp) const noexcept
@@ -201,15 +328,9 @@ uint32_t TileRenderer::CurrentPageIndex(const ViewportState& vp) const noexcept
         return 0;
     }
     const float centerDocY = (vp.scrollY + vp.viewportHeightDip * 0.5f) / std::max(0.01f, vp.zoom);
-    auto it = std::lower_bound(
-        m_pages.begin(), m_pages.end(), centerDocY,
-        [](const PageLayout& p, float y) { return (p.yPt + p.heightPt) < y; });
-
-    if (it == m_pages.end())
-    {
-        return static_cast<uint32_t>(m_pages.size() - 1);
-    }
-    return it->pageIndex;
+    uint32_t first = 0, last = 0;
+    FindVisiblePagesLocked(centerDocY - 1.0f, centerDocY + 1.0f, first, last);
+    return first;
 }
 
 float TileRenderer::PageTopYDip(uint32_t pageIndex, float zoom) const noexcept
@@ -219,7 +340,29 @@ float TileRenderer::PageTopYDip(uint32_t pageIndex, float zoom) const noexcept
     {
         return 0.0f;
     }
-    return std::max(0.0f, (m_pages[pageIndex].yPt - kPageGapPt * 0.5f) * zoom);
+    return std::max(0.0f, (m_pages[pageIndex].yPt - PageLayoutCalculator::kPageGapPt * 0.5f) * zoom);
+}
+
+bool TileRenderer::PageRectDip(
+    uint32_t pageIndex,
+    const ViewportState& vp,
+    float& outLeftDip,
+    float& outTopDip,
+    float& outWidthDip,
+    float& outHeightDip) const noexcept
+{
+    std::lock_guard lock(m_stateMutex);
+    if (pageIndex >= m_pages.size())
+    {
+        return false;
+    }
+    const PageLayout& p = m_pages[pageIndex];
+    const float zoom = std::max(0.05f, vp.zoom);
+    outLeftDip = p.xPt * zoom - vp.scrollX;
+    outTopDip = p.yPt * zoom - vp.scrollY;
+    outWidthDip = p.widthPt * zoom;
+    outHeightDip = p.heightPt * zoom;
+    return true;
 }
 
 bool TileRenderer::HitTestPage(
@@ -239,23 +382,19 @@ bool TileRenderer::HitTestPage(
     const float docXPt = (canvasXDip + vp.scrollX) / vp.zoom;
     const float docYPt = (canvasYDip + vp.scrollY) / vp.zoom;
 
-    auto it = std::lower_bound(
-        m_pages.begin(), m_pages.end(), docYPt,
-        [](const PageLayout& p, float y) { return (p.yPt + p.heightPt) < y; });
-
-    if (it == m_pages.end())
+    uint32_t first = 0, last = 0;
+    FindVisiblePagesLocked(docYPt - 1.0f, docYPt + 1.0f, first, last);
+    for (uint32_t i = first; i <= last && i < m_pages.size(); ++i)
     {
-        return false;
-    }
-
-    const PageLayout& p = *it;
-    if (docXPt >= p.xPt && docXPt <= (p.xPt + p.widthPt) &&
-        docYPt >= p.yPt && docYPt <= (p.yPt + p.heightPt))
-    {
-        outPageIndex = p.pageIndex;
-        outPageXPt = docXPt - p.xPt;
-        outPageYPt = docYPt - p.yPt;
-        return true;
+        const PageLayout& p = m_pages[i];
+        if (docXPt >= p.xPt && docXPt <= (p.xPt + p.widthPt) &&
+            docYPt >= p.yPt && docYPt <= (p.yPt + p.heightPt))
+        {
+            outPageIndex = p.pageIndex;
+            outPageXPt = docXPt - p.xPt;
+            outPageYPt = docYPt - p.yPt;
+            return true;
+        }
     }
 
     return false;
@@ -283,6 +422,60 @@ bool TileRenderer::CanvasDipToPagePt(
     return true;
 }
 
+void TileRenderer::SetTextSelection(const TextSelectionSpan& selection)
+{
+    std::lock_guard lock(m_stateMutex);
+    m_selection = selection;
+}
+
+void TileRenderer::ClearTextSelection()
+{
+    std::lock_guard lock(m_stateMutex);
+    m_selection = TextSelectionSpan{};
+}
+
+void TileRenderer::SetSearchHighlights(const std::vector<SearchMatch>& matches, int32_t activeIndex)
+{
+    std::lock_guard lock(m_stateMutex);
+    m_searchByPage.clear();
+    for (size_t i = 0; i < matches.size(); ++i)
+    {
+        if (!matches[i].quads.empty())
+        {
+            m_searchByPage[matches[i].pageIndex].emplace_back(
+                matches[i].quads, static_cast<int32_t>(i) == activeIndex);
+        }
+    }
+}
+
+void TileRenderer::ClearSearchHighlights()
+{
+    std::lock_guard lock(m_stateMutex);
+    m_searchByPage.clear();
+}
+
+void TileRenderer::SetEditingFreeTextId(uint64_t id) noexcept
+{
+    std::lock_guard lock(m_stateMutex);
+    m_editingFreeTextId = id;
+}
+
+void TileRenderer::SetPreviewHighlightQuads(uint32_t pageIndex, const std::vector<TextQuad>& quads, InkColor color)
+{
+    std::lock_guard lock(m_stateMutex);
+    m_hasPreviewHighlight = !quads.empty();
+    m_previewHighlightPage = pageIndex;
+    m_previewHighlightQuads = quads;
+    m_previewHighlightColor = color;
+}
+
+void TileRenderer::ClearPreviewHighlightQuads()
+{
+    std::lock_guard lock(m_stateMutex);
+    m_hasPreviewHighlight = false;
+    m_previewHighlightQuads.clear();
+}
+
 void TileRenderer::AppendPointToInk(
     ID2D1DeviceContext3* ctx,
     winrt::com_ptr<ID2D1Ink>& ink,
@@ -290,12 +483,8 @@ void TileRenderer::AppendPointToInk(
     const InkStroke& styleRef,
     const InkPoint& pt)
 {
-    if (!ctx)
-    {
-        return;
-    }
+    if (!ctx) return;
 
-    // Filter exact duplicates so D2D1 ink segments stay clean and smooth.
     if (!points.empty())
     {
         const auto& prev = points.back();
@@ -324,10 +513,7 @@ void TileRenderer::AppendPointToInk(
         return;
     }
 
-    if (!ink)
-    {
-        return;
-    }
+    if (!ink) return;
 
     if (n == 2)
     {
@@ -338,7 +524,6 @@ void TileRenderer::AppendPointToInk(
         return;
     }
 
-    // n >= 3: smooth quadratic midpoint curve through P_{n-2}, plus live straight tip to P_{n-1}.
     const D2D1_INK_POINT pPrev2 = ToD2DInkPoint(styleRef, points[n - 3]);
     const D2D1_INK_POINT pPrev1 = ToD2DInkPoint(styleRef, points[n - 2]);
     const D2D1_INK_POINT pCur = ToD2DInkPoint(styleRef, points[n - 1]);
@@ -365,10 +550,7 @@ void TileRenderer::BeginWetStroke(
     GraphicsDevice::ScopedRenderLock renderLock(gfx);
     std::lock_guard lock(m_stateMutex);
 
-    if (!gfx.IsReady() || pageIndex >= m_pages.size())
-    {
-        return;
-    }
+    if (!gfx.IsReady() || pageIndex >= m_pages.size()) return;
 
     SyncDeviceGeneration(gfx);
 
@@ -390,24 +572,17 @@ void TileRenderer::AppendWetPoints(
     const InkPoint* pts,
     size_t count)
 {
-    if (!pts || count == 0)
-    {
-        return;
-    }
+    if (!pts || count == 0) return;
 
     GraphicsDevice::ScopedRenderLock renderLock(gfx);
     std::lock_guard lock(m_stateMutex);
 
-    if (!m_wetActive || !gfx.IsReady())
-    {
-        return;
-    }
+    if (!m_wetActive || !gfx.IsReady()) return;
 
     SyncDeviceGeneration(gfx);
     ID2D1DeviceContext3* ctx = gfx.D2DContext();
     if (!m_wetInk && !m_wetStroke.points.empty())
     {
-        // Rebuild wet ID2D1Ink if device reset happened mid-stroke.
         auto existing = std::move(m_wetStroke.points);
         m_wetStroke.points.clear();
         for (const auto& p : existing)
@@ -466,10 +641,7 @@ void TileRenderer::SetEraserCursor(bool active, float xDip, float yDip, float ra
 
 winrt::com_ptr<ID2D1Bitmap1> TileRenderer::UploadBitmap(GraphicsDevice& gfx, const PixelBuffer& pixels)
 {
-    if (!gfx.IsReady() || pixels.Empty())
-    {
-        return nullptr;
-    }
+    if (!gfx.IsReady() || pixels.Empty()) return nullptr;
 
     D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_NONE,
@@ -508,6 +680,9 @@ void TileRenderer::SyncDeviceGeneration(GraphicsDevice& gfx)
         m_borderBrush = nullptr;
         m_inkBrush = nullptr;
         m_eraserBrush = nullptr;
+        m_selectionBrush = nullptr;
+        m_searchBrush = nullptr;
+        m_searchActiveBrush = nullptr;
         m_inkStyle = nullptr;
         ReleaseHighlighterScratch();
 
@@ -522,19 +697,13 @@ void TileRenderer::OnLowResReady(GraphicsDevice& gfx, LowResResult&& result)
     GraphicsDevice::ScopedRenderLock renderLock(gfx);
     std::lock_guard lock(m_stateMutex);
 
-    if (result.docId != m_docId)
-    {
-        return;
-    }
+    if (result.docId != m_docId) return;
 
     SyncDeviceGeneration(gfx);
     m_lowResPending.erase(result.pageIndex);
 
     auto bitmap = UploadBitmap(gfx, result.pixels);
-    if (!bitmap)
-    {
-        return;
-    }
+    if (!bitmap) return;
 
     const size_t bytes = static_cast<size_t>(result.pixels.stride) * result.pixels.height;
 
@@ -558,19 +727,13 @@ void TileRenderer::OnTileReady(GraphicsDevice& gfx, TileResult&& result)
     GraphicsDevice::ScopedRenderLock renderLock(gfx);
     std::lock_guard lock(m_stateMutex);
 
-    if (result.docId != m_docId)
-    {
-        return;
-    }
+    if (result.docId != m_docId) return;
 
     SyncDeviceGeneration(gfx);
     m_tilePending.erase(result.key);
 
     auto bitmap = UploadBitmap(gfx, result.pixels);
-    if (!bitmap)
-    {
-        return;
-    }
+    if (!bitmap) return;
 
     const size_t bytes = static_cast<size_t>(result.pixels.stride) * result.pixels.height;
 
@@ -683,7 +846,7 @@ size_t TileRenderer::PruneDistantPages(uint32_t firstVisible, uint32_t lastVisib
 size_t TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExactScale)
 {
     std::lock_guard lock(m_stateMutex);
-    if (m_pages.empty() || vp.viewportWidthDip <= 0.0f || vp.viewportHeightDip <= 0.0f)
+    if (!m_worker || m_pages.empty() || vp.viewportWidthDip <= 0.0f || vp.viewportHeightDip <= 0.0f)
     {
         return 0;
     }
@@ -694,25 +857,11 @@ size_t TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExa
     const float visTopPt = vp.scrollY / zoom;
     const float visBottomPt = (vp.scrollY + vp.viewportHeightDip) / zoom;
 
-    auto firstIt = std::lower_bound(
-        m_pages.begin(), m_pages.end(), visTopPt,
-        [](const PageLayout& p, float y) { return (p.yPt + p.heightPt) < y; });
+    uint32_t firstVisible = 0;
+    uint32_t lastVisible = 0;
+    FindVisiblePagesLocked(visTopPt, visBottomPt, firstVisible, lastVisible);
 
-    uint32_t firstVisible = (firstIt == m_pages.end())
-        ? static_cast<uint32_t>(m_pages.size() - 1)
-        : firstIt->pageIndex;
-
-    uint32_t lastVisible = firstVisible;
-    for (uint32_t i = firstVisible; i < m_pages.size(); ++i)
-    {
-        if (m_pages[i].yPt > visBottomPt)
-        {
-            break;
-        }
-        lastVisible = i;
-    }
-
-    m_worker.UpdateVisiblePageRange(firstVisible, lastVisible);
+    m_worker->UpdateVisiblePageRange(firstVisible, lastVisible);
 
     const uint32_t keepLowStart = (firstVisible >= 3) ? (firstVisible - 3) : 0;
     const uint32_t keepLowEnd = lastVisible + 3;
@@ -728,7 +877,6 @@ size_t TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExa
         return k.pageIndex < keepTileStart || k.pageIndex > keepTileEnd;
     });
 
-    // Pass 1: Low-res previews for visible + 2 prefetch pages.
     const uint32_t lowResStart = (firstVisible >= 2) ? (firstVisible - 2) : 0;
     const uint32_t lowResEnd = std::min(static_cast<uint32_t>(m_pages.size() - 1), lastVisible + 2);
     for (uint32_t p = lowResStart; p <= lowResEnd; ++p)
@@ -737,7 +885,7 @@ size_t TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExa
         {
             const bool isVis = (p >= firstVisible && p <= lastVisible);
             m_lowResPending.insert(p);
-            m_worker.RequestLowResPage(
+            m_worker->RequestLowResPage(
                 m_docId,
                 p,
                 kLowResMaxDimPx,
@@ -752,20 +900,14 @@ size_t TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExa
 
     if (!forceExactScale)
     {
-        if (vp.isFastScrolling)
-        {
-            return 0;
-        }
-        if (vp.isInteracting && scaleChanging && !scaleDiverged)
-        {
-            return 0;
-        }
+        if (vp.isFastScrolling) return 0;
+        if (vp.isInteracting && scaleChanging && !scaleDiverged) return 0;
     }
 
     size_t freedBytes = 0;
     if (scaleBucket != m_activeScaleBucket || forceExactScale)
     {
-        m_generation = m_worker.BumpGeneration();
+        m_generation = m_worker->BumpGeneration();
         m_tilePending.clear();
         m_activeScaleBucket = scaleBucket;
         m_lastRasterPixelScale = pixelScale;
@@ -790,10 +932,7 @@ size_t TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExa
         const float localTopPt = fullPage ? 0.0f : std::max(0.0f, visTopPt - page.yPt);
         const float localBottomPt = fullPage ? page.heightPt : std::min(page.heightPt, visBottomPt - page.yPt);
 
-        if (localRightPt <= localLeftPt || localBottomPt <= localTopPt)
-        {
-            return;
-        }
+        if (localRightPt <= localLeftPt || localBottomPt <= localTopPt) return;
 
         const uint32_t minTileX = static_cast<uint32_t>(std::floor((localLeftPt * pixelScale) / kTileSizePx));
         const uint32_t maxTileX = static_cast<uint32_t>(std::floor((localRightPt * pixelScale) / kTileSizePx));
@@ -819,16 +958,8 @@ size_t TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExa
                 const uint32_t tileH = std::min(kTileSizePx, pageHeightPx - static_cast<uint32_t>(originY));
 
                 m_tilePending.insert(key);
-                m_worker.RequestTile(
-                    m_docId,
-                    m_generation,
-                    key,
-                    pixelScale,
-                    originX,
-                    originY,
-                    tileW,
-                    tileH,
-                    prio);
+                m_worker->RequestTile(
+                    m_docId, m_generation, key, pixelScale, originX, originY, tileW, tileH, prio);
             }
         }
     };
@@ -856,10 +987,7 @@ size_t TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExa
 void TileRenderer::EnsureBrushes(GraphicsDevice& gfx)
 {
     ID2D1DeviceContext3* ctx = gfx.D2DContext();
-    if (m_brushOwner == ctx && m_paperBrush && m_inkStyle)
-    {
-        return;
-    }
+    if (m_brushOwner == ctx && m_paperBrush && m_inkStyle) return;
 
     m_brushOwner = ctx;
     ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), m_paperBrush.put());
@@ -867,6 +995,9 @@ void TileRenderer::EnsureBrushes(GraphicsDevice& gfx)
     ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.08f), m_borderBrush.put());
     ctx->CreateSolidColorBrush(D2D1::ColorF(0.1f, 0.1f, 0.1f, 1.0f), m_inkBrush.put());
     ctx->CreateSolidColorBrush(D2D1::ColorF(0.25f, 0.25f, 0.28f, 0.72f), m_eraserBrush.put());
+    ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.47f, 0.84f, 0.26f), m_selectionBrush.put());
+    ctx->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.82f, 0.18f, 0.42f), m_searchBrush.put());
+    ctx->CreateSolidColorBrush(D2D1::ColorF(0.96f, 0.48f, 0.08f, 0.58f), m_searchActiveBrush.put());
 
     D2D1_INK_STYLE_PROPERTIES styleProps = D2D1::InkStyleProperties(
         D2D1_INK_NIB_SHAPE_ROUND,
@@ -874,21 +1005,24 @@ void TileRenderer::EnsureBrushes(GraphicsDevice& gfx)
     ctx->CreateInkStyle(&styleProps, m_inkStyle.put());
 }
 
+bool TileRenderer::EnsureDirectWrite()
+{
+    if (m_dwriteFactory) return true;
+    return SUCCEEDED(DWriteCreateFactory(
+        DWRITE_FACTORY_TYPE_SHARED,
+        __uuidof(IDWriteFactory),
+        reinterpret_cast<IUnknown**>(m_dwriteFactory.put())));
+}
+
 bool TileRenderer::EnsureHighlighterScratch(GraphicsDevice& gfx)
 {
     ID2D1DeviceContext3* ctx = gfx.D2DContext();
-    if (!ctx)
-    {
-        return false;
-    }
+    if (!ctx) return false;
 
     const uint32_t w = gfx.WidthPx();
     const uint32_t h = gfx.HeightPx();
     const float dpiScale = gfx.DpiScale();
-    if (w == 0 || h == 0)
-    {
-        return false;
-    }
+    if (w == 0 || h == 0) return false;
 
     if (m_hlPageScratch && m_hlInkScratch && m_multiplyBlendEffect &&
         m_hlScratchWidthPx == w && m_hlScratchHeightPx == h &&
@@ -906,17 +1040,9 @@ bool TileRenderer::EnsureHighlighterScratch(GraphicsDevice& gfx)
         dpi,
         dpi);
 
-    if (FAILED(ctx->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &props, m_hlPageScratch.put())))
-    {
-        ReleaseHighlighterScratch();
-        return false;
-    }
-    if (FAILED(ctx->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &props, m_hlInkScratch.put())))
-    {
-        ReleaseHighlighterScratch();
-        return false;
-    }
-    if (FAILED(ctx->CreateEffect(CLSID_D2D1Blend, m_multiplyBlendEffect.put())))
+    if (FAILED(ctx->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &props, m_hlPageScratch.put())) ||
+        FAILED(ctx->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &props, m_hlInkScratch.put())) ||
+        FAILED(ctx->CreateEffect(CLSID_D2D1Blend, m_multiplyBlendEffect.put())))
     {
         ReleaseHighlighterScratch();
         return false;
@@ -933,32 +1059,20 @@ void TileRenderer::PruneDryInkCacheIfNeeded()
 {
     if (!m_annotationStore)
     {
-        if (!m_dryInkCache.empty())
-        {
-            m_dryInkCache.clear();
-        }
+        m_dryInkCache.clear();
         return;
     }
 
     const uint64_t rev = m_annotationStore->Revision();
-    if (rev == m_lastStoreRevision)
-    {
-        return;
-    }
+    if (rev == m_lastStoreRevision) return;
     m_lastStoreRevision = rev;
 
-    if (m_dryInkCache.empty())
-    {
-        return;
-    }
+    if (m_dryInkCache.empty()) return;
 
     const auto allLive = m_annotationStore->GetAllStrokesSnapshot();
     std::unordered_set<uint64_t> liveIds;
     liveIds.reserve(allLive.size());
-    for (const auto& s : allLive)
-    {
-        liveIds.insert(s.id);
-    }
+    for (const auto& s : allLive) liveIds.insert(s.id);
 
     std::erase_if(m_dryInkCache, [&liveIds](const auto& kv)
     {
@@ -968,16 +1082,10 @@ void TileRenderer::PruneDryInkCacheIfNeeded()
 
 ID2D1Ink* TileRenderer::GetOrCreateDryInk(ID2D1DeviceContext3* ctx, const InkStroke& stroke)
 {
-    if (!ctx || stroke.points.empty())
-    {
-        return nullptr;
-    }
+    if (!ctx || stroke.points.empty()) return nullptr;
 
     auto it = m_dryInkCache.find(stroke.id);
-    if (it != m_dryInkCache.end() && it->second)
-    {
-        return it->second.get();
-    }
+    if (it != m_dryInkCache.end() && it->second) return it->second.get();
 
     winrt::com_ptr<ID2D1Ink> ink;
     std::vector<InkPoint> built;
@@ -986,11 +1094,7 @@ ID2D1Ink* TileRenderer::GetOrCreateDryInk(ID2D1DeviceContext3* ctx, const InkStr
     {
         AppendPointToInk(ctx, ink, built, stroke, pt);
     }
-
-    if (!ink)
-    {
-        return nullptr;
-    }
+    if (!ink) return nullptr;
 
     ID2D1Ink* raw = ink.get();
     m_dryInkCache[stroke.id] = std::move(ink);
@@ -1006,16 +1110,12 @@ void TileRenderer::DrawPageBase(
 {
     const PageLayout& page = m_pages[info.pageIndex];
 
-    // Soft elevation shadow behind the paper.
     const D2D1_RECT_F shadowRect = D2D1::RectF(
         info.leftDip + 2.0f, info.topDip + 3.0f,
         info.leftDip + info.widthDip + 2.0f, info.topDip + info.heightDip + 4.0f);
     ctx->FillRectangle(shadowRect, m_shadowBrush.get());
-
-    // Crisp paper base.
     ctx->FillRectangle(info.pageRect, m_paperBrush.get());
 
-    // Pass 1: Low-res full-page bitmap first (zero white flash).
     auto lowIt = m_lowResMap.find(info.pageIndex);
     if (lowIt != m_lowResMap.end() && lowIt->second->bitmap)
     {
@@ -1027,7 +1127,6 @@ void TileRenderer::DrawPageBase(
             D2D1_INTERPOLATION_MODE_LINEAR);
     }
 
-    // Pass 2: Crisp 512x512 tiles at the active scale bucket.
     if (m_activeScaleBucket > 0 && m_lastRasterPixelScale > 0.0f)
     {
         const float tilePixelScale = m_lastRasterPixelScale;
@@ -1035,36 +1134,23 @@ void TileRenderer::DrawPageBase(
         const uint32_t pageHeightPx = std::max(1u, static_cast<uint32_t>(std::ceil(page.heightPt * tilePixelScale)));
         const uint32_t numTilesX = (pageWidthPx + kTileSizePx - 1) / kTileSizePx;
         const uint32_t numTilesY = (pageHeightPx + kTileSizePx - 1) / kTileSizePx;
-
         const float pxToDip = zoom / tilePixelScale;
 
         for (uint32_t ty = 0; ty < numTilesY; ++ty)
         {
             const float tileTopDip = info.topDip + (ty * kTileSizePx) * pxToDip;
-            if (tileTopDip > vp.viewportHeightDip)
-            {
-                break;
-            }
+            if (tileTopDip > vp.viewportHeightDip) break;
             const uint32_t tileHPx = std::min(kTileSizePx, pageHeightPx - ty * kTileSizePx);
             const float tileBottomDip = tileTopDip + tileHPx * pxToDip;
-            if (tileBottomDip < 0.0f)
-            {
-                continue;
-            }
+            if (tileBottomDip < 0.0f) continue;
 
             for (uint32_t tx = 0; tx < numTilesX; ++tx)
             {
                 const float tileLeftDip = info.leftDip + (tx * kTileSizePx) * pxToDip;
-                if (tileLeftDip > vp.viewportWidthDip)
-                {
-                    break;
-                }
+                if (tileLeftDip > vp.viewportWidthDip) break;
                 const uint32_t tileWPx = std::min(kTileSizePx, pageWidthPx - tx * kTileSizePx);
                 const float tileRightDip = tileLeftDip + tileWPx * pxToDip;
-                if (tileRightDip < 0.0f)
-                {
-                    continue;
-                }
+                if (tileRightDip < 0.0f) continue;
 
                 TileKey key{ info.pageIndex, m_activeScaleBucket, static_cast<uint16_t>(tx), static_cast<uint16_t>(ty) };
                 auto tileIt = m_tileMap.find(key);
@@ -1096,10 +1182,7 @@ void TileRenderer::DrawStrokeList(
     float zoom,
     InkStrokeKind filterKind)
 {
-    if (!m_inkBrush || !m_inkStyle)
-    {
-        return;
-    }
+    if (!m_inkBrush || !m_inkStyle) return;
 
     const bool hasWetOnPage = m_wetActive && m_wetInk &&
         m_wetStroke.pageIndex == info.pageIndex &&
@@ -1108,17 +1191,9 @@ void TileRenderer::DrawStrokeList(
     bool hasDryMatching = false;
     for (const auto& s : info.dryStrokes)
     {
-        if (s.kind == filterKind)
-        {
-            hasDryMatching = true;
-            break;
-        }
+        if (s.kind == filterKind) { hasDryMatching = true; break; }
     }
-
-    if (!hasDryMatching && !hasWetOnPage)
-    {
-        return;
-    }
+    if (!hasDryMatching && !hasWetOnPage) return;
 
     ctx->PushAxisAlignedClip(info.pageRect, D2D1_ANTIALIAS_MODE_ALIASED);
     ctx->SetTransform(
@@ -1127,10 +1202,7 @@ void TileRenderer::DrawStrokeList(
 
     for (const auto& stroke : info.dryStrokes)
     {
-        if (stroke.kind != filterKind)
-        {
-            continue;
-        }
+        if (stroke.kind != filterKind) continue;
         if (ID2D1Ink* ink = GetOrCreateDryInk(ctx, stroke))
         {
             m_inkBrush->SetColor(D2D1::ColorF(stroke.color.r, stroke.color.g, stroke.color.b, stroke.color.a));
@@ -1143,6 +1215,172 @@ void TileRenderer::DrawStrokeList(
         m_inkBrush->SetColor(D2D1::ColorF(
             m_wetStroke.color.r, m_wetStroke.color.g, m_wetStroke.color.b, m_wetStroke.color.a));
         ctx->DrawInk(m_wetInk.get(), m_inkBrush.get(), m_inkStyle.get());
+    }
+
+    ctx->SetTransform(D2D1::Matrix3x2F::Identity());
+    ctx->PopAxisAlignedClip();
+}
+
+void TileRenderer::DrawSmartHighlights(
+    ID2D1DeviceContext3* ctx,
+    const VisiblePageRenderInfo& info,
+    float zoom)
+{
+    if (!m_inkBrush) return;
+    const bool hasPreview = m_hasPreviewHighlight && m_previewHighlightPage == info.pageIndex && !m_previewHighlightQuads.empty();
+    if (info.smartHighlights.empty() && !hasPreview) return;
+
+    ctx->PushAxisAlignedClip(info.pageRect, D2D1_ANTIALIAS_MODE_ALIASED);
+    ctx->SetTransform(
+        D2D1::Matrix3x2F::Scale(zoom, zoom) *
+        D2D1::Matrix3x2F::Translation(info.leftDip, info.topDip));
+
+    for (const auto& hl : info.smartHighlights)
+    {
+        m_inkBrush->SetColor(D2D1::ColorF(hl.color.r, hl.color.g, hl.color.b, hl.color.a));
+        for (const auto& q : hl.quads)
+        {
+            ctx->FillRectangle(QuadToD2DRect(q), m_inkBrush.get());
+        }
+    }
+
+    if (hasPreview)
+    {
+        m_inkBrush->SetColor(D2D1::ColorF(
+            m_previewHighlightColor.r, m_previewHighlightColor.g,
+            m_previewHighlightColor.b, m_previewHighlightColor.a));
+        for (const auto& q : m_previewHighlightQuads)
+        {
+            ctx->FillRectangle(QuadToD2DRect(q), m_inkBrush.get());
+        }
+    }
+
+    ctx->SetTransform(D2D1::Matrix3x2F::Identity());
+    ctx->PopAxisAlignedClip();
+}
+
+void TileRenderer::DrawSelectionAndSearch(
+    ID2D1DeviceContext3* ctx,
+    const VisiblePageRenderInfo& info,
+    float zoom)
+{
+    auto searchIt = m_searchByPage.find(info.pageIndex);
+    const bool hasSearch = (searchIt != m_searchByPage.end() && !searchIt->second.empty());
+    const bool hasSel = m_selection.valid && m_selection.pageIndex == info.pageIndex && !m_selection.quads.empty();
+    if (!hasSearch && !hasSel) return;
+
+    ctx->PushAxisAlignedClip(info.pageRect, D2D1_ANTIALIAS_MODE_ALIASED);
+    ctx->SetTransform(
+        D2D1::Matrix3x2F::Scale(zoom, zoom) *
+        D2D1::Matrix3x2F::Translation(info.leftDip, info.topDip));
+
+    if (hasSearch)
+    {
+        for (const auto& [quads, isActive] : searchIt->second)
+        {
+            auto* brush = isActive ? m_searchActiveBrush.get() : m_searchBrush.get();
+            for (const auto& q : quads)
+            {
+                const D2D1_RECT_F r = QuadToD2DRect(q);
+                ctx->FillRectangle(r, brush);
+                if (isActive)
+                {
+                    ctx->DrawRectangle(r, m_searchActiveBrush.get(), 1.2f / zoom);
+                }
+            }
+        }
+    }
+
+    if (hasSel)
+    {
+        for (const auto& q : m_selection.quads)
+        {
+            ctx->FillRectangle(QuadToD2DRect(q), m_selectionBrush.get());
+        }
+    }
+
+    ctx->SetTransform(D2D1::Matrix3x2F::Identity());
+    ctx->PopAxisAlignedClip();
+}
+
+void TileRenderer::DrawFreeTextsAndNotes(
+    ID2D1DeviceContext3* ctx,
+    const VisiblePageRenderInfo& info,
+    float zoom)
+{
+    if (info.freeTexts.empty() && info.stickyNotes.empty()) return;
+
+    ctx->PushAxisAlignedClip(info.pageRect, D2D1_ANTIALIAS_MODE_ALIASED);
+    ctx->SetTransform(
+        D2D1::Matrix3x2F::Scale(zoom, zoom) *
+        D2D1::Matrix3x2F::Translation(info.leftDip, info.topDip));
+
+    if (!info.freeTexts.empty() && EnsureDirectWrite())
+    {
+        for (const auto& ft : info.freeTexts)
+        {
+            if (ft.id == m_editingFreeTextId) continue;
+
+            const D2D1_RECT_F box = D2D1::RectF(ft.rect.x0, ft.rect.y0, ft.rect.x1, ft.rect.y1);
+            if (ft.hasBackground)
+            {
+                m_inkBrush->SetColor(D2D1::ColorF(ft.bgColor.r, ft.bgColor.g, ft.bgColor.b, ft.bgColor.a));
+                ctx->FillRectangle(box, m_inkBrush.get());
+            }
+            m_inkBrush->SetColor(D2D1::ColorF(0.45f, 0.45f, 0.50f, 0.45f));
+            ctx->DrawRectangle(box, m_inkBrush.get(), 0.75f);
+
+            const std::wstring wtext = Utf8ToWideLocal(ft.text);
+            if (!wtext.empty())
+            {
+                winrt::com_ptr<IDWriteTextFormat> fmt;
+                if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
+                        L"Segoe UI",
+                        nullptr,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        std::clamp(ft.fontSizePt, 6.0f, 72.0f),
+                        L"",
+                        fmt.put())) && fmt)
+                {
+                    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                    const D2D1_RECT_F textRect = D2D1::RectF(
+                        box.left + 4.0f, box.top + 3.0f,
+                        std::max(box.left + 6.0f, box.right - 4.0f),
+                        std::max(box.top + 6.0f, box.bottom - 3.0f));
+                    m_inkBrush->SetColor(D2D1::ColorF(ft.textColor.r, ft.textColor.g, ft.textColor.b, ft.textColor.a));
+                    ctx->DrawText(
+                        wtext.c_str(),
+                        static_cast<UINT32>(wtext.size()),
+                        fmt.get(),
+                        textRect,
+                        m_inkBrush.get(),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
+        }
+    }
+
+    for (const auto& note : info.stickyNotes)
+    {
+        const PdfRect pr = note.PinRect();
+        const D2D1_ROUNDED_RECT shadow = D2D1::RoundedRect(
+            D2D1::RectF(pr.x0 + 1.0f, pr.y0 + 1.5f, pr.x1 + 1.0f, pr.y1 + 1.5f), 4.0f, 4.0f);
+        ctx->FillRoundedRectangle(shadow, m_shadowBrush.get());
+
+        const D2D1_ROUNDED_RECT bubble = D2D1::RoundedRect(
+            D2D1::RectF(pr.x0, pr.y0, pr.x1, pr.y1), 4.0f, 4.0f);
+        m_inkBrush->SetColor(D2D1::ColorF(note.color.r, note.color.g, note.color.b, 0.96f));
+        ctx->FillRoundedRectangle(bubble, m_inkBrush.get());
+
+        m_inkBrush->SetColor(D2D1::ColorF(0.25f, 0.18f, 0.02f, 0.65f));
+        ctx->DrawRoundedRectangle(bubble, m_inkBrush.get(), 0.9f);
+
+        // Minimal comment lines glyph inside the sticky note badge.
+        ctx->DrawLine(D2D1::Point2F(pr.x0 + 4.5f, pr.y0 + 6.5f), D2D1::Point2F(pr.x1 - 4.5f, pr.y0 + 6.5f), m_inkBrush.get(), 1.2f);
+        ctx->DrawLine(D2D1::Point2F(pr.x0 + 4.5f, pr.y0 + 10.0f), D2D1::Point2F(pr.x1 - 4.5f, pr.y0 + 10.0f), m_inkBrush.get(), 1.2f);
+        ctx->DrawLine(D2D1::Point2F(pr.x0 + 4.5f, pr.y0 + 13.5f), D2D1::Point2F(pr.x1 - 7.5f, pr.y0 + 13.5f), m_inkBrush.get(), 1.2f);
     }
 
     ctx->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -1162,10 +1400,7 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
 
     {
         std::lock_guard lock(m_stateMutex);
-        if (!gfx.IsReady())
-        {
-            return;
-        }
+        if (!gfx.IsReady()) return;
 
         const bool deviceReset = (m_deviceGeneration != gfx.DeviceGeneration());
         SyncDeviceGeneration(gfx);
@@ -1182,22 +1417,13 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
             const float visTopPt = vp.scrollY / zoom;
             const float visBottomPt = (vp.scrollY + vp.viewportHeightDip) / zoom;
 
-            auto firstIt = std::lower_bound(
-                m_pages.begin(), m_pages.end(), visTopPt,
-                [](const PageLayout& p, float y) { return (p.yPt + p.heightPt) < y; });
+            uint32_t firstVisible = 0;
+            uint32_t lastVisible = 0;
+            FindVisiblePagesLocked(visTopPt, visBottomPt, firstVisible, lastVisible);
 
-            const uint32_t firstVisible = (firstIt == m_pages.end())
-                ? static_cast<uint32_t>(m_pages.size() - 1)
-                : firstIt->pageIndex;
-
-            for (uint32_t p = firstVisible; p < m_pages.size(); ++p)
+            for (uint32_t p = firstVisible; p <= lastVisible && p < m_pages.size(); ++p)
             {
                 const PageLayout& page = m_pages[p];
-                if (page.yPt > visBottomPt)
-                {
-                    break;
-                }
-
                 const bool exactPixelAligned = !vp.isInteracting &&
                     (m_lastRasterPixelScale > 0.0f) &&
                     (std::abs(zoom * dpiScale - m_lastRasterPixelScale) < 0.01f);
@@ -1221,6 +1447,13 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
                 if (m_annotationStore)
                 {
                     info.dryStrokes = m_annotationStore->GetPageStrokes(p);
+                    info.smartHighlights = m_annotationStore->GetPageHighlights(p);
+                    info.freeTexts = m_annotationStore->GetPageFreeTexts(p);
+                    info.stickyNotes = m_annotationStore->GetPageStickyNotes(p);
+                    if (!info.smartHighlights.empty())
+                    {
+                        anyVisibleHighlighter = true;
+                    }
                     for (const auto& s : info.dryStrokes)
                     {
                         if (s.kind == InkStrokeKind::Highlighter)
@@ -1229,6 +1462,10 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
                             break;
                         }
                     }
+                }
+                if (m_hasPreviewHighlight && m_previewHighlightPage == p && !m_previewHighlightQuads.empty())
+                {
+                    anyVisibleHighlighter = true;
                 }
                 if (m_wetActive && m_wetStroke.pageIndex == p && m_wetStroke.kind == InkStrokeKind::Highlighter)
                 {
@@ -1244,7 +1481,6 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
 
         if (useMultiplyPath)
         {
-            // Pass A: Render document pages into offscreen scratch bitmap.
             ctx->SetTarget(m_hlPageScratch.get());
             ctx->BeginDraw();
             ctx->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -1255,32 +1491,27 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
             }
             ctx->EndDraw();
 
-            // Pass B: Render freehand highlighter ID2D1Ink strokes into offscreen ink bitmap.
             ctx->SetTarget(m_hlInkScratch.get());
             ctx->BeginDraw();
             ctx->SetTransform(D2D1::Matrix3x2F::Identity());
             ctx->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
             for (const auto& info : visiblePages)
             {
+                DrawSmartHighlights(ctx, info, zoom);
                 DrawStrokeList(ctx, info, zoom, InkStrokeKind::Highlighter);
             }
             ctx->EndDraw();
 
-            // Restore swap-chain backbuffer target for final Multiply composite + Pen overlay.
             ctx->SetTarget(gfx.TargetBitmap());
         }
 
-        if (!gfx.BeginDraw())
-        {
-            return;
-        }
+        if (!gfx.BeginDraw()) return;
 
         ctx->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         ctx->SetTransform(D2D1::Matrix3x2F::Identity());
 
         if (useMultiplyPath)
         {
-            // Multiply-blend highlighters onto PDF page pixels so black text stays 100% crisp black.
             m_multiplyBlendEffect->SetInput(0, m_hlPageScratch.get());
             m_multiplyBlendEffect->SetInput(1, m_hlInkScratch.get());
             ctx->DrawImage(m_multiplyBlendEffect.get());
@@ -1293,24 +1524,30 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
             }
         }
 
-        // Draw opaque Pen strokes (dry + wet) and crisp page borders on top.
         for (const auto& info : visiblePages)
         {
+            DrawSelectionAndSearch(ctx, info, zoom);
             DrawStrokeList(ctx, info, zoom, InkStrokeKind::Pen);
+            DrawFreeTextsAndNotes(ctx, info, zoom);
             ctx->DrawRectangle(info.pageRect, m_borderBrush.get(), 1.0f / dpiScale);
         }
 
-        // Subtle eraser radius preview ring while actively dragging an eraser tool.
         if (m_eraserCursorActive && m_eraserBrush)
         {
-            const D2D1_ELLIPSE ellipse = D2D1::Ellipse(
-                D2D1::Point2F(m_eraserCursorXDip, m_eraserCursorYDip),
-                m_eraserCursorRadiusDip,
-                m_eraserCursorRadiusDip);
-            ctx->DrawEllipse(ellipse, m_eraserBrush.get(), 1.5f);
+            ctx->DrawEllipse(
+                D2D1::Ellipse(
+                    D2D1::Point2F(m_eraserCursorXDip, m_eraserCursorYDip),
+                    m_eraserCursorRadiusDip,
+                    m_eraserCursorRadiusDip),
+                m_eraserBrush.get(),
+                1.5f);
         }
 
-        gfx.EndDrawAndPresent();
+        const bool presentOk = gfx.EndDrawAndPresent();
+        if (!presentOk && !m_pages.empty())
+        {
+            needRescheduleAfterReset = true;
+        }
     }
 
     if (needRescheduleAfterReset)

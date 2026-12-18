@@ -46,6 +46,7 @@ public:
 
     void UpdateViewportState(const ViewportState& vp) noexcept;
     void UpdateToolSettings(const InkToolSettings& settings) noexcept;
+    void SetActiveStore(AnnotationStore* store);
     InkToolSettings ToolSettings() const noexcept;
 
     // UI-thread pointer entrypoints used ONLY for Mouse / Touch when

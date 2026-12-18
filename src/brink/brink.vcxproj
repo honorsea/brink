@@ -157,11 +157,15 @@
     <ClInclude Include="MainWindow.xaml.h">
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </ClInclude>
+    <ClInclude Include="DocumentSession.h" />
     <ClInclude Include="Graphics\GraphicsDevice.h" />
     <ClInclude Include="Graphics\TileRenderer.h" />
     <ClInclude Include="Ink\InkInputController.h" />
     <ClInclude Include="Viewport\ViewportController.h" />
     <ClInclude Include="..\core\InkTypes.h" />
+    <ClInclude Include="..\core\MarkupTypes.h" />
+    <ClInclude Include="..\core\PageLayout.h" />
+    <ClInclude Include="..\core\AppStateStore.h" />
     <ClInclude Include="..\core\StrokeGeometry.h" />
     <ClInclude Include="..\core\StrokeSplitter.h" />
     <ClInclude Include="..\core\AnnotationStore.h" />
@@ -190,6 +194,12 @@
     <ClCompile Include="Graphics\TileRenderer.cpp" />
     <ClCompile Include="Ink\InkInputController.cpp" />
     <ClCompile Include="Viewport\ViewportController.cpp" />
+    <ClCompile Include="..\core\PageLayout.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\core\AppStateStore.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\core\StrokeGeometry.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

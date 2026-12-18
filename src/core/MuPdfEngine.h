@@ -19,6 +19,7 @@ class MuPdfEngine final : public IDocumentEngine
 {
 public:
     static constexpr size_t kDefaultDisplayListBudgetBytes = 96ull * 1024ull * 1024ull; // 96 MB (~360 parsed pages)
+    static constexpr size_t kMaxCachedTextPages = 16;
 
     explicit MuPdfEngine(size_t displayListBudgetBytes = kDefaultDisplayListBudgetBytes);
     ~MuPdfEngine() override;
@@ -49,6 +50,15 @@ public:
         uint32_t maxDimensionPx,
         PixelBuffer& outPixels) override;
 
+    bool ExtractPageText(uint32_t pageIndex, PageTextData& outText) override;
+
+    bool SearchPageText(
+        uint32_t pageIndex,
+        const std::string& queryUtf8,
+        std::vector<SearchMatch>& outMatches) override;
+
+    bool GetOutline(std::vector<OutlineItem>& outOutline) override;
+
     bool SaveWithAnnotations(const SaveRequest& request, SaveResult& outResult) override;
     void SetHiddenAnnotNames(std::unordered_set<std::string> names) override;
 
@@ -63,9 +73,16 @@ private:
         size_t estimatedBytes = 0;
     };
 
+    struct CachedTextPage
+    {
+        uint32_t pageIndex = 0;
+        PageTextData data;
+    };
+
     bool OpenInternal(const std::wstring& filePath, bool preserveSessionState, std::string& outError);
     bool DetectDigitalSignatures(pdf_document* pdfDoc) const;
     fz_display_list* GetOrCreateDisplayList(uint32_t pageIndex);
+    const PageTextData* GetOrCreateTextPage(uint32_t pageIndex);
     void EvictToBudget(size_t maxBytes);
     void ClearCache();
 
@@ -84,9 +101,13 @@ private:
     size_t m_budgetBytes = kDefaultDisplayListBudgetBytes;
     size_t m_cachedBytes = 0;
 
-    // LRU list: front = most recently used, back = least recently used
+    // Display list LRU cache: front = MRU, back = LRU
     std::list<CachedDisplayList> m_lruList;
     std::unordered_map<uint32_t, std::list<CachedDisplayList>::iterator> m_lruMap;
+
+    // On-demand structured text LRU cache (max 16 pages)
+    std::list<CachedTextPage> m_textLruList;
+    std::unordered_map<uint32_t, std::list<CachedTextPage>::iterator> m_textLruMap;
 };
 
 } // namespace brink

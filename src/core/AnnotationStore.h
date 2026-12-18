@@ -1,6 +1,7 @@
 #pragma once
 
 #include "InkTypes.h"
+#include "MarkupTypes.h"
 #include "StrokeSplitter.h"
 
 #include <atomic>
@@ -20,12 +21,15 @@ struct AnnotationSavePayload
 {
     std::unordered_set<std::string> annotNamesToDelete;
     std::vector<InkStroke> strokesToAdd;
+    std::vector<HighlightAnnot> highlightsToAdd;
+    std::vector<FreeTextAnnot> freeTextsToAdd;
+    std::vector<StickyNoteAnnot> stickyNotesToAdd;
     std::unordered_set<std::string> allLiveAnnotNames;
     size_t undoIndexAtSnapshot = 0;
 };
 
-// Thread-safe per-document dry-ink store with Undo/Redo stack, whole-stroke & precision
-// erasing gestures, and exact multi-save diff tracking.
+// Thread-safe per-document markup store with Undo/Redo stack, whole-stroke & precision
+// erasing gestures, text highlights, text boxes, sticky notes, and exact multi-save diff tracking.
 class AnnotationStore
 {
 public:
@@ -35,8 +39,37 @@ public:
 
     uint64_t AllocateStrokeId() noexcept;
 
-    // Adds a completed stroke (assigns an ID if stroke.id == 0 and recomputes bounds).
+    // Ink strokes
     uint64_t AddStroke(InkStroke stroke);
+
+    // Smart text-snapping /Highlight annotations
+    uint64_t AddHighlight(HighlightAnnot highlight);
+    bool RemoveHighlight(uint64_t id);
+    std::vector<HighlightAnnot> GetPageHighlights(uint32_t pageIndex) const;
+    std::vector<HighlightAnnot> GetAllHighlightsSnapshot() const;
+    bool PageHasHighlights(uint32_t pageIndex) const;
+
+    // /FreeText text box annotations
+    uint64_t AddFreeText(FreeTextAnnot ft);
+    bool UpdateFreeText(uint64_t id, const std::string& newText, const PdfRect& newRect);
+    bool RemoveFreeText(uint64_t id);
+    std::vector<FreeTextAnnot> GetPageFreeTexts(uint32_t pageIndex) const;
+    std::vector<FreeTextAnnot> GetAllFreeTextsSnapshot() const;
+    bool TryGetFreeText(uint64_t id, FreeTextAnnot& out) const;
+    std::optional<uint64_t> HitTestFreeText(uint32_t pageIndex, float xPt, float yPt, float pad = 2.0f) const;
+
+    // /Text sticky note pin annotations
+    uint64_t AddStickyNote(StickyNoteAnnot note);
+    bool UpdateStickyNote(uint64_t id, const std::string& newText);
+    bool RemoveStickyNote(uint64_t id);
+    std::vector<StickyNoteAnnot> GetPageStickyNotes(uint32_t pageIndex) const;
+    std::vector<StickyNoteAnnot> GetAllStickyNotesSnapshot() const;
+    bool TryGetStickyNote(uint64_t id, StickyNoteAnnot& out) const;
+    std::optional<uint64_t> HitTestStickyNote(uint32_t pageIndex, float xPt, float yPt, float pad = 4.0f) const;
+
+    // Unified delete by MarkupKind + id (for Annotations sidebar list).
+    bool RemoveMarkup(MarkupKind kind, uint64_t id);
+    std::vector<MarkupSummary> GetAllMarkupSummaries() const;
 
     // Erase gesture lifecycle (batches an entire pointer drag into a single Undo entry).
     void BeginEraseGesture();
@@ -59,6 +92,7 @@ public:
 
     bool IsDirty() const;
     size_t TotalStrokeCount() const;
+    size_t TotalMarkupCount() const;
     uint64_t Revision() const noexcept { return m_revision.load(std::memory_order_acquire); }
 
     // Copy strokes for a given page (fast snapshot for rendering).
@@ -70,16 +104,27 @@ public:
 
     // Build delta relative to the last committed save on this file.
     AnnotationSavePayload BuildSavePayload() const;
+    // Build full live snapshot payload (for Save a Copy).
+    AnnotationSavePayload BuildFullCopyPayload() const;
     void MarkSaved(const AnnotationSavePayload& committedPayload);
 
 private:
     struct UndoEntry
     {
-        std::vector<InkStroke> removed;
-        std::vector<InkStroke> added;
+        std::vector<InkStroke> removedStrokes;
+        std::vector<InkStroke> addedStrokes;
+        std::vector<HighlightAnnot> removedHighlights;
+        std::vector<HighlightAnnot> addedHighlights;
+        std::vector<FreeTextAnnot> removedFreeTexts;
+        std::vector<FreeTextAnnot> addedFreeTexts;
+        std::vector<StickyNoteAnnot> removedNotes;
+        std::vector<StickyNoteAnnot> addedNotes;
     };
 
     void RemoveStrokeByIdLocked(uint32_t pageIndex, uint64_t strokeId);
+    void RemoveHighlightByIdLocked(uint32_t pageIndex, uint64_t id);
+    void RemoveFreeTextByIdLocked(uint32_t pageIndex, uint64_t id);
+    void RemoveNoteByIdLocked(uint32_t pageIndex, uint64_t id);
     void InsertStrokeLocked(const InkStroke& stroke);
     void InvalidateRedoAndSaveIndexLocked();
 
@@ -88,6 +133,10 @@ private:
     std::atomic<uint64_t> m_revision{ 1 };
 
     std::unordered_map<uint32_t, std::vector<InkStroke>> m_pages;
+    std::unordered_map<uint32_t, std::vector<HighlightAnnot>> m_highlights;
+    std::unordered_map<uint32_t, std::vector<FreeTextAnnot>> m_freeTexts;
+    std::unordered_map<uint32_t, std::vector<StickyNoteAnnot>> m_notes;
+
     std::vector<UndoEntry> m_undoStack;
     std::vector<UndoEntry> m_redoStack;
 
@@ -98,6 +147,7 @@ private:
     // Active erase gesture scratch state (batched into one UndoEntry on EndEraseGesture).
     bool m_inEraseGesture = false;
     std::unordered_map<uint64_t, InkStroke> m_eraseTouchedOriginals;
+    std::unordered_map<uint64_t, HighlightAnnot> m_eraseTouchedHighlights;
     std::unordered_set<uint64_t> m_eraseCreatedIds;
 };
 

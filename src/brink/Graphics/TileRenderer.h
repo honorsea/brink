@@ -3,8 +3,10 @@
 #include "GraphicsDevice.h"
 #include "DocumentWorker.h"
 #include "AnnotationStore.h"
+#include "PageLayout.h"
 
 #include <d2d1_3.h>
+#include <dwrite.h>
 #include <winrt/base.h>
 
 #include <cstdint>
@@ -16,15 +18,6 @@
 
 namespace brink
 {
-
-struct PageLayout
-{
-    uint32_t pageIndex = 0;
-    float xPt = 0.0f;
-    float yPt = 0.0f;
-    float widthPt = 612.0f;
-    float heightPt = 792.0f;
-};
 
 struct ViewportState
 {
@@ -38,43 +31,58 @@ struct ViewportState
     bool isFastScrolling = false; // True during high-speed fling (defers Pass 2 crisp tiles)
 };
 
-// Manages document layout, Pass 1 low-res page textures, Pass 2 512x512 GPU tile cache (LRU),
-// Direct2D ID2D1Ink wet/dry vector overlay (with D2D1_BLEND_MODE_MULTIPLY highlighters),
-// and strictly event-driven Direct2D rendering.
+// Manages document layout (Continuous / Single-Page / Two-Page Spread), Pass 1 low-res
+// textures, Pass 2 512x512 GPU tile cache (LRU), Direct2D ID2D1Ink wet/dry vector overlay
+// (with D2D1_BLEND_MODE_MULTIPLY for freehand & smart /Highlight), text selection & search
+// match highlights, /FreeText DirectWrite overlays, and /Text sticky note pin badges.
 class TileRenderer
 {
 public:
     static constexpr uint32_t kTileSizePx = 512;
     static constexpr uint32_t kLowResMaxDimPx = 384;
-    // Balanced RAM-for-CPU budgets + spatial distance-window pruning:
-    // - Keeps +/-12 crisp pages in VRAM so local back-and-forth reading has 0% re-rasterization
-    //   and adjacent pages prefetch razor-sharp before entering the viewport.
-    // - Still frees distant random checkpoint pages immediately on settle with 0% idle CPU.
     static constexpr size_t kMaxLowResGpuBytes = 32ull * 1024ull * 1024ull;  // ~70 low-res previews
     static constexpr size_t kMaxTileGpuBytes = 128ull * 1024ull * 1024ull;   // ~128 crisp 512x512 tiles
     static constexpr uint32_t kSpatialTileKeepRadius = 12;                   // Keep +/-12 crisp pages around viewport
     static constexpr uint32_t kSpatialLowResKeepRadius = 24;                 // Keep +/-24 preview pages around viewport
-    static constexpr float kPageGapPt = 16.0f;
-    static constexpr float kHorizontalMarginPt = 24.0f;
-    static constexpr float kVerticalMarginPt = 24.0f;
 
-    explicit TileRenderer(DocumentWorker& worker);
+    explicit TileRenderer(DocumentWorker* worker = nullptr);
     ~TileRenderer() = default;
 
     void SetAnnotationStore(AnnotationStore* store) noexcept;
 
+    // Atomically switch active tab session (releases GPU tiles of previous tab to keep VRAM lean).
+    void SetActiveSession(
+        DocumentWorker* worker,
+        AnnotationStore* store,
+        uint64_t docId,
+        const DocumentMetadata& metadata,
+        ReadingLayoutMode layoutMode,
+        bool twoPageCoverOffset);
+
     void SetDocument(uint64_t docId, const DocumentMetadata& metadata);
     void ClearDocument();
+
+    void SetLayoutMode(ReadingLayoutMode mode, bool twoPageCoverOffset);
+    ReadingLayoutMode LayoutMode() const noexcept;
+    bool TwoPageCoverOffset() const noexcept;
 
     bool HasDocument() const noexcept;
     uint32_t PageCount() const noexcept;
     float ContentWidthPt() const noexcept { return m_contentWidthPt; }
     float ContentHeightPt() const noexcept { return m_contentHeightPt; }
     float FitWidthZoom(float viewportWidthDip) const noexcept;
+    float FitPageZoom(float viewportWidthDip, float viewportHeightDip, uint32_t pageIndex) const noexcept;
 
     // Returns the 0-based page index currently centered in the viewport.
     uint32_t CurrentPageIndex(const ViewportState& vp) const noexcept;
     float PageTopYDip(uint32_t pageIndex, float zoom) const noexcept;
+    bool PageRectDip(
+        uint32_t pageIndex,
+        const ViewportState& vp,
+        float& outLeftDip,
+        float& outTopDip,
+        float& outWidthDip,
+        float& outHeightDip) const noexcept;
 
     // Thread-safe coordinate mapping between SwapChainPanel DIPs and normalized 72-DPI page points.
     bool HitTestPage(
@@ -92,6 +100,15 @@ public:
         const ViewportState& vp,
         float& outPageXPt,
         float& outPageYPt) const noexcept;
+
+    // Transient UI overlays (selection, smart-highlight preview, search matches, inline editing).
+    void SetTextSelection(const TextSelectionSpan& selection);
+    void ClearTextSelection();
+    void SetSearchHighlights(const std::vector<SearchMatch>& matches, int32_t activeIndex);
+    void ClearSearchHighlights();
+    void SetEditingFreeTextId(uint64_t id) noexcept;
+    void SetPreviewHighlightQuads(uint32_t pageIndex, const std::vector<TextQuad>& quads, InkColor color);
+    void ClearPreviewHighlightQuads();
 
     // Live wet-ink streaming API (callable from Thread 3 independent input or UI thread).
     void BeginWetStroke(
@@ -120,13 +137,12 @@ public:
     void OnTileReady(GraphicsDevice& gfx, TileResult&& result);
 
     // Request Pass 1 + Pass 2 tiles for the current viewport (respecting gesture isolation).
-    // Returns bytes freed by spatial-window pruning (caller may call GraphicsDevice::Trim() if large).
     size_t ScheduleVisibleTiles(const ViewportState& vp, bool forceExactScale);
 
     // Event-driven render pass onto the GraphicsDevice's Direct2D context (thread-safe).
     void Render(GraphicsDevice& gfx, const ViewportState& vp);
 
-    // Release all GPU textures and D2D ink caches (e.g. on device reset or minimize).
+    // Release all GPU textures and D2D ink caches (e.g. on device reset, minimize, or tab switch).
     void ReleaseGpuResources();
 
     size_t GpuCacheBytes() const noexcept { return m_lowResGpuBytes + m_tileGpuBytes; }
@@ -158,14 +174,21 @@ private:
         D2D1_RECT_F pageRect{};
         bool exactPixelAligned = false;
         std::vector<InkStroke> dryStrokes;
+        std::vector<HighlightAnnot> smartHighlights;
+        std::vector<FreeTextAnnot> freeTexts;
+        std::vector<StickyNoteAnnot> stickyNotes;
     };
 
+    void RecomputeLayoutLocked();
+    void ResetCachesLocked(bool keepDocument);
+    void FindVisiblePagesLocked(float visTopPt, float visBottomPt, uint32_t& outFirst, uint32_t& outLast) const noexcept;
     void EvictLowResCacheIfNeeded();
     void EvictTileCacheIfNeeded();
     size_t PruneDistantPages(uint32_t firstVisible, uint32_t lastVisible);
     void SyncDeviceGeneration(GraphicsDevice& gfx);
     winrt::com_ptr<ID2D1Bitmap1> UploadBitmap(GraphicsDevice& gfx, const PixelBuffer& pixels);
     void EnsureBrushes(GraphicsDevice& gfx);
+    bool EnsureDirectWrite();
     bool EnsureHighlighterScratch(GraphicsDevice& gfx);
     void ReleaseHighlighterScratch();
 
@@ -188,8 +211,20 @@ private:
         const VisiblePageRenderInfo& info,
         float zoom,
         InkStrokeKind filterKind);
+    void DrawSmartHighlights(
+        ID2D1DeviceContext3* ctx,
+        const VisiblePageRenderInfo& info,
+        float zoom);
+    void DrawSelectionAndSearch(
+        ID2D1DeviceContext3* ctx,
+        const VisiblePageRenderInfo& info,
+        float zoom);
+    void DrawFreeTextsAndNotes(
+        ID2D1DeviceContext3* ctx,
+        const VisiblePageRenderInfo& info,
+        float zoom);
 
-    DocumentWorker& m_worker;
+    DocumentWorker* m_worker = nullptr;
     AnnotationStore* m_annotationStore = nullptr;
     mutable std::mutex m_stateMutex;
 
@@ -197,7 +232,10 @@ private:
     uint64_t m_generation = 0;
     uint64_t m_deviceGeneration = 0;
 
+    std::vector<PageSize> m_pageSizes;
     std::vector<PageLayout> m_pages;
+    ReadingLayoutMode m_layoutMode = ReadingLayoutMode::Continuous;
+    bool m_twoPageCoverOffset = true;
     float m_contentWidthPt = 0.0f;
     float m_contentHeightPt = 0.0f;
 
@@ -216,32 +254,46 @@ private:
     std::unordered_set<TileKey, TileKeyHash> m_tilePending;
     size_t m_tileGpuBytes = 0;
 
-    // Dry ink GPU geometry cache (keyed by stroke.id, lives in 72-DPI page space -> zero zoom rebuild)
+    // Dry ink GPU geometry cache (keyed by stroke.id, lives in 72-DPI page space)
     std::unordered_map<uint64_t, winrt::com_ptr<ID2D1Ink>> m_dryInkCache;
     uint64_t m_lastStoreRevision = 0;
 
-    // Active wet ink stroke (streamed directly from Thread 3 / UI pointer events)
+    // Transient UI overlays
+    TextSelectionSpan m_selection{};
+    std::unordered_map<uint32_t, std::vector<std::pair<std::vector<TextQuad>, bool>>> m_searchByPage;
+    uint64_t m_editingFreeTextId = 0;
+    bool m_hasPreviewHighlight = false;
+    uint32_t m_previewHighlightPage = 0;
+    std::vector<TextQuad> m_previewHighlightQuads;
+    InkColor m_previewHighlightColor{ 1.0f, 0.91f, 0.22f, 0.45f };
+
+    // Active wet ink stroke
     bool m_wetActive = false;
     InkStroke m_wetStroke{};
     winrt::com_ptr<ID2D1Ink> m_wetInk;
 
-    // Eraser visual cursor (only drawn while dragging eraser)
+    // Eraser visual cursor
     bool m_eraserCursorActive = false;
     float m_eraserCursorXDip = 0.0f;
     float m_eraserCursorYDip = 0.0f;
     float m_eraserCursorRadiusDip = 10.0f;
 
-    // Reusable Direct2D brushes & ink style (invalidated on device reset)
+    // Reusable Direct2D brushes & ink style
     ID2D1DeviceContext3* m_brushOwner = nullptr;
     winrt::com_ptr<ID2D1SolidColorBrush> m_paperBrush;
     winrt::com_ptr<ID2D1SolidColorBrush> m_shadowBrush;
     winrt::com_ptr<ID2D1SolidColorBrush> m_borderBrush;
     winrt::com_ptr<ID2D1SolidColorBrush> m_inkBrush;
     winrt::com_ptr<ID2D1SolidColorBrush> m_eraserBrush;
+    winrt::com_ptr<ID2D1SolidColorBrush> m_selectionBrush;
+    winrt::com_ptr<ID2D1SolidColorBrush> m_searchBrush;
+    winrt::com_ptr<ID2D1SolidColorBrush> m_searchActiveBrush;
     winrt::com_ptr<ID2D1InkStyle> m_inkStyle;
 
+    // Lazily created DirectWrite factory (only if a visible page has /FreeText)
+    winrt::com_ptr<IDWriteFactory> m_dwriteFactory;
+
     // Lazily allocated offscreen scratch bitmaps + CLSID_D2D1Blend (D2D1_BLEND_MODE_MULTIPLY)
-    // Used ONLY on frames where a visible page has highlighter strokes.
     winrt::com_ptr<ID2D1Bitmap1> m_hlPageScratch;
     winrt::com_ptr<ID2D1Bitmap1> m_hlInkScratch;
     winrt::com_ptr<ID2D1Effect> m_multiplyBlendEffect;

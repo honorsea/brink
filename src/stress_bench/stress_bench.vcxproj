@@ -87,6 +87,9 @@
 
   <ItemGroup>
     <ClInclude Include="..\core\InkTypes.h" />
+    <ClInclude Include="..\core\MarkupTypes.h" />
+    <ClInclude Include="..\core\PageLayout.h" />
+    <ClInclude Include="..\core\AppStateStore.h" />
     <ClInclude Include="..\core\StrokeGeometry.h" />
     <ClInclude Include="..\core\StrokeSplitter.h" />
     <ClInclude Include="..\core\AnnotationStore.h" />
@@ -97,6 +100,8 @@
 
   <ItemGroup>
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="..\core\PageLayout.cpp" />
+    <ClCompile Include="..\core\AppStateStore.cpp" />
     <ClCompile Include="..\core\StrokeGeometry.cpp" />
     <ClCompile Include="..\core\StrokeSplitter.cpp" />
     <ClCompile Include="..\core\AnnotationStore.cpp" />

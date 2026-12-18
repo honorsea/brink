@@ -21,8 +21,12 @@ enum class RenderPriority : uint8_t
     Save = 0,
     Page1Immediate = 1,
     VisibleLowRes = 2,
+    TextExtract = 2,
     VisibleTile = 3,
-    Prefetch = 4
+    Outline = 4,
+    Prefetch = 4,
+    Thumbnail = 5,
+    Search = 6
 };
 
 struct TileKey
@@ -70,11 +74,41 @@ struct LowResResult
     PixelBuffer pixels;
 };
 
+struct ThumbnailResult
+{
+    uint64_t docId = 0;
+    uint32_t pageIndex = 0;
+    PixelBuffer pixels;
+};
+
 struct TileResult
 {
     uint64_t docId = 0;
     TileKey key{};
     PixelBuffer pixels;
+};
+
+struct TextExtractResult
+{
+    uint64_t docId = 0;
+    uint32_t pageIndex = 0;
+    PageTextData text;
+};
+
+struct OutlineResult
+{
+    uint64_t docId = 0;
+    std::vector<OutlineItem> items;
+};
+
+struct SearchProgressResult
+{
+    uint64_t docId = 0;
+    uint64_t searchId = 0;
+    std::vector<SearchMatch> newMatches;
+    bool finished = false;
+    uint32_t scannedPages = 0;
+    uint32_t totalPages = 0;
 };
 
 // Thread 4: Per-document MuPDF worker with strict priority queue and generation cancellation.
@@ -85,6 +119,10 @@ public:
     using LowResCallback = std::function<void(LowResResult&&)>;
     using TileCallback = std::function<void(TileResult&&)>;
     using SaveCallback = std::function<void(uint64_t docId, SaveResult&&, AnnotationSavePayload&&)>;
+    using TextCallback = std::function<void(TextExtractResult&&)>;
+    using OutlineCallback = std::function<void(OutlineResult&&)>;
+    using ThumbnailCallback = std::function<void(ThumbnailResult&&)>;
+    using SearchCallback = std::function<void(SearchProgressResult&&)>;
 
     explicit DocumentWorker(std::unique_ptr<IDocumentEngine> engine);
     ~DocumentWorker();
@@ -97,6 +135,12 @@ public:
         LowResCallback onLowRes,
         TileCallback onTile,
         SaveCallback onSave = nullptr);
+
+    void SetAuxiliaryCallbacks(
+        TextCallback onText,
+        OutlineCallback onOutline,
+        ThumbnailCallback onThumbnail,
+        SearchCallback onSearch);
 
     // Returns a new document ID.
     uint64_t RequestOpen(const std::wstring& filePath);
@@ -117,6 +161,11 @@ public:
         uint32_t maxDimensionPx,
         RenderPriority priority = RenderPriority::VisibleLowRes);
 
+    void RequestThumbnail(
+        uint64_t docId,
+        uint32_t pageIndex,
+        uint32_t maxDimensionPx = 160);
+
     void RequestTile(
         uint64_t docId,
         uint64_t generation,
@@ -128,6 +177,11 @@ public:
         uint32_t heightPx,
         RenderPriority priority = RenderPriority::VisibleTile);
 
+    void RequestTextExtract(uint64_t docId, uint32_t pageIndex);
+    void RequestOutline(uint64_t docId);
+    uint64_t RequestSearch(uint64_t docId, const std::string& queryUtf8);
+    void CancelSearch();
+
     void Shutdown();
 
 private:
@@ -136,7 +190,11 @@ private:
         Open,
         Save,
         LowRes,
-        Tile
+        Tile,
+        TextExtract,
+        Outline,
+        Thumbnail,
+        SearchChunk
     };
 
     struct Job
@@ -153,7 +211,7 @@ private:
         // Save
         SaveRequest saveRequest;
 
-        // LowRes & Tile
+        // LowRes, Tile, Thumbnail, TextExtract
         uint32_t pageIndex = 0;
         uint32_t maxDimensionPx = 256;
         TileKey tileKey{};
@@ -162,6 +220,12 @@ private:
         int32_t originYPx = 0;
         uint32_t widthPx = 0;
         uint32_t heightPx = 0;
+
+        // Search
+        uint64_t searchId = 0;
+        std::string searchQuery;
+        uint32_t searchNextPage = 0;
+        uint32_t searchTotalMatches = 0;
     };
 
     struct JobCompare
@@ -188,6 +252,7 @@ private:
     uint64_t m_nextSequence = 1;
     std::atomic<uint64_t> m_activeDocId{ 0 };
     std::atomic<uint64_t> m_generation{ 1 };
+    std::atomic<uint64_t> m_searchId{ 0 };
     std::atomic<uint32_t> m_visibleFirstPage{ 0 };
     std::atomic<uint32_t> m_visibleLastPage{ 0 };
 
@@ -195,6 +260,10 @@ private:
     LowResCallback m_onLowRes;
     TileCallback m_onTile;
     SaveCallback m_onSave;
+    TextCallback m_onText;
+    OutlineCallback m_onOutline;
+    ThumbnailCallback m_onThumbnail;
+    SearchCallback m_onSearch;
 };
 
 } // namespace brink

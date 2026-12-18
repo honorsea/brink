@@ -1,5 +1,7 @@
 #include "DocumentWorker.h"
 
+#include <algorithm>
+
 namespace brink
 {
 
@@ -27,14 +29,27 @@ void DocumentWorker::SetCallbacks(
     m_onSave = std::move(onSave);
 }
 
+void DocumentWorker::SetAuxiliaryCallbacks(
+    TextCallback onText,
+    OutlineCallback onOutline,
+    ThumbnailCallback onThumbnail,
+    SearchCallback onSearch)
+{
+    std::lock_guard lock(m_mutex);
+    m_onText = std::move(onText);
+    m_onOutline = std::move(onOutline);
+    m_onThumbnail = std::move(onThumbnail);
+    m_onSearch = std::move(onSearch);
+}
+
 uint64_t DocumentWorker::RequestOpen(const std::wstring& filePath)
 {
     const uint64_t newDocId = m_activeDocId.fetch_add(1, std::memory_order_acq_rel) + 1;
     m_generation.fetch_add(1, std::memory_order_acq_rel);
+    m_searchId.fetch_add(1, std::memory_order_acq_rel);
 
     {
         std::lock_guard lock(m_mutex);
-        // Clear pending jobs from previous documents.
         std::priority_queue<Job, std::vector<Job>, JobCompare> empty;
         std::swap(m_queue, empty);
 
@@ -104,6 +119,26 @@ void DocumentWorker::RequestLowResPage(
     m_cv.notify_one();
 }
 
+void DocumentWorker::RequestThumbnail(uint64_t docId, uint32_t pageIndex, uint32_t maxDimensionPx)
+{
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        Job job{};
+        job.priority = RenderPriority::Thumbnail;
+        job.sequence = m_nextSequence++;
+        job.kind = JobKind::Thumbnail;
+        job.docId = docId;
+        job.pageIndex = pageIndex;
+        job.maxDimensionPx = maxDimensionPx;
+        m_queue.push(std::move(job));
+    }
+    m_cv.notify_one();
+}
+
 void DocumentWorker::RequestTile(
     uint64_t docId,
     uint64_t generation,
@@ -139,6 +174,77 @@ void DocumentWorker::RequestTile(
     m_cv.notify_one();
 }
 
+void DocumentWorker::RequestTextExtract(uint64_t docId, uint32_t pageIndex)
+{
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        Job job{};
+        job.priority = RenderPriority::TextExtract;
+        job.sequence = m_nextSequence++;
+        job.kind = JobKind::TextExtract;
+        job.docId = docId;
+        job.pageIndex = pageIndex;
+        m_queue.push(std::move(job));
+    }
+    m_cv.notify_one();
+}
+
+void DocumentWorker::RequestOutline(uint64_t docId)
+{
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        Job job{};
+        job.priority = RenderPriority::Outline;
+        job.sequence = m_nextSequence++;
+        job.kind = JobKind::Outline;
+        job.docId = docId;
+        m_queue.push(std::move(job));
+    }
+    m_cv.notify_one();
+}
+
+uint64_t DocumentWorker::RequestSearch(uint64_t docId, const std::string& queryUtf8)
+{
+    const uint64_t sid = m_searchId.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (queryUtf8.empty())
+    {
+        return sid;
+    }
+
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
+        {
+            return sid;
+        }
+        Job job{};
+        job.priority = RenderPriority::Search;
+        job.sequence = m_nextSequence++;
+        job.kind = JobKind::SearchChunk;
+        job.docId = docId;
+        job.searchId = sid;
+        job.searchQuery = queryUtf8;
+        job.searchNextPage = 0;
+        job.searchTotalMatches = 0;
+        m_queue.push(std::move(job));
+    }
+    m_cv.notify_one();
+    return sid;
+}
+
+void DocumentWorker::CancelSearch()
+{
+    m_searchId.fetch_add(1, std::memory_order_acq_rel);
+}
+
 void DocumentWorker::Shutdown()
 {
     {
@@ -165,6 +271,10 @@ void DocumentWorker::WorkerLoop()
         LowResCallback onLowRes;
         TileCallback onTile;
         SaveCallback onSave;
+        TextCallback onText;
+        OutlineCallback onOutline;
+        ThumbnailCallback onThumbnail;
+        SearchCallback onSearch;
 
         {
             std::unique_lock lock(m_mutex);
@@ -179,9 +289,12 @@ void DocumentWorker::WorkerLoop()
             onLowRes = m_onLowRes;
             onTile = m_onTile;
             onSave = m_onSave;
+            onText = m_onText;
+            onOutline = m_onOutline;
+            onThumbnail = m_onThumbnail;
+            onSearch = m_onSearch;
         }
 
-        // Discard jobs for superseded documents.
         if (job.docId != m_activeDocId.load(std::memory_order_acquire))
         {
             continue;
@@ -204,7 +317,6 @@ void DocumentWorker::WorkerLoop()
                 onOpen(job.docId, std::move(result));
             }
 
-            // Prioritize Page 1 immediately after open so first paint is instant.
             if (result.success && result.metadata.pageCount > 0)
             {
                 LowResResult page1{};
@@ -227,8 +339,6 @@ void DocumentWorker::WorkerLoop()
         }
         else if (job.kind == JobKind::LowRes)
         {
-            // Cull pages the user already flew past during rapid scrolling so stopping
-            // on a distant page paints immediately without draining a stale backlog.
             const uint32_t visFirst = m_visibleFirstPage.load(std::memory_order_acquire);
             const uint32_t visLast = m_visibleLastPage.load(std::memory_order_acquire);
             const uint32_t keepStart = (visFirst >= 3) ? (visFirst - 3) : 0;
@@ -244,13 +354,22 @@ void DocumentWorker::WorkerLoop()
             m_engine->RenderLowResPage(job.pageIndex, job.maxDimensionPx, result.pixels);
             if (onLowRes)
             {
-                // Always notify even on failure (empty pixels) so pending tracking never leaks.
                 onLowRes(std::move(result));
+            }
+        }
+        else if (job.kind == JobKind::Thumbnail)
+        {
+            ThumbnailResult result{};
+            result.docId = job.docId;
+            result.pageIndex = job.pageIndex;
+            m_engine->RenderLowResPage(job.pageIndex, job.maxDimensionPx, result.pixels);
+            if (onThumbnail)
+            {
+                onThumbnail(std::move(result));
             }
         }
         else if (job.kind == JobKind::Tile)
         {
-            // Skip stale tiles when the viewport has zoomed or scrolled away.
             if (job.generation != m_generation.load(std::memory_order_acquire))
             {
                 continue;
@@ -279,6 +398,96 @@ void DocumentWorker::WorkerLoop()
             if (onTile)
             {
                 onTile(std::move(result));
+            }
+        }
+        else if (job.kind == JobKind::TextExtract)
+        {
+            TextExtractResult result{};
+            result.docId = job.docId;
+            result.pageIndex = job.pageIndex;
+            m_engine->ExtractPageText(job.pageIndex, result.text);
+            if (onText)
+            {
+                onText(std::move(result));
+            }
+        }
+        else if (job.kind == JobKind::Outline)
+        {
+            OutlineResult result{};
+            result.docId = job.docId;
+            m_engine->GetOutline(result.items);
+            if (onOutline)
+            {
+                onOutline(std::move(result));
+            }
+        }
+        else if (job.kind == JobKind::SearchChunk)
+        {
+            if (job.searchId != m_searchId.load(std::memory_order_acquire))
+            {
+                continue;
+            }
+
+            const uint32_t totalPages = m_engine->PageCount();
+            constexpr uint32_t kPagesPerChunk = 8;
+            constexpr uint32_t kMaxMatches = 500;
+
+            SearchProgressResult progress{};
+            progress.docId = job.docId;
+            progress.searchId = job.searchId;
+            progress.totalPages = totalPages;
+
+            uint32_t p = job.searchNextPage;
+            uint32_t scanned = 0;
+            uint32_t totalMatches = job.searchTotalMatches;
+            while (p < totalPages && scanned < kPagesPerChunk && totalMatches < kMaxMatches)
+            {
+                if (job.searchId != m_searchId.load(std::memory_order_acquire))
+                {
+                    break;
+                }
+                std::vector<SearchMatch> pageMatches;
+                m_engine->SearchPageText(p, job.searchQuery, pageMatches);
+                for (auto& m : pageMatches)
+                {
+                    if (totalMatches >= kMaxMatches) break;
+                    progress.newMatches.push_back(std::move(m));
+                    totalMatches++;
+                }
+                ++p;
+                ++scanned;
+            }
+
+            if (job.searchId != m_searchId.load(std::memory_order_acquire))
+            {
+                continue;
+            }
+
+            progress.scannedPages = p;
+            progress.finished = (p >= totalPages || totalMatches >= kMaxMatches);
+
+            if (onSearch && (!progress.newMatches.empty() || progress.finished))
+            {
+                onSearch(std::move(progress));
+            }
+
+            if (!progress.finished)
+            {
+                std::lock_guard lock(m_mutex);
+                if (!m_stop && job.docId == m_activeDocId.load(std::memory_order_acquire) &&
+                    job.searchId == m_searchId.load(std::memory_order_acquire))
+                {
+                    Job next{};
+                    next.priority = RenderPriority::Search;
+                    next.sequence = m_nextSequence++;
+                    next.kind = JobKind::SearchChunk;
+                    next.docId = job.docId;
+                    next.searchId = job.searchId;
+                    next.searchQuery = std::move(job.searchQuery);
+                    next.searchNextPage = p;
+                    next.searchTotalMatches = totalMatches;
+                    m_queue.push(std::move(next));
+                }
             }
         }
     }
