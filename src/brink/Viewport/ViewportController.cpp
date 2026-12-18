@@ -53,7 +53,7 @@ struct ViewportController::TrackerOwner
     {
         if (m_owner)
         {
-            m_owner->HandleStateEntered(true, false);
+            m_owner->HandleInteractingEntered();
         }
     }
 
@@ -113,6 +113,7 @@ void ViewportController::Initialize(
     m_boundsProps.InsertScalar(L"contentH", 0.0f);
     m_boundsProps.InsertScalar(L"viewW", 1.0f);
     m_boundsProps.InsertScalar(L"viewH", 1.0f);
+    m_boundsProps.InsertScalar(L"scrollGain", 1.0f);
 
     auto minPosExpr = m_compositor.CreateExpressionAnimation(
         L"Vector3(Min(0.0, (props.contentW * tracker.Scale - props.viewW) * 0.5), 0.0, 0.0)");
@@ -143,6 +144,27 @@ void ViewportController::Initialize(
         interactions::VisualInteractionSourceRedirectionMode::CapableTouchpadOnly);
     m_source.IsPositionXRailsEnabled(false);
     m_source.IsPositionYRailsEnabled(false);
+
+    // Compositor-native "gas pedal" multiplier on DeltaPosition.Y:
+    // Amplifies both drag and native inertia velocity directly inside VisualInteractionSource
+    // WITHOUT calling TryUpdatePositionWithAdditionalVelocity, so Precision Touchpad 2-finger
+    // rest-to-stop and touchscreen tap-to-stop work 100% instantly and natively!
+    // Automatically drops to 1.0x when overscrolling past document edges.
+    auto gainMod = interactions::CompositionConditionalValue::Create(m_compositor);
+    auto gainCond = m_compositor.CreateExpressionAnimation(
+        L"tracker.Position.Y >= 0.0 && tracker.Position.Y <= tracker.MaxPosition.Y && props.scrollGain > 1.0");
+    gainCond.SetReferenceParameter(L"tracker", m_tracker);
+    gainCond.SetReferenceParameter(L"props", m_boundsProps);
+    gainMod.Condition(gainCond);
+
+    auto gainVal = m_compositor.CreateExpressionAnimation(L"source.DeltaPosition.Y * props.scrollGain");
+    gainVal.SetReferenceParameter(L"source", m_source);
+    gainVal.SetReferenceParameter(L"props", m_boundsProps);
+    gainMod.Value(gainVal);
+
+    std::vector<interactions::CompositionConditionalValue> yModifiers;
+    yModifiers.push_back(gainMod);
+    m_source.ConfigureDeltaPositionYModifiers(yModifiers);
 
     m_tracker.InteractionSources().Add(m_source);
     UpdateBounds();
@@ -183,6 +205,19 @@ void ViewportController::UpdateBounds()
     m_boundsProps.InsertScalar(L"contentH", m_contentHeightPt);
     m_boundsProps.InsertScalar(L"viewW", std::max(1.0f, m_state.viewportWidthDip));
     m_boundsProps.InsertScalar(L"viewH", std::max(1.0f, m_state.viewportHeightDip));
+}
+
+void ViewportController::SetScrollGain(float gain)
+{
+    gain = std::clamp(gain, 1.0f, 80.0f);
+    if (std::abs(gain - m_scrollGain) > 0.01f)
+    {
+        m_scrollGain = gain;
+        if (m_boundsProps)
+        {
+            m_boundsProps.InsertScalar(L"scrollGain", m_scrollGain);
+        }
+    }
 }
 
 float ViewportController::MinScrollX(float zoom) const noexcept
@@ -355,8 +390,9 @@ void ViewportController::CancelInertia()
         return;
     }
     m_wheelAnimating = false;
-    m_cruiseVelocityY = 0.0f;
     m_flingStreak = 0.0f;
+    m_lastFlingSign = 0;
+    SetScrollGain(1.0f);
     m_tracker.TryUpdatePosition(m_tracker.Position());
 }
 
@@ -436,7 +472,6 @@ void ViewportController::OnPointerWheelChanged(
         else
         {
             m_wheelStreak = std::max(0.0f, m_wheelStreak - 3.0f);
-            m_cruiseVelocityY *= 0.25f;
         }
 
         m_lastWheelTime = now;
@@ -469,6 +504,7 @@ void ViewportController::OnPointerWheelChanged(
 
 void ViewportController::HandleValuesChanged(float3 position, float scale)
 {
+    const float prevY = m_state.scrollY;
     m_state.zoom = std::clamp(scale, kMinZoom, kMaxZoom);
 
     // Do NOT hard-clamp position here: allow InteractionTracker's native rubber-band
@@ -476,6 +512,55 @@ void ViewportController::HandleValuesChanged(float3 position, float scale)
     // Centering is handled atomically on the compositor thread via MinPosition/MaxPosition expressions.
     m_state.scrollX = position.x;
     m_state.scrollY = position.y;
+
+    // Live direction check during active touch/touchpad drag:
+    // If the user reverses direction mid-chain, immediately drop back to 1st gear (1.0x)
+    // so fine adjustment in the opposite direction is 100% precise.
+    if (m_inActiveTouchDrag && !m_gearShiftedThisSwipe && m_lastFlingSign != 0)
+    {
+        const float dy = position.y - m_interactStartY;
+        if (std::abs(dy) >= 3.0f)
+        {
+            const int dragSign = (dy > 0.0f) ? 1 : -1;
+            const auto now = std::chrono::steady_clock::now();
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - m_lastFlingTime).count();
+
+            if (dragSign == m_lastFlingSign && elapsedMs <= 1250)
+            {
+                // Consecutive same-direction swipe: shift up a gear directly on the compositor!
+                const float docScale = DocumentAccelScale();
+                if (docScale > 0.01f)
+                {
+                    m_flingStreak = std::min(7.0f, m_flingStreak + 1.0f);
+                    // Short docs stay at 1.0x; 500-page PDF (docScale ~6.0) shifts:
+                    // Swipe 2: ~3.2x -> Swipe 3: ~8x -> Swipe 4: ~16x -> Swipe 5: ~28x -> Swipe 6: ~46x -> Swipe 7: ~70x!
+                    const float s = m_flingStreak;
+                    const float gain = 1.0f + (0.35f * docScale) * s + (0.20f * docScale) * s * s;
+                    SetScrollGain(gain);
+                }
+            }
+            else
+            {
+                // Reversed direction or waited too long: reset cleanly to 1st gear (1.0x).
+                m_flingStreak = 0.0f;
+                m_lastFlingSign = 0;
+                SetScrollGain(1.0f);
+            }
+            m_gearShiftedThisSwipe = true;
+        }
+    }
+    else if (m_inActiveTouchDrag && m_scrollGain > 1.0f)
+    {
+        // If user reverses mid-stroke after already shifting up, engage 1st gear immediately.
+        const float stepDy = position.y - prevY;
+        if (m_lastFlingSign != 0 && ((stepDy > 6.0f && m_lastFlingSign < 0) || (stepDy < -6.0f && m_lastFlingSign > 0)))
+        {
+            m_flingStreak = 0.0f;
+            m_lastFlingSign = 0;
+            SetScrollGain(1.0f);
+        }
+    }
 
     if (m_onChanged)
     {
@@ -486,108 +571,45 @@ void ViewportController::HandleValuesChanged(float3 position, float scale)
 void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*naturalRestingPos*/)
 {
     m_state.isInteracting = true;
+    m_inActiveTouchDrag = false;
 
-    // "Gas-pedal" velocity stacking for touchscreen & Precision Touchpad:
-    // InteractionTracker resets its internal velocity to 0 whenever a finger touches down for the
-    // next swipe. To let speed genuinely build like stepping on a car's gas pedal, we retain a
-    // decayed rolling cruise speed (m_cruiseVelocityY) across consecutive same-direction flicks
-    // and stack each new flick on top of it, scaled by document length so short docs stay calm
-    // and precise while 500-page docs rocket across pages (and rebound elastically at the ends!).
-    if (m_canBoostNextInertia && m_tracker)
+    const float vy = velocityPxPerSec.y;
+    if (std::abs(vy) >= 120.0f)
     {
-        m_canBoostNextInertia = false;
-        const float vy = velocityPxPerSec.y;
-        const float absVy = std::abs(vy);
-        const auto now = std::chrono::steady_clock::now();
-        const auto touchDurationMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-            now - m_interactStartTime).count();
-
-        // A slow, deliberate drag-and-release acts as a brake (precise reading).
-        const bool deliberateStop = (absVy < 120.0f) || (touchDurationMs > 380 && absVy < 420.0f);
-        if (deliberateStop)
-        {
-            m_cruiseVelocityY = 0.0f;
-            m_flingStreak = 0.0f;
-            m_lastFlingSign = 0;
-            return;
-        }
-
-        const int sign = (vy > 0.0f) ? 1 : -1;
-        const auto elapsedMs = (m_lastFlingSign != 0)
-            ? std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastFlingTime).count()
-            : 10000LL;
-
-        const bool sameDirectionChain = (sign == m_lastFlingSign && elapsedMs <= 1150);
-
-        if (sameDirectionChain)
-        {
-            m_flingStreak = std::min(12.0f, m_flingStreak + 1.0f);
-
-            const float dtSec = std::clamp(static_cast<float>(elapsedMs) / 1000.0f, 0.02f, 1.2f);
-            // Retain momentum across consecutive flicks (flywheel effect).
-            const float carried = m_cruiseVelocityY * std::exp(-1.15f * dtSec);
-
-            const float docScale = DocumentAccelScale();
-            float targetVy = vy;
-            if (docScale <= 0.01f)
-            {
-                // Short document (<= 8 screens): gentle, precise feel.
-                targetVy = carried * 0.35f + vy * 1.15f;
-            }
-            else
-            {
-                // Long document: stack carried speed + escalating gas-pedal push.
-                const float carryRatio = std::min(0.95f, 0.75f + 0.03f * docScale);
-                const float gasMultiplier = 1.0f + (0.38f * docScale) * m_flingStreak;
-                targetVy = carried * carryRatio + vy * gasMultiplier;
-            }
-
-            const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
-            const float maxSpeed = std::max(12000.0f, maxY * 1.8f);
-            targetVy = std::clamp(targetVy, -maxSpeed, maxSpeed);
-
-            const bool headingIntoTopEdge = (vy < 0.0f && m_state.scrollY <= 0.0f);
-            const bool headingIntoBottomEdge = (vy > 0.0f && m_state.scrollY >= maxY);
-
-            m_cruiseVelocityY = targetVy;
-            m_lastFlingTime = now;
-            m_lastFlingSign = sign;
-
-            if (!headingIntoTopEdge && !headingIntoBottomEdge)
-            {
-                const float extraVy = targetVy - vy;
-                if (std::abs(extraVy) > 50.0f)
-                {
-                    m_tracker.TryUpdatePositionWithAdditionalVelocity(float3{ 0.0f, extraVy, 0.0f });
-                }
-            }
-        }
-        else
-        {
-            // First swipe from rest (or direction reversal): 1.0x natural & exact.
-            m_flingStreak = 0.0f;
-            m_cruiseVelocityY = vy;
-            m_lastFlingTime = now;
-            m_lastFlingSign = sign;
-        }
+        m_lastFlingSign = (vy > 0.0f) ? 1 : -1;
+        m_lastFlingTime = std::chrono::steady_clock::now();
     }
+    else
+    {
+        // Resting fingers / slow release: reset to 1st gear.
+        m_flingStreak = 0.0f;
+        m_lastFlingSign = 0;
+        SetScrollGain(1.0f);
+    }
+}
+
+void ViewportController::HandleInteractingEntered()
+{
+    m_state.isInteracting = true;
+    // Entering active touch/touchpad drag: start at 1.0x until 3 DIPs of motion confirms
+    // same-direction continuation (so resting fingers or reversing NEVER jumps!).
+    m_inActiveTouchDrag = true;
+    m_gearShiftedThisSwipe = false;
+    m_interactStartY = m_state.scrollY;
+    SetScrollGain(1.0f);
 }
 
 void ViewportController::HandleStateEntered(bool interacting, bool settled)
 {
     m_state.isInteracting = interacting;
-    if (interacting && !settled)
-    {
-        // A new user interaction started — arm fling boost and record finger-down time.
-        m_canBoostNextInertia = true;
-        m_interactStartTime = std::chrono::steady_clock::now();
-    }
     if (settled)
     {
         m_wheelAnimating = false;
-        m_canBoostNextInertia = false;
-        m_cruiseVelocityY = 0.0f;
+        m_inActiveTouchDrag = false;
+        m_gearShiftedThisSwipe = false;
         m_flingStreak = 0.0f;
+        m_lastFlingSign = 0;
+        SetScrollGain(1.0f);
     }
     if (m_onChanged && settled)
     {

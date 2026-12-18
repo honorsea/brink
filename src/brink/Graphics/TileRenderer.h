@@ -41,10 +41,13 @@ class TileRenderer
 {
 public:
     static constexpr uint32_t kTileSizePx = 512;
-    static constexpr uint32_t kLowResMaxDimPx = 512;
-    // Separate budgets so Pass 1 low-res thumbnails can NEVER starve Pass 2 crisp tiles.
-    static constexpr size_t kMaxLowResGpuBytes = 40ull * 1024ull * 1024ull;  // ~50 low-res pages
-    static constexpr size_t kMaxTileGpuBytes = 160ull * 1024ull * 1024ull;   // ~160 crisp 512x512 tiles
+    static constexpr uint32_t kLowResMaxDimPx = 384;
+    // Separate budgets + spatial distance-window pruning so stale checkpoint pages never bloat RAM
+    // and Pass 1 low-res previews can never starve Pass 2 crisp tiles.
+    static constexpr size_t kMaxLowResGpuBytes = 24ull * 1024ull * 1024ull;  // ~50 low-res pages
+    static constexpr size_t kMaxTileGpuBytes = 96ull * 1024ull * 1024ull;    // ~96 crisp 512x512 tiles
+    static constexpr uint32_t kSpatialTileKeepRadius = 6;                    // Keep +/-6 crisp pages around viewport
+    static constexpr uint32_t kSpatialLowResKeepRadius = 16;                 // Keep +/-16 preview pages around viewport
     static constexpr float kPageGapPt = 16.0f;
     static constexpr float kHorizontalMarginPt = 24.0f;
     static constexpr float kVerticalMarginPt = 24.0f;
@@ -99,6 +102,7 @@ private:
 
     void EvictLowResCacheIfNeeded();
     void EvictTileCacheIfNeeded();
+    void PruneDistantPages(uint32_t firstVisible, uint32_t lastVisible);
     void SyncDeviceGeneration(GraphicsDevice& gfx);
     winrt::com_ptr<ID2D1Bitmap1> UploadBitmap(GraphicsDevice& gfx, const PixelBuffer& pixels);
     void EnsureBrushes(GraphicsDevice& gfx);

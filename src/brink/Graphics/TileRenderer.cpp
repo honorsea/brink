@@ -263,6 +263,48 @@ void TileRenderer::EvictTileCacheIfNeeded()
     }
 }
 
+void TileRenderer::PruneDistantPages(uint32_t firstVisible, uint32_t lastVisible)
+{
+    // Spatial distance-window pruning (event-driven on settle, zero background timers / 0% idle CPU):
+    // Immediately frees crisp tiles & low-res previews from random checkpoint pages far away
+    // while keeping a fast local reading window around the current viewport.
+    const uint32_t tileKeepStart = (firstVisible >= kSpatialTileKeepRadius) ? (firstVisible - kSpatialTileKeepRadius) : 0;
+    const uint32_t tileKeepEnd = lastVisible + kSpatialTileKeepRadius;
+
+    for (auto it = m_tileLru.begin(); it != m_tileLru.end(); )
+    {
+        const bool outOfWindow = (it->key.pageIndex < tileKeepStart || it->key.pageIndex > tileKeepEnd);
+        const bool staleScale = (m_activeScaleBucket > 0 && it->key.scaleBucket != m_activeScaleBucket);
+        if (outOfWindow || staleScale)
+        {
+            m_tileGpuBytes = (m_tileGpuBytes >= it->bytes) ? (m_tileGpuBytes - it->bytes) : 0;
+            m_tileMap.erase(it->key);
+            it = m_tileLru.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    const uint32_t lowKeepStart = (firstVisible >= kSpatialLowResKeepRadius) ? (firstVisible - kSpatialLowResKeepRadius) : 0;
+    const uint32_t lowKeepEnd = lastVisible + kSpatialLowResKeepRadius;
+
+    for (auto it = m_lowResLru.begin(); it != m_lowResLru.end(); )
+    {
+        if (it->pageIndex < lowKeepStart || it->pageIndex > lowKeepEnd)
+        {
+            m_lowResGpuBytes = (m_lowResGpuBytes >= it->bytes) ? (m_lowResGpuBytes - it->bytes) : 0;
+            m_lowResMap.erase(it->pageIndex);
+            it = m_lowResLru.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
+
 void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExactScale)
 {
     if (m_pages.empty() || vp.viewportWidthDip <= 0.0f || vp.viewportHeightDip <= 0.0f)
@@ -349,6 +391,11 @@ void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExact
         m_tilePending.clear();
         m_activeScaleBucket = scaleBucket;
         m_lastRasterPixelScale = pixelScale;
+
+        if (forceExactScale)
+        {
+            PruneDistantPages(firstVisible, lastVisible);
+        }
     }
 
     const float visLeftPt = vp.scrollX / zoom;

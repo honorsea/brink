@@ -117,6 +117,25 @@ MainWindow::MainWindow()
             });
         });
 
+    VisibilityChanged([this](IInspectable const&, WindowVisibilityChangedEventArgs const& args)
+    {
+        if (!m_renderer || !m_renderer->HasDocument())
+        {
+            return;
+        }
+        if (!args.Visible())
+        {
+            // Free GPU tile textures when minimized so background RAM drops immediately (0% CPU).
+            m_renderer->ReleaseGpuResources();
+        }
+        else if (m_canvasReady)
+        {
+            m_renderer->ScheduleVisibleTiles(m_viewport->State(), true);
+            UpdateStatusText();
+            RequestRender();
+        }
+    });
+
     Closed([this](IInspectable const&, WindowEventArgs const&)
     {
         if (m_worker)

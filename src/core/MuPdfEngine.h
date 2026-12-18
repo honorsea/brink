@@ -15,7 +15,7 @@ namespace brink
 class MuPdfEngine final : public IDocumentEngine
 {
 public:
-    static constexpr size_t kDefaultDisplayListBudgetBytes = 150ull * 1024ull * 1024ull; // 150 MB
+    static constexpr size_t kDefaultDisplayListBudgetBytes = 48ull * 1024ull * 1024ull; // 48 MB (~180 parsed pages)
 
     explicit MuPdfEngine(size_t displayListBudgetBytes = kDefaultDisplayListBudgetBytes);
     ~MuPdfEngine() override;

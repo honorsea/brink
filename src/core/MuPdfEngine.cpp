@@ -43,8 +43,8 @@ std::string WideToUtf8(const std::wstring& wide)
 MuPdfEngine::MuPdfEngine(size_t displayListBudgetBytes)
     : m_budgetBytes(displayListBudgetBytes)
 {
-    // Cap MuPDF's internal resource store at 64 MB so total memory stays disciplined.
-    m_ctx = fz_new_context(nullptr, nullptr, 64ull * 1024ull * 1024ull);
+    // Cap MuPDF's internal resource store at 32 MB so total memory stays lean.
+    m_ctx = fz_new_context(nullptr, nullptr, 32ull * 1024ull * 1024ull);
     if (m_ctx)
     {
         fz_register_document_handlers(m_ctx);
@@ -344,6 +344,10 @@ size_t MuPdfEngine::DisplayListCacheBytes() const
 void MuPdfEngine::TrimDisplayListCache(size_t maxBytes)
 {
     EvictToBudget(maxBytes);
+    if (maxBytes == 0 && m_ctx)
+    {
+        fz_empty_store(m_ctx);
+    }
 }
 
 void MuPdfEngine::EvictToBudget(size_t maxBytes)
