@@ -215,16 +215,15 @@ void DocumentWorker::WorkerLoop()
         else if (job.kind == JobKind::Tile)
         {
             // Skip stale tiles when the viewport has zoomed or scrolled away.
-            if (job.priority == RenderPriority::VisibleTile &&
-                job.generation != m_generation.load(std::memory_order_acquire))
+            if (job.generation != m_generation.load(std::memory_order_acquire))
             {
                 continue;
             }
 
             const uint32_t visFirst = m_visibleFirstPage.load(std::memory_order_acquire);
             const uint32_t visLast = m_visibleLastPage.load(std::memory_order_acquire);
-            const uint32_t keepStart = (visFirst >= 1) ? (visFirst - 1) : 0;
-            const uint32_t keepEnd = visLast + 1;
+            const uint32_t keepStart = (visFirst >= 2) ? (visFirst - 2) : 0;
+            const uint32_t keepEnd = visLast + 2;
             if (job.pageIndex < keepStart || job.pageIndex > keepEnd)
             {
                 continue;

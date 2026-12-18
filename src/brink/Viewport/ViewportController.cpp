@@ -207,16 +207,33 @@ void ViewportController::UpdateBounds()
     m_boundsProps.InsertScalar(L"viewH", std::max(1.0f, m_state.viewportHeightDip));
 }
 
-void ViewportController::SetScrollGain(float gain)
+void ViewportController::SetScrollGain(float gain, bool smooth)
 {
-    gain = std::clamp(gain, 1.0f, 80.0f);
-    if (std::abs(gain - m_scrollGain) > 0.01f)
+    gain = std::clamp(gain, 1.0f, 18.0f);
+    if (std::abs(gain - m_scrollGain) <= 0.01f)
     {
-        m_scrollGain = gain;
-        if (m_boundsProps)
-        {
-            m_boundsProps.InsertScalar(L"scrollGain", m_scrollGain);
-        }
+        return;
+    }
+
+    m_scrollGain = gain;
+    if (!m_boundsProps)
+    {
+        return;
+    }
+
+    if (smooth && m_compositor)
+    {
+        // Smooth ease-out interpolation on the compositor eliminates discrete "gear shift" feel.
+        auto anim = m_compositor.CreateScalarKeyFrameAnimation();
+        auto easing = m_compositor.CreateCubicBezierEasingFunction({ 0.22f, 1.0f }, { 0.36f, 1.0f });
+        anim.InsertKeyFrame(1.0f, m_scrollGain, easing);
+        anim.Duration(std::chrono::milliseconds(180));
+        m_boundsProps.StartAnimation(L"scrollGain", anim);
+    }
+    else
+    {
+        m_boundsProps.StopAnimation(L"scrollGain");
+        m_boundsProps.InsertScalar(L"scrollGain", m_scrollGain);
     }
 }
 
@@ -251,17 +268,17 @@ float ViewportController::ClampScrollY(float y, float zoom) const noexcept
     return std::clamp(y, 0.0f, maxY);
 }
 
-float ViewportController::DocumentAccelScale() const noexcept
+float ViewportController::DocumentAccelFactor() const noexcept
 {
     const float viewH = std::max(1.0f, m_state.viewportHeightDip);
     const float screens = (m_contentHeightPt * m_state.zoom) / viewH;
-    // Short docs (<= 8 screens) stay calm and precise (scale ~0);
-    // long docs (e.g. 500-page PDF ~550 screens) unlock deep progressive fling acceleration (~6.5).
-    if (screens <= 8.0f)
+    // Normal/short documents (<= 20 screens) stay strictly 1.0x with zero acceleration.
+    // Long documents ramp smoothly along a log curve up to 1.0 at ~500 screens.
+    if (screens <= 20.0f)
     {
         return 0.0f;
     }
-    return std::clamp(std::log2(screens / 8.0f), 0.0f, 6.5f);
+    return std::clamp(std::log2(screens / 20.0f) / 4.7f, 0.0f, 1.0f);
 }
 
 void ViewportController::SetZoomAndScroll(float zoom, float scrollX, float scrollY, bool animate)
@@ -390,9 +407,10 @@ void ViewportController::CancelInertia()
         return;
     }
     m_wheelAnimating = false;
-    m_flingStreak = 0.0f;
+    m_scrollEnergy = 0.0f;
     m_lastFlingSign = 0;
-    SetScrollGain(1.0f);
+    m_state.isFastScrolling = false;
+    SetScrollGain(1.0f, false);
     m_tracker.TryUpdatePosition(m_tracker.Position());
 }
 
@@ -462,31 +480,33 @@ void ViewportController::OnPointerWheelChanged(
         {
             // Instant reversal engages brakes cleanly without fighting old momentum.
             CancelInertia();
-            m_wheelStreak = 0.0f;
+            m_wheelEnergy = 0.0f;
         }
-        else if (elapsedMs <= 320)
+        else if (elapsedMs <= 260)
         {
-            // Rapid consecutive wheel notches stack velocity like a gas pedal.
-            m_wheelStreak = std::min(16.0f, m_wheelStreak + 1.0f);
+            // Smooth continuous energy buildup on rapid wheel spinning.
+            m_wheelEnergy = std::min(1.0f, m_wheelEnergy + 0.14f);
         }
         else
         {
-            m_wheelStreak = std::max(0.0f, m_wheelStreak - 3.0f);
+            const float dtSec = static_cast<float>(elapsedMs) / 1000.0f;
+            m_wheelEnergy *= std::exp(-2.8f * dtSec);
         }
 
         m_lastWheelTime = now;
         m_lastWheelSign = sign;
 
         const float notches = static_cast<float>(delta) / 120.0f;
-        const float docScale = DocumentAccelScale();
-        // Single notch is always calm/precise (~1.0x). Sustained rapid wheel spinning
-        // compounds speed smoothly on long PDFs while staying controlled on short PDFs.
-        const float s = m_wheelStreak;
-        const float accel = 1.0f + (0.28f + 0.22f * docScale) * s +
-                            (0.055f * docScale) * s * s;
+        const float docFactor = DocumentAccelFactor();
+        // Quadratic curve: single notches and short docs stay 1.0x calm & exact;
+        // rapid wheel spinning on long PDFs smoothly accelerates up to ~12x.
+        const float e = m_wheelEnergy;
+        const float maxWheelGain = 1.0f + 11.0f * docFactor;
+        const float accel = 1.0f + (maxWheelGain - 1.0f) * (e * e);
         const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
-        const float maxImpulse = std::max(8000.0f, maxY * 0.9f);
-        const float velocity = std::clamp(-notches * 420.0f * accel, -maxImpulse, maxImpulse);
+        const float maxImpulse = std::max(6000.0f, maxY * 0.45f);
+        const float velocity = std::clamp(-notches * 380.0f * accel, -maxImpulse, maxImpulse);
+        m_state.isFastScrolling = (std::abs(velocity) > 3500.0f);
 
         m_wheelAnimating = false;
         if (shiftDown || props.IsHorizontalMouseWheel())
@@ -504,61 +524,66 @@ void ViewportController::OnPointerWheelChanged(
 
 void ViewportController::HandleValuesChanged(float3 position, float scale)
 {
+    const auto now = std::chrono::steady_clock::now();
     const float prevY = m_state.scrollY;
-    m_state.zoom = std::clamp(scale, kMinZoom, kMaxZoom);
+    const float dtSec = (m_lastValueTime.time_since_epoch().count() > 0)
+        ? std::clamp(std::chrono::duration<float>(now - m_lastValueTime).count(), 0.002f, 0.25f)
+        : 0.016f;
+    m_lastValueTime = now;
 
-    // Do NOT hard-clamp position here: allow InteractionTracker's native rubber-band
-    // overscroll into the blank area above Page 1 / below the last page and elastic settle-back.
-    // Centering is handled atomically on the compositor thread via MinPosition/MaxPosition expressions.
+    const float instantSpeedDipPerSec = std::abs(position.y - prevY) / dtSec;
+    m_state.zoom = std::clamp(scale, kMinZoom, kMaxZoom);
     m_state.scrollX = position.x;
     m_state.scrollY = position.y;
 
-    // Live direction check during active touch/touchpad drag:
-    // If the user reverses direction mid-chain, immediately drop back to 1st gear (1.0x)
-    // so fine adjustment in the opposite direction is 100% precise.
-    if (m_inActiveTouchDrag && !m_gearShiftedThisSwipe && m_lastFlingSign != 0)
+    // Distinguish calm page-to-page reading from fast flings so TileRenderer keeps
+    // adjacent pages 100% razor-sharp during slow/normal scrolling.
+    m_state.isFastScrolling = (m_scrollGain > 1.45f) || (instantSpeedDipPerSec > 3200.0f);
+
+    // Smooth continuous curve during active touch/touchpad drag:
+    // - Small/gentle scrolls stay at 1.0x.
+    // - Only sustained fast flicks in the same direction build continuous momentum energy
+    //   along a smooth ease-out curve (max ~15x on 500-page PDFs, 1.0x on docs <= 20 screens).
+    if (m_inActiveTouchDrag && !m_curveArmedThisSwipe && m_lastFlingSign != 0 && m_scrollEnergy > 0.02f)
     {
         const float dy = position.y - m_interactStartY;
-        if (std::abs(dy) >= 3.0f)
+        if (std::abs(dy) >= 4.0f)
         {
             const int dragSign = (dy > 0.0f) ? 1 : -1;
-            const auto now = std::chrono::steady_clock::now();
             const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 now - m_lastFlingTime).count();
 
-            if (dragSign == m_lastFlingSign && elapsedMs <= 1250)
+            if (dragSign == m_lastFlingSign && elapsedMs <= 1050)
             {
-                // Consecutive same-direction swipe: shift up a gear directly on the compositor!
-                const float docScale = DocumentAccelScale();
-                if (docScale > 0.01f)
+                const float docFactor = DocumentAccelFactor();
+                if (docFactor > 0.0f)
                 {
-                    m_flingStreak = std::min(7.0f, m_flingStreak + 1.0f);
-                    // Short docs stay at 1.0x; 500-page PDF (docScale ~6.0) shifts:
-                    // Swipe 2: ~3.2x -> Swipe 3: ~8x -> Swipe 4: ~16x -> Swipe 5: ~28x -> Swipe 6: ~46x -> Swipe 7: ~70x!
-                    const float s = m_flingStreak;
-                    const float gain = 1.0f + (0.35f * docScale) * s + (0.20f * docScale) * s * s;
-                    SetScrollGain(gain);
+                    // Decay energy smoothly over time between swipes, then apply gentle quadratic curve.
+                    const float sinceSec = static_cast<float>(elapsedMs) / 1000.0f;
+                    m_scrollEnergy *= std::exp(-0.75f * sinceSec);
+                    const float maxGain = 1.0f + 14.0f * docFactor; // Up to ~15x on 500-page PDF
+                    const float targetGain = 1.0f + (maxGain - 1.0f) * (m_scrollEnergy * m_scrollEnergy);
+                    SetScrollGain(targetGain, true);
                 }
             }
             else
             {
-                // Reversed direction or waited too long: reset cleanly to 1st gear (1.0x).
-                m_flingStreak = 0.0f;
+                m_scrollEnergy = 0.0f;
                 m_lastFlingSign = 0;
-                SetScrollGain(1.0f);
+                SetScrollGain(1.0f, false);
             }
-            m_gearShiftedThisSwipe = true;
+            m_curveArmedThisSwipe = true;
         }
     }
-    else if (m_inActiveTouchDrag && m_scrollGain > 1.0f)
+    else if (m_inActiveTouchDrag && m_scrollGain > 1.01f)
     {
-        // If user reverses mid-stroke after already shifting up, engage 1st gear immediately.
+        // Reversing mid-stroke drops immediately to 1.0x for exact control.
         const float stepDy = position.y - prevY;
-        if (m_lastFlingSign != 0 && ((stepDy > 6.0f && m_lastFlingSign < 0) || (stepDy < -6.0f && m_lastFlingSign > 0)))
+        if (m_lastFlingSign != 0 && ((stepDy > 5.0f && m_lastFlingSign < 0) || (stepDy < -5.0f && m_lastFlingSign > 0)))
         {
-            m_flingStreak = 0.0f;
+            m_scrollEnergy = 0.0f;
             m_lastFlingSign = 0;
-            SetScrollGain(1.0f);
+            SetScrollGain(1.0f, false);
         }
     }
 
@@ -573,30 +598,53 @@ void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*
     m_state.isInteracting = true;
     m_inActiveTouchDrag = false;
 
-    const float vy = velocityPxPerSec.y;
-    if (std::abs(vy) >= 120.0f)
+    // Normalize out current scrollGain to measure the user's true physical finger flick speed.
+    const float rawVy = velocityPxPerSec.y / std::max(1.0f, m_scrollGain);
+    const float absRawVy = std::abs(rawVy);
+    const auto now = std::chrono::steady_clock::now();
+
+    // Small/gentle scrolls (< 750 DIP/s physical finger speed) never build acceleration energy,
+    // so browsing slowly on a 500-page PDF stays 1.0x calm and surgical.
+    if (absRawVy >= 750.0f)
     {
-        m_lastFlingSign = (vy > 0.0f) ? 1 : -1;
-        m_lastFlingTime = std::chrono::steady_clock::now();
+        const int sign = (rawVy > 0.0f) ? 1 : -1;
+        const auto elapsedMs = (m_lastFlingSign != 0)
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastFlingTime).count()
+            : 10000LL;
+
+        if (sign == m_lastFlingSign && elapsedMs <= 1050)
+        {
+            const float sinceSec = static_cast<float>(elapsedMs) / 1000.0f;
+            m_scrollEnergy *= std::exp(-0.65f * sinceSec);
+        }
+        else
+        {
+            m_scrollEnergy = 0.0f;
+        }
+
+        // Gradual continuous energy gain proportional to physical flick speed.
+        const float energyStep = std::clamp((absRawVy - 750.0f) / 3600.0f, 0.14f, 0.28f);
+        m_scrollEnergy = std::min(1.0f, m_scrollEnergy + energyStep);
+        m_lastFlingSign = sign;
+        m_lastFlingTime = now;
     }
     else
     {
-        // Resting fingers / slow release: reset to 1st gear.
-        m_flingStreak = 0.0f;
+        // Gentle release or finger rest: bleed off energy cleanly back to 1.0x.
+        m_scrollEnergy = 0.0f;
         m_lastFlingSign = 0;
-        SetScrollGain(1.0f);
+        SetScrollGain(1.0f, false);
     }
 }
 
 void ViewportController::HandleInteractingEntered()
 {
     m_state.isInteracting = true;
-    // Entering active touch/touchpad drag: start at 1.0x until 3 DIPs of motion confirms
-    // same-direction continuation (so resting fingers or reversing NEVER jumps!).
     m_inActiveTouchDrag = true;
-    m_gearShiftedThisSwipe = false;
+    m_curveArmedThisSwipe = false;
     m_interactStartY = m_state.scrollY;
-    SetScrollGain(1.0f);
+    // Start at 1.0x until direction confirms continuation so resting fingers or reversing never jumps.
+    SetScrollGain(1.0f, false);
 }
 
 void ViewportController::HandleStateEntered(bool interacting, bool settled)
@@ -606,10 +654,11 @@ void ViewportController::HandleStateEntered(bool interacting, bool settled)
     {
         m_wheelAnimating = false;
         m_inActiveTouchDrag = false;
-        m_gearShiftedThisSwipe = false;
-        m_flingStreak = 0.0f;
+        m_curveArmedThisSwipe = false;
+        m_scrollEnergy = 0.0f;
         m_lastFlingSign = 0;
-        SetScrollGain(1.0f);
+        m_state.isFastScrolling = false;
+        SetScrollGain(1.0f, false);
     }
     if (m_onChanged && settled)
     {

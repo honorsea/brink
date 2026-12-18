@@ -73,6 +73,12 @@ namespace winrt::brink::implementation
         std::atomic<bool> m_renderScheduled{ false };
         bool m_canvasReady = false;
         std::wstring m_pendingOpenPath;
+
+        // Cached status values to avoid redundant XAML TextBlock layout passes at 120Hz.
+        uint32_t m_lastStatusPage = 0;
+        uint32_t m_lastStatusTotal = 0;
+        int m_lastStatusZoomPct = -1;
+        int m_lastStatusCacheTenthsMb = -1;
     };
 }
 

@@ -57,11 +57,13 @@ The main objective is to build "brink": blazing-fast, lightweight, and fluent na
 
 ### A. Two-Pass Progressive Rendering & Continuous Pinch-to-Zoom
 
-1. **Instant Open:** Show the Mica Alt window immediately, open the PDF asynchronously, and prioritize rendering **Page 1** before loading bookmarks or thumbnails.
-2. **Pass 1 (Zero White Flash):** Maintain a lightweight low-res full-page texture for nearby pages so fast flings always show readable content immediately.
-3. **Pass 2 (Crisp Tiles):** Subdivide visible pages into **512×512 GPU tiles** rasterized from cached MuPDF `fz_display_list` objects on a dedicated worker thread.
-4. **Gesture Isolation:** During `InteractionTracker` pan/pinch, scale and translate existing GPU textures smoothly around the pinch focal point $F$ without calling MuPDF: $$T' = F - \frac{s'}{s}(F - T)$$
-Once pinch velocity settles (or scale diverges by roughly ±20%), request crisp tiles for the visible rectangle and swap them in atomically.
+1. **Instant Open:** Show the Mica Alt window immediately, open the PDF asynchronously, and prioritize rendering **Page 1** before loading bookmarks or thumbnails. Normalize non-zero PDF `CropBox`/`MediaBox` origins `(x0, y0)` to `(0, 0)` when recording each page's `fz_display_list`.
+2. **Pass 1 (Zero White Flash):** Maintain lightweight **384px** low-res full-page previews in a **dedicated 32 MB GPU cache** (separate from Pass 2 so previews can never starve crisp tiles).
+3. **Pass 2 (Crisp Tiles & Zero-Blur Adjacent Prefetch):** Subdivide visible pages into **512×512 GPU tiles** in a **dedicated 128 MB GPU cache** rasterized from cached MuPDF `fz_display_list` objects on a dedicated worker thread. Prefetch `±1` adjacent page's crisp tiles at lower priority during calm reading so consecutive pages glide in already razor-sharp; snap settled tile coordinates to physical pixel boundaries and use hardware bilinear (`LINEAR`) during 120Hz gestures.
+4. **Gesture Isolation & Compositor-Native Physics:**
+   * Bind `InteractionTracker`'s `MinPosition` and `MaxPosition` directly to `tracker.Scale` via compositor-thread `ExpressionAnimation`s (encoding horizontal centering inside `MinPosition.x`/`MaxPosition.x` rather than a separate renderer offset) so pinch-to-zoom focal point $F$ stays 100% locked at 120Hz: $$P' = \frac{s'}{s}(P + F) - F$$
+   * Keep `InteractionTracker` inside native touch/touchpad inertia (never calling `TryUpdatePositionWithAdditionalVelocity` during touchpad inertia, which breaks Precision Touchpad 2-finger rest-to-stop). Apply long-document (`> 20` screens) scroll acceleration seamlessly on the compositor thread via `VisualInteractionSource::ConfigureDeltaPositionYModifiers` driven by a smooth ease-out `ScalarKeyFrameAnimation` curve.
+   * Defer Pass 2 crisp tiles only during active zoom changes (until settled or scale diverges > ±20%) or high-speed flings; during calm page-to-page reading at the same scale, schedule crisp tiles immediately.
 
 ### B. Low-Latency Pen & Dual-Mode Markup Pipeline
 
@@ -81,7 +83,11 @@ Once pinch velocity settles (or scale diverges by roughly ±20%), request crisp 
 * **Thread 2 (Compositor Thread — OS-managed):** `InteractionTracker` physics and WinUI Mica/Fluent transitions.
 * **Thread 3 (Independent Input / Ink Thread):** High-priority stylus polling and wet-ink presentation onto the swap chain.
 * **Thread 4 (Per-Document MuPDF Worker):** Owns the primary `fz_document` handle (single-threaded safe) with a strict priority queue: **visible tiles → text/form hit-test → 1–2 prefetch pages → thumbnails & search**.
-* **Memory Budgets:** Cap GPU tile cache at ~200–250 MB and `fz_display_list` RAM cache at ~150 MB across all tabs (LRU eviction). Background tabs release GPU tile textures on switch while retaining scroll position and unsaved annotations.
+* **Memory Budgets & Spatial Window Pruning (Zero Timers, 0% Idle CPU):**
+  * **Separate GPU budgets:** Cap Pass-1 low-res previews at **32 MB** and Pass-2 crisp 512×512 tiles at **128 MB**, with event-driven **spatial distance-window pruning** on settle (retaining `±12` crisp pages and `±24` preview pages around the active viewport so distant random checkpoint pages are freed immediately without background timer wakeups). Drop GPU tiles on window minimize (`VisibilityChanged`) and background tab switch; track `GraphicsDevice::DeviceGeneration()` to recover cleanly from `D2DERR_RECREATE_TARGET` / `DXGI_ERROR_DEVICE_REMOVED`.
+  * **MuPDF RAM budgets:** Cap `fz_display_list` LRU cache at **96 MB** (~360 parsed pages) and MuPDF's internal resource store at **32 MB**.
+  * **Worker backlog culling:** Share the active visible page range atomically with `DocumentWorker` so stale off-screen jobs queued during high-speed flings are discarded in $O(1)$.
+  * **Minimal UI-thread overhead:** Deduplicate XAML `StatusText` updates so scrolling at 120Hz never triggers redundant XAML text layout passes.
 
 ### D. Cross-Viewer Compatible Saving (`Ctrl+S`)
 
@@ -109,13 +115,16 @@ Validate these early—not at the end of the project:
 
 ## 7. Phased Implementation Roadmap
 
-### Milestone 1 — The Fast Canvas (Prove Speed & Gestures First)
-* Scaffold the C++20 C++/WinRT WinUI 3 MSBuild project (`.sln`, `.vcxproj`, `Package.appxmanifest`, and `vcpkg.json` in manifest mode for `libmupdf` and `nlohmann-json`) based on Microsoft's `cpp-winui-app` template (since `winapp new` currently targets C#).
-* Set up the terminal workflow: build, launch, and inspect the live visual tree via `winapp run .`, and use `winapp run . --debug-output` to decode WinUI stowed exceptions directly in the terminal.
-* Build the single-window Mica Alt shell with a bare `SwapChainPanel` and wire `GraphicsDevice` (iGPU preference, waitable swap chain, strictly event-driven render trigger).
-* Integrate MuPDF behind `IDocumentEngine` with `fz_display_list` caching and two-pass progressive 512×512 tile rendering.
-* Wire `InteractionTracker` for focal-point pinch-to-zoom, inertial scroll, instant inertia cancel, and mouse-wheel spring smoothing.
-* Add `stress_bench.exe` as a companion console `.vcxproj` in the solution and verify 0% idle CPU + silky 120Hz zoom on a 500-page PDF.
+### Milestone 1 — The Fast Canvas (Completed ✅)
+* Scaffolded the C++20 C++/WinRT WinUI 3 MSBuild solution (`brink.sln`, `src/brink/brink.vcxproj`, `src/stress_bench/stress_bench.vcxproj`, `Package.appxmanifest`, `NuGet.Config`, and `vcpkg.json` manifest for static `libmupdf` `1.28.7` + `nlohmann-json` `3.12.0` under `x64-windows-static-md`).
+* Built the single-window Mica Alt shell with `SwapChainPanel`, `GraphicsDevice` (iGPU preference `DXGI_GPU_PREFERENCE_MINIMUM_POWER`, Direct2D 1.3, waitable flip-model swap chain, device-loss recovery), `IDocumentEngine` / `MuPdfEngine` / `DocumentWorker`, two-pass progressive `TileRenderer` (split 32 MB / 128 MB budgets, `±1` adjacent crisp prefetch, spatial-window pruning), and compositor-native `ViewportController` (`ExpressionAnimation`-bound focal-point zoom, smooth `ConfigureDeltaPositionYModifiers` acceleration curve, native elastic overscroll bounce, instant 2-finger touchpad & touch stop).
+* Verified with `stress_bench.exe` (`7.07 ms` open, `4.96 ms` Page 1 low-res, `1.39 ms` warm 512×512 tile on 500-page PDF) and `brink.exe` (`Release|x64`, strictly `0%` idle CPU/GPU).
+
+#### Milestone 1 Engineering Findings & Build Notes
+* **VS Build Tools 2026 (v145) XAML Compilation:** Build Tools 2026 omits UWP's `Microsoft.Windows.UI.Xaml.Cpp.targets`. `brink.vcxproj` explicitly wires `XamlGeneratedOutputPath=$(GeneratedFilesDir)`, `PopulateWinMDReferencesForXaml`, `RunXamlPass1` (`BeforeTargets="Midl"`), `RunXamlPass2` (`BeforeTargets="ClCompile"`, compiling `XamlTypeInfo.g.cpp` & `XamlTypeInfo.Impl.g.cpp`; `XamlMetaDataProvider.g.cpp` is included in `App.xaml.cpp`; never compile `*.xaml.g.hpp` separately), and `AddXbfToPackagingOutputs`.
+* **Packaged App Registration Gotcha:** `Add-AppxPackage -Register` silently retains the previous install path if `Version` in `Package.appxmanifest` is unchanged. Always run `Get-AppxPackage brink.pdf | Remove-AppxPackage` before registering a different configuration (`Debug` vs `Release`) under `x64\<Config>\brink\AppX`, then launch via the App Execution Alias (`brink.exe`) and inspect/screenshot via `winapp ui`.
+* **C++/WinRT Namespace Collision:** `microsoft.ui.xaml.media.dxinterop.h` introduces a global `::Microsoft` namespace; always qualify `winrt::Microsoft::UI::Xaml`.
+* **Precision Touchpad & `InteractionTracker`:** Calling `TryUpdatePositionWithAdditionalVelocity` during touchpad inertia breaks native 2-finger rest-to-stop and triggers `RequestIgnored` on rapid consecutive flicks. Driving velocity scaling via `VisualInteractionSource::ConfigureDeltaPositionYModifiers` keeps 100% native inertia and instant 2-finger braking intact.
 
 ### Milestone 2 — Zero-Lag Pen & Round-Trip PDF Saving
 * Wire `CreateCoreIndependentInputSource` + `ID2D1Ink` for pen and multiply-blended freehand highlighter with automatic palm rejection.

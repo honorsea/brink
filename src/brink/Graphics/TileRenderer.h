@@ -26,13 +26,14 @@ struct PageLayout
 
 struct ViewportState
 {
-    float scrollX = 0.0f;      // Scaled DIPs
-    float scrollY = 0.0f;      // Scaled DIPs
-    float zoom = 1.333333f;    // DIPs per 72-DPI PDF point (1.3333 = 100% at 96 DPI)
+    float scrollX = 0.0f;        // Scaled DIPs
+    float scrollY = 0.0f;        // Scaled DIPs
+    float zoom = 1.333333f;      // DIPs per 72-DPI PDF point (1.3333 = 100% at 96 DPI)
     float viewportWidthDip = 0.0f;
     float viewportHeightDip = 0.0f;
     float dpiScale = 1.0f;
-    bool isInteracting = false; // True during active pinch/pan gesture
+    bool isInteracting = false;   // True during active pinch/pan/inertia gesture
+    bool isFastScrolling = false; // True during high-speed fling (defers Pass 2 crisp tiles)
 };
 
 // Manages document layout, Pass 1 low-res page textures, Pass 2 512x512 GPU tile cache (LRU),
@@ -42,12 +43,14 @@ class TileRenderer
 public:
     static constexpr uint32_t kTileSizePx = 512;
     static constexpr uint32_t kLowResMaxDimPx = 384;
-    // Separate budgets + spatial distance-window pruning so stale checkpoint pages never bloat RAM
-    // and Pass 1 low-res previews can never starve Pass 2 crisp tiles.
-    static constexpr size_t kMaxLowResGpuBytes = 24ull * 1024ull * 1024ull;  // ~50 low-res pages
-    static constexpr size_t kMaxTileGpuBytes = 96ull * 1024ull * 1024ull;    // ~96 crisp 512x512 tiles
-    static constexpr uint32_t kSpatialTileKeepRadius = 6;                    // Keep +/-6 crisp pages around viewport
-    static constexpr uint32_t kSpatialLowResKeepRadius = 16;                 // Keep +/-16 preview pages around viewport
+    // Balanced RAM-for-CPU budgets + spatial distance-window pruning:
+    // - Keeps +/-12 crisp pages in VRAM so local back-and-forth reading has 0% re-rasterization
+    //   and adjacent pages prefetch razor-sharp before entering the viewport.
+    // - Still frees distant random checkpoint pages immediately on settle with 0% idle CPU.
+    static constexpr size_t kMaxLowResGpuBytes = 32ull * 1024ull * 1024ull;  // ~70 low-res previews
+    static constexpr size_t kMaxTileGpuBytes = 128ull * 1024ull * 1024ull;   // ~128 crisp 512x512 tiles
+    static constexpr uint32_t kSpatialTileKeepRadius = 12;                   // Keep +/-12 crisp pages around viewport
+    static constexpr uint32_t kSpatialLowResKeepRadius = 24;                 // Keep +/-24 preview pages around viewport
     static constexpr float kPageGapPt = 16.0f;
     static constexpr float kHorizontalMarginPt = 24.0f;
     static constexpr float kVerticalMarginPt = 24.0f;

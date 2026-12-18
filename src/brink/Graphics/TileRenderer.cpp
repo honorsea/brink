@@ -348,8 +348,8 @@ void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExact
         return pageIdx < keepLowStart || pageIdx > keepLowEnd;
     });
 
-    const uint32_t keepTileStart = (firstVisible >= 1) ? (firstVisible - 1) : 0;
-    const uint32_t keepTileEnd = lastVisible + 1;
+    const uint32_t keepTileStart = (firstVisible >= 2) ? (firstVisible - 2) : 0;
+    const uint32_t keepTileEnd = lastVisible + 2;
     std::erase_if(m_tilePending, [keepTileStart, keepTileEnd](const TileKey& k)
     {
         return k.pageIndex < keepTileStart || k.pageIndex > keepTileEnd;
@@ -372,17 +372,28 @@ void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExact
         }
     }
 
-    // Gesture Isolation: during active pan/zoom or intermediate tracker frames,
-    // only request new crisp tiles if scale diverges > 20%, or when settled (forceExactScale / !isInteracting).
+    // Gesture Isolation:
+    // - During active pinch-to-zoom (scale changing), defer Pass 2 tiles until scale diverges > 20% or settles.
+    // - During high-speed flings (isFastScrolling), defer Pass 2 tiles so 120Hz stays effortless with minimal CPU.
+    // - During calm/slow page-to-page scrolling at the SAME zoom scale, schedule crisp tiles immediately
+    //   and prefetch +/-1 adjacent page so consecutive pages glide in already 100% razor-sharp!
+    const uint32_t scaleBucket = MakeScaleBucket(pixelScale);
+    const bool scaleChanging = (m_activeScaleBucket != 0 && scaleBucket != m_activeScaleBucket);
     const bool scaleDiverged = (m_lastRasterPixelScale <= 0.0f) ||
         (std::abs(pixelScale - m_lastRasterPixelScale) / m_lastRasterPixelScale > 0.20f);
 
-    if (!forceExactScale && vp.isInteracting && !scaleDiverged)
+    if (!forceExactScale)
     {
-        return;
+        if (vp.isFastScrolling)
+        {
+            return;
+        }
+        if (vp.isInteracting && scaleChanging && !scaleDiverged)
+        {
+            return;
+        }
     }
 
-    const uint32_t scaleBucket = MakeScaleBucket(pixelScale);
     if (scaleBucket != m_activeScaleBucket || forceExactScale)
     {
         // On scale change OR settled viewport, bump generation and clear stale pending flags
@@ -401,20 +412,20 @@ void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExact
     const float visLeftPt = vp.scrollX / zoom;
     const float visRightPt = (vp.scrollX + vp.viewportWidthDip) / zoom;
 
-    for (uint32_t p = firstVisible; p <= lastVisible; ++p)
+    auto schedulePageTiles = [&](uint32_t p, bool fullPage, RenderPriority prio)
     {
         const PageLayout& page = m_pages[p];
         const uint32_t pageWidthPx = std::max(1u, static_cast<uint32_t>(std::ceil(page.widthPt * pixelScale)));
         const uint32_t pageHeightPx = std::max(1u, static_cast<uint32_t>(std::ceil(page.heightPt * pixelScale)));
 
-        const float localLeftPt = std::max(0.0f, visLeftPt - page.xPt);
-        const float localRightPt = std::min(page.widthPt, visRightPt - page.xPt);
-        const float localTopPt = std::max(0.0f, visTopPt - page.yPt);
-        const float localBottomPt = std::min(page.heightPt, visBottomPt - page.yPt);
+        const float localLeftPt = fullPage ? 0.0f : std::max(0.0f, visLeftPt - page.xPt);
+        const float localRightPt = fullPage ? page.widthPt : std::min(page.widthPt, visRightPt - page.xPt);
+        const float localTopPt = fullPage ? 0.0f : std::max(0.0f, visTopPt - page.yPt);
+        const float localBottomPt = fullPage ? page.heightPt : std::min(page.heightPt, visBottomPt - page.yPt);
 
         if (localRightPt <= localLeftPt || localBottomPt <= localTopPt)
         {
-            continue;
+            return;
         }
 
         const uint32_t minTileX = static_cast<uint32_t>(std::floor((localLeftPt * pixelScale) / kTileSizePx));
@@ -450,8 +461,28 @@ void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExact
                     originY,
                     tileW,
                     tileH,
-                    RenderPriority::VisibleTile);
+                    prio);
             }
+        }
+    };
+
+    // Visible pages first (highest priority).
+    for (uint32_t p = firstVisible; p <= lastVisible; ++p)
+    {
+        schedulePageTiles(p, false, RenderPriority::VisibleTile);
+    }
+
+    // Zero-blur adjacent page prefetch (next & previous page at lower Prefetch priority)
+    // whenever we are reading calmly or settled at reasonable zoom (<= 2.5x pixel scale).
+    if (!vp.isFastScrolling && pixelScale <= 3.5f)
+    {
+        if (lastVisible + 1 < m_pages.size())
+        {
+            schedulePageTiles(lastVisible + 1, true, RenderPriority::Prefetch);
+        }
+        if (firstVisible > 0)
+        {
+            schedulePageTiles(firstVisible - 1, true, RenderPriority::Prefetch);
         }
     }
 }

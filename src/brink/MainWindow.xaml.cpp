@@ -444,7 +444,14 @@ void MainWindow::UpdateStatusText()
 {
     if (!m_renderer || !m_renderer->HasDocument())
     {
-        StatusText().Text(L"");
+        if (m_lastStatusTotal != 0)
+        {
+            m_lastStatusPage = 0;
+            m_lastStatusTotal = 0;
+            m_lastStatusZoomPct = -1;
+            m_lastStatusCacheTenthsMb = -1;
+            StatusText().Text(L"");
+        }
         return;
     }
 
@@ -452,10 +459,25 @@ void MainWindow::UpdateStatusText()
     const uint32_t curPage = m_renderer->CurrentPageIndex(vp) + 1;
     const uint32_t totalPages = m_renderer->PageCount();
     const int zoomPct = static_cast<int>(std::lround((vp.zoom / 1.333333f) * 100.0f));
-    const double cacheMb = static_cast<double>(m_renderer->GpuCacheBytes()) / (1024.0 * 1024.0);
+    const int cacheTenthsMb = static_cast<int>(std::lround(
+        (static_cast<double>(m_renderer->GpuCacheBytes()) / (1024.0 * 1024.0)) * 10.0));
+
+    if (curPage == m_lastStatusPage &&
+        totalPages == m_lastStatusTotal &&
+        zoomPct == m_lastStatusZoomPct &&
+        cacheTenthsMb == m_lastStatusCacheTenthsMb)
+    {
+        return;
+    }
+
+    m_lastStatusPage = curPage;
+    m_lastStatusTotal = totalPages;
+    m_lastStatusZoomPct = zoomPct;
+    m_lastStatusCacheTenthsMb = cacheTenthsMb;
 
     wchar_t buf[128]{};
-    swprintf_s(buf, L"Page %u / %u  •  %d%%  •  GPU %.1f MB", curPage, totalPages, zoomPct, cacheMb);
+    swprintf_s(buf, L"Page %u / %u  •  %d%%  •  GPU %.1f MB",
+        curPage, totalPages, zoomPct, static_cast<double>(cacheTenthsMb) / 10.0);
     StatusText().Text(buf);
 }
 

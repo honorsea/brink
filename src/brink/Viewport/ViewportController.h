@@ -64,12 +64,12 @@ private:
     struct TrackerOwner;
 
     void UpdateBounds();
-    void SetScrollGain(float gain);
+    void SetScrollGain(float gain, bool smooth = true);
     float MinScrollX(float zoom) const noexcept;
     float MaxScrollX(float zoom) const noexcept;
     float ClampScrollX(float x, float zoom) const noexcept;
     float ClampScrollY(float y, float zoom) const noexcept;
-    float DocumentAccelScale() const noexcept;
+    float DocumentAccelFactor() const noexcept;
 
     winrt::Microsoft::UI::Composition::Compositor m_compositor{ nullptr };
     winrt::Microsoft::UI::Composition::Interactions::InteractionTracker m_tracker{ nullptr };
@@ -87,16 +87,17 @@ private:
     // Velocity-based discrete mouse-wheel acceleration state
     std::chrono::steady_clock::time_point m_lastWheelTime{};
     int m_lastWheelSign = 0;
-    float m_wheelStreak = 0.0f;
+    float m_wheelEnergy = 0.0f;
 
-    // Compositor-native "gas pedal" gear shifting for touchscreen & Precision Touchpad
+    // Smooth continuous acceleration curve for touchscreen & Precision Touchpad
     std::chrono::steady_clock::time_point m_lastFlingTime{};
+    std::chrono::steady_clock::time_point m_lastValueTime{};
     int m_lastFlingSign = 0;
-    float m_flingStreak = 0.0f;
+    float m_scrollEnergy = 0.0f; // Continuous [0..1] momentum energy
     float m_scrollGain = 1.0f;
     float m_interactStartY = 0.0f;
     bool m_inActiveTouchDrag = false;
-    bool m_gearShiftedThisSwipe = false;
+    bool m_curveArmedThisSwipe = false;
 };
 
 } // namespace brink
