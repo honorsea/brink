@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="brink.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="brink">
+
+    <Window.SystemBackdrop>
+        <MicaBackdrop Kind="BaseAlt" />
+    </Window.SystemBackdrop>
+
+    <Grid x:Name="RootGrid"
+          AllowDrop="True"
+          DragOver="OnRootDragOver"
+          Drop="OnRootDrop"
+          KeyDown="OnRootKeyDown">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="40" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Minimal Mica Alt titlebar (Milestone 1; upgraded to Edge-style TabView in Milestone 3) -->
+        <Grid x:Name="AppTitleBar"
+              Grid.Row="0"
+              Padding="12,0,140,0"
+              ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <TextBlock
+                Grid.Column="0"
+                Text="brink"
+                FontWeight="SemiBold"
+                FontSize="13"
+                VerticalAlignment="Center" />
+
+            <Button
+                x:Name="OpenButton"
+                Grid.Column="1"
+                Content="Open PDF"
+                Height="28"
+                Padding="10,0"
+                FontSize="12"
+                VerticalAlignment="Center"
+                Click="OnOpenClicked" />
+
+            <TextBlock
+                x:Name="DocumentTitleText"
+                Grid.Column="2"
+                Text=""
+                FontSize="12"
+                Opacity="0.72"
+                TextTrimming="CharacterEllipsis"
+                VerticalAlignment="Center" />
+
+            <TextBlock
+                x:Name="StatusText"
+                Grid.Column="3"
+                Text=""
+                FontSize="12"
+                Opacity="0.65"
+                VerticalAlignment="Center" />
+        </Grid>
+
+        <!-- Unified hardware-accelerated Direct2D/D3D11 document canvas -->
+        <SwapChainPanel
+            x:Name="DocumentCanvas"
+            Grid.Row="1"
+            Loaded="OnCanvasLoaded"
+            SizeChanged="OnCanvasSizeChanged"
+            CompositionScaleChanged="OnCanvasCompositionScaleChanged"
+            PointerPressed="OnCanvasPointerPressed"
+            PointerWheelChanged="OnCanvasPointerWheelChanged" />
+
+        <!-- Minimal empty state, collapsed immediately when a document is opened -->
+        <StackPanel
+            x:Name="EmptyStatePanel"
+            Grid.Row="1"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Spacing="12">
+            <TextBlock
+                Text="Drop a PDF here or press Ctrl+O"
+                FontSize="18"
+                FontWeight="SemiBold"
+                HorizontalAlignment="Center" />
+            <TextBlock
+                x:Name="GpuBadgeText"
+                Text=""
+                FontSize="12"
+                Opacity="0.6"
+                HorizontalAlignment="Center" />
+        </StackPanel>
+    </Grid>
+</Window>

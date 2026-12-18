@@ -1,0 +1,132 @@
+#pragma once
+
+#include "GraphicsDevice.h"
+#include "DocumentWorker.h"
+
+#include <d2d1_3.h>
+#include <winrt/base.h>
+
+#include <cstdint>
+#include <list>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace brink
+{
+
+struct PageLayout
+{
+    uint32_t pageIndex = 0;
+    float xPt = 0.0f;
+    float yPt = 0.0f;
+    float widthPt = 612.0f;
+    float heightPt = 792.0f;
+};
+
+struct ViewportState
+{
+    float scrollX = 0.0f;      // Scaled DIPs
+    float scrollY = 0.0f;      // Scaled DIPs
+    float zoom = 1.333333f;    // DIPs per 72-DPI PDF point (1.3333 = 100% at 96 DPI)
+    float viewportWidthDip = 0.0f;
+    float viewportHeightDip = 0.0f;
+    float dpiScale = 1.0f;
+    bool isInteracting = false; // True during active pinch/pan gesture
+};
+
+// Manages document layout, Pass 1 low-res page textures, Pass 2 512x512 GPU tile cache (LRU),
+// and strictly event-driven Direct2D rendering.
+class TileRenderer
+{
+public:
+    static constexpr uint32_t kTileSizePx = 512;
+    static constexpr uint32_t kLowResMaxDimPx = 512;
+    static constexpr size_t kMaxGpuCacheBytes = 220ull * 1024ull * 1024ull; // 220 MB GPU budget
+    static constexpr float kPageGapPt = 16.0f;
+    static constexpr float kHorizontalMarginPt = 24.0f;
+    static constexpr float kVerticalMarginPt = 24.0f;
+
+    explicit TileRenderer(DocumentWorker& worker);
+    ~TileRenderer() = default;
+
+    void SetDocument(uint64_t docId, const DocumentMetadata& metadata);
+    void ClearDocument();
+
+    bool HasDocument() const noexcept { return !m_pages.empty(); }
+    uint32_t PageCount() const noexcept { return static_cast<uint32_t>(m_pages.size()); }
+    float ContentWidthPt() const noexcept { return m_contentWidthPt; }
+    float ContentHeightPt() const noexcept { return m_contentHeightPt; }
+    float FitWidthZoom(float viewportWidthDip) const noexcept;
+
+    // Returns the 0-based page index currently centered in the viewport.
+    uint32_t CurrentPageIndex(const ViewportState& vp) const noexcept;
+    float PageTopYDip(uint32_t pageIndex, float zoom) const noexcept;
+
+    // Upload completed bitmaps from DocumentWorker onto the GPU.
+    void OnLowResReady(GraphicsDevice& gfx, LowResResult&& result);
+    void OnTileReady(GraphicsDevice& gfx, TileResult&& result);
+
+    // Request Pass 1 + Pass 2 tiles for the current viewport (respecting gesture isolation).
+    void ScheduleVisibleTiles(const ViewportState& vp, bool forceExactScale);
+
+    // Event-driven render pass onto the GraphicsDevice's Direct2D context.
+    void Render(GraphicsDevice& gfx, const ViewportState& vp);
+
+    // Release all GPU textures (e.g. on device reset or background tab switch).
+    void ReleaseGpuResources();
+
+    size_t GpuCacheBytes() const noexcept { return m_gpuCacheBytes; }
+
+private:
+    struct CachedTile
+    {
+        TileKey key{};
+        winrt::com_ptr<ID2D1Bitmap1> bitmap;
+        size_t bytes = 0;
+        uint32_t widthPx = 0;
+        uint32_t heightPx = 0;
+    };
+
+    struct CachedLowRes
+    {
+        uint32_t pageIndex = 0;
+        winrt::com_ptr<ID2D1Bitmap1> bitmap;
+        size_t bytes = 0;
+    };
+
+    void EvictGpuCacheIfNeeded();
+    winrt::com_ptr<ID2D1Bitmap1> UploadBitmap(GraphicsDevice& gfx, const PixelBuffer& pixels);
+    void EnsureBrushes(GraphicsDevice& gfx);
+
+    DocumentWorker& m_worker;
+    uint64_t m_docId = 0;
+    uint64_t m_generation = 0;
+
+    std::vector<PageLayout> m_pages;
+    float m_contentWidthPt = 0.0f;
+    float m_contentHeightPt = 0.0f;
+
+    float m_lastRasterPixelScale = 0.0f;
+    uint32_t m_activeScaleBucket = 0;
+
+    // Pass 1: Low-res full-page cache (LRU)
+    std::list<CachedLowRes> m_lowResLru;
+    std::unordered_map<uint32_t, std::list<CachedLowRes>::iterator> m_lowResMap;
+    std::unordered_set<uint32_t> m_lowResPending;
+
+    // Pass 2: 512x512 crisp tile cache (LRU)
+    std::list<CachedTile> m_tileLru;
+    std::unordered_map<TileKey, std::list<CachedTile>::iterator, TileKeyHash> m_tileMap;
+    std::unordered_set<TileKey, TileKeyHash> m_tilePending;
+
+    size_t m_gpuCacheBytes = 0;
+
+    // Reusable Direct2D brushes (invalidated on device reset)
+    ID2D1DeviceContext3* m_brushOwner = nullptr;
+    winrt::com_ptr<ID2D1SolidColorBrush> m_paperBrush;
+    winrt::com_ptr<ID2D1SolidColorBrush> m_shadowBrush;
+    winrt::com_ptr<ID2D1SolidColorBrush> m_borderBrush;
+};
+
+} // namespace brink

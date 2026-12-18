@@ -1,0 +1,39 @@
+# Build outputs
+x64/
+ARM64/
+Win32/
+Debug/
+Release/
+Generated Files/
+AppPackages/
+BundleArtifacts/
+bin/
+obj/
+out/
+*.user
+*.suo
+*.db
+*.opendb
+*.VC.db
+*.pdb
+*.ilk
+*.log
+*.tlog
+*.obj
+*.exe
+*.dll
+*.msix
+*.appx
+*.cer
+*.pfx
+
+# Dependencies
+packages/
+vcpkg_installed/
+.vs/
+.winapp/
+
+# Test PDFs and profiling traces
+test_pdfs/
+perf_traces/
+*.etl

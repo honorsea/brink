@@ -1,0 +1,505 @@
+#include "pch.h"
+#include "TileRenderer.h"
+
+namespace brink
+{
+
+namespace
+{
+
+uint32_t MakeScaleBucket(float pixelScale) noexcept
+{
+    return std::max(1u, static_cast<uint32_t>(std::lround(pixelScale * 100.0f)));
+}
+
+} // namespace
+
+TileRenderer::TileRenderer(DocumentWorker& worker)
+    : m_worker(worker)
+{
+}
+
+void TileRenderer::SetDocument(uint64_t docId, const DocumentMetadata& metadata)
+{
+    ClearDocument();
+    m_docId = docId;
+
+    float maxWidth = 0.0f;
+    for (const auto& ps : metadata.pageSizes)
+    {
+        maxWidth = std::max(maxWidth, ps.widthPt);
+    }
+    m_contentWidthPt = maxWidth + 2.0f * kHorizontalMarginPt;
+
+    float cursorY = kVerticalMarginPt;
+    m_pages.reserve(metadata.pageSizes.size());
+    for (uint32_t i = 0; i < metadata.pageSizes.size(); ++i)
+    {
+        const auto& ps = metadata.pageSizes[i];
+        PageLayout layout{};
+        layout.pageIndex = i;
+        layout.widthPt = ps.widthPt;
+        layout.heightPt = ps.heightPt;
+        layout.xPt = (m_contentWidthPt - ps.widthPt) * 0.5f;
+        layout.yPt = cursorY;
+        m_pages.push_back(layout);
+
+        cursorY += ps.heightPt + kPageGapPt;
+    }
+
+    m_contentHeightPt = m_pages.empty() ? 0.0f : (cursorY - kPageGapPt + kVerticalMarginPt);
+}
+
+void TileRenderer::ClearDocument()
+{
+    m_docId = 0;
+    m_pages.clear();
+    m_contentWidthPt = 0.0f;
+    m_contentHeightPt = 0.0f;
+    m_lastRasterPixelScale = 0.0f;
+    m_activeScaleBucket = 0;
+    ReleaseGpuResources();
+}
+
+void TileRenderer::ReleaseGpuResources()
+{
+    m_lowResLru.clear();
+    m_lowResMap.clear();
+    m_lowResPending.clear();
+    m_tileLru.clear();
+    m_tileMap.clear();
+    m_tilePending.clear();
+    m_gpuCacheBytes = 0;
+
+    m_brushOwner = nullptr;
+    m_paperBrush = nullptr;
+    m_shadowBrush = nullptr;
+    m_borderBrush = nullptr;
+}
+
+float TileRenderer::FitWidthZoom(float viewportWidthDip) const noexcept
+{
+    if (m_contentWidthPt <= 1.0f || viewportWidthDip <= 1.0f)
+    {
+        return 1.333333f;
+    }
+    return std::clamp((viewportWidthDip * 0.92f) / m_contentWidthPt, 0.5f, 2.0f);
+}
+
+uint32_t TileRenderer::CurrentPageIndex(const ViewportState& vp) const noexcept
+{
+    if (m_pages.empty())
+    {
+        return 0;
+    }
+    const float centerDocY = (vp.scrollY + vp.viewportHeightDip * 0.5f) / std::max(0.01f, vp.zoom);
+    auto it = std::lower_bound(
+        m_pages.begin(), m_pages.end(), centerDocY,
+        [](const PageLayout& p, float y) { return (p.yPt + p.heightPt) < y; });
+
+    if (it == m_pages.end())
+    {
+        return static_cast<uint32_t>(m_pages.size() - 1);
+    }
+    return it->pageIndex;
+}
+
+float TileRenderer::PageTopYDip(uint32_t pageIndex, float zoom) const noexcept
+{
+    if (pageIndex >= m_pages.size())
+    {
+        return 0.0f;
+    }
+    return std::max(0.0f, (m_pages[pageIndex].yPt - kPageGapPt * 0.5f) * zoom);
+}
+
+winrt::com_ptr<ID2D1Bitmap1> TileRenderer::UploadBitmap(GraphicsDevice& gfx, const PixelBuffer& pixels)
+{
+    if (!gfx.IsReady() || pixels.Empty())
+    {
+        return nullptr;
+    }
+
+    D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+
+    winrt::com_ptr<ID2D1Bitmap1> bitmap;
+    HRESULT hr = gfx.D2DContext()->CreateBitmap(
+        D2D1::SizeU(pixels.width, pixels.height),
+        pixels.bgra.data(),
+        pixels.stride,
+        &props,
+        bitmap.put());
+
+    return SUCCEEDED(hr) ? bitmap : nullptr;
+}
+
+void TileRenderer::OnLowResReady(GraphicsDevice& gfx, LowResResult&& result)
+{
+    if (result.docId != m_docId)
+    {
+        return;
+    }
+
+    m_lowResPending.erase(result.pageIndex);
+
+    auto bitmap = UploadBitmap(gfx, result.pixels);
+    if (!bitmap)
+    {
+        return;
+    }
+
+    const size_t bytes = static_cast<size_t>(result.pixels.stride) * result.pixels.height;
+
+    auto existing = m_lowResMap.find(result.pageIndex);
+    if (existing != m_lowResMap.end())
+    {
+        m_gpuCacheBytes = (m_gpuCacheBytes >= existing->second->bytes) ? (m_gpuCacheBytes - existing->second->bytes) : 0;
+        m_lowResLru.erase(existing->second);
+        m_lowResMap.erase(existing);
+    }
+
+    m_lowResLru.push_front(CachedLowRes{ result.pageIndex, std::move(bitmap), bytes });
+    m_lowResMap[result.pageIndex] = m_lowResLru.begin();
+    m_gpuCacheBytes += bytes;
+
+    EvictGpuCacheIfNeeded();
+}
+
+void TileRenderer::OnTileReady(GraphicsDevice& gfx, TileResult&& result)
+{
+    if (result.docId != m_docId)
+    {
+        return;
+    }
+
+    m_tilePending.erase(result.key);
+
+    auto bitmap = UploadBitmap(gfx, result.pixels);
+    if (!bitmap)
+    {
+        return;
+    }
+
+    const size_t bytes = static_cast<size_t>(result.pixels.stride) * result.pixels.height;
+
+    auto existing = m_tileMap.find(result.key);
+    if (existing != m_tileMap.end())
+    {
+        m_gpuCacheBytes = (m_gpuCacheBytes >= existing->second->bytes) ? (m_gpuCacheBytes - existing->second->bytes) : 0;
+        m_tileLru.erase(existing->second);
+        m_tileMap.erase(existing);
+    }
+
+    m_tileLru.push_front(CachedTile{
+        result.key,
+        std::move(bitmap),
+        bytes,
+        result.pixels.width,
+        result.pixels.height
+    });
+    m_tileMap[result.key] = m_tileLru.begin();
+    m_gpuCacheBytes += bytes;
+
+    EvictGpuCacheIfNeeded();
+}
+
+void TileRenderer::EvictGpuCacheIfNeeded()
+{
+    // First evict least-recently-used Pass 2 tiles.
+    while (m_gpuCacheBytes > kMaxGpuCacheBytes && !m_tileLru.empty())
+    {
+        const auto& victim = m_tileLru.back();
+        m_gpuCacheBytes = (m_gpuCacheBytes >= victim.bytes) ? (m_gpuCacheBytes - victim.bytes) : 0;
+        m_tileMap.erase(victim.key);
+        m_tileLru.pop_back();
+    }
+
+    // If still over budget, evict oldest Pass 1 low-res pages.
+    while (m_gpuCacheBytes > kMaxGpuCacheBytes && m_lowResLru.size() > 8)
+    {
+        const auto& victim = m_lowResLru.back();
+        m_gpuCacheBytes = (m_gpuCacheBytes >= victim.bytes) ? (m_gpuCacheBytes - victim.bytes) : 0;
+        m_lowResMap.erase(victim.pageIndex);
+        m_lowResLru.pop_back();
+    }
+}
+
+void TileRenderer::ScheduleVisibleTiles(const ViewportState& vp, bool forceExactScale)
+{
+    if (m_pages.empty() || vp.viewportWidthDip <= 0.0f || vp.viewportHeightDip <= 0.0f)
+    {
+        return;
+    }
+
+    const float zoom = std::max(0.05f, vp.zoom);
+    const float pixelScale = zoom * std::max(1.0f, vp.dpiScale);
+
+    // Find visible page range in document coordinates.
+    const float visTopPt = vp.scrollY / zoom;
+    const float visBottomPt = (vp.scrollY + vp.viewportHeightDip) / zoom;
+
+    auto firstIt = std::lower_bound(
+        m_pages.begin(), m_pages.end(), visTopPt,
+        [](const PageLayout& p, float y) { return (p.yPt + p.heightPt) < y; });
+
+    uint32_t firstVisible = (firstIt == m_pages.end())
+        ? static_cast<uint32_t>(m_pages.size() - 1)
+        : firstIt->pageIndex;
+
+    uint32_t lastVisible = firstVisible;
+    for (uint32_t i = firstVisible; i < m_pages.size(); ++i)
+    {
+        if (m_pages[i].yPt > visBottomPt)
+        {
+            break;
+        }
+        lastVisible = i;
+    }
+
+    // Pass 1: Always ensure low-res full-page textures exist for visible + 2 prefetch pages.
+    const uint32_t lowResStart = (firstVisible >= 2) ? (firstVisible - 2) : 0;
+    const uint32_t lowResEnd = std::min(static_cast<uint32_t>(m_pages.size() - 1), lastVisible + 2);
+    for (uint32_t p = lowResStart; p <= lowResEnd; ++p)
+    {
+        if (m_lowResMap.find(p) == m_lowResMap.end() && m_lowResPending.find(p) == m_lowResPending.end())
+        {
+            const bool isVis = (p >= firstVisible && p <= lastVisible);
+            m_lowResPending.insert(p);
+            m_worker.RequestLowResPage(
+                m_docId,
+                p,
+                kLowResMaxDimPx,
+                isVis ? RenderPriority::VisibleLowRes : RenderPriority::Prefetch);
+        }
+    }
+
+    // Gesture Isolation: during active pan/zoom or intermediate tracker frames,
+    // only request new crisp tiles if scale diverges > 20% or when settled (forceExactScale).
+    const bool scaleDiverged = (m_lastRasterPixelScale <= 0.0f) ||
+        (std::abs(pixelScale - m_lastRasterPixelScale) / m_lastRasterPixelScale > 0.20f);
+
+    if (!forceExactScale && !scaleDiverged)
+    {
+        return;
+    }
+
+    const uint32_t scaleBucket = MakeScaleBucket(pixelScale);
+    if (scaleBucket != m_activeScaleBucket)
+    {
+        m_generation = m_worker.BumpGeneration();
+        m_tilePending.clear();
+        m_activeScaleBucket = scaleBucket;
+        m_lastRasterPixelScale = pixelScale;
+    }
+
+    const float centerOffsetX = std::max(0.0f, (vp.viewportWidthDip - m_contentWidthPt * zoom) * 0.5f);
+    const float visLeftPt = (vp.scrollX - centerOffsetX) / zoom;
+    const float visRightPt = (vp.scrollX - centerOffsetX + vp.viewportWidthDip) / zoom;
+
+    for (uint32_t p = firstVisible; p <= lastVisible; ++p)
+    {
+        const PageLayout& page = m_pages[p];
+        const uint32_t pageWidthPx = std::max(1u, static_cast<uint32_t>(std::ceil(page.widthPt * pixelScale)));
+        const uint32_t pageHeightPx = std::max(1u, static_cast<uint32_t>(std::ceil(page.heightPt * pixelScale)));
+
+        const float localLeftPt = std::max(0.0f, visLeftPt - page.xPt);
+        const float localRightPt = std::min(page.widthPt, visRightPt - page.xPt);
+        const float localTopPt = std::max(0.0f, visTopPt - page.yPt);
+        const float localBottomPt = std::min(page.heightPt, visBottomPt - page.yPt);
+
+        if (localRightPt <= localLeftPt || localBottomPt <= localTopPt)
+        {
+            continue;
+        }
+
+        const uint32_t minTileX = static_cast<uint32_t>(std::floor((localLeftPt * pixelScale) / kTileSizePx));
+        const uint32_t maxTileX = static_cast<uint32_t>(std::floor((localRightPt * pixelScale) / kTileSizePx));
+        const uint32_t minTileY = static_cast<uint32_t>(std::floor((localTopPt * pixelScale) / kTileSizePx));
+        const uint32_t maxTileY = static_cast<uint32_t>(std::floor((localBottomPt * pixelScale) / kTileSizePx));
+
+        const uint32_t numTilesX = (pageWidthPx + kTileSizePx - 1) / kTileSizePx;
+        const uint32_t numTilesY = (pageHeightPx + kTileSizePx - 1) / kTileSizePx;
+
+        for (uint32_t ty = minTileY; ty <= std::min(maxTileY, numTilesY - 1); ++ty)
+        {
+            for (uint32_t tx = minTileX; tx <= std::min(maxTileX, numTilesX - 1); ++tx)
+            {
+                TileKey key{ p, scaleBucket, static_cast<uint16_t>(tx), static_cast<uint16_t>(ty) };
+                if (m_tileMap.find(key) != m_tileMap.end() || m_tilePending.find(key) != m_tilePending.end())
+                {
+                    continue;
+                }
+
+                const int32_t originX = static_cast<int32_t>(tx * kTileSizePx);
+                const int32_t originY = static_cast<int32_t>(ty * kTileSizePx);
+                const uint32_t tileW = std::min(kTileSizePx, pageWidthPx - static_cast<uint32_t>(originX));
+                const uint32_t tileH = std::min(kTileSizePx, pageHeightPx - static_cast<uint32_t>(originY));
+
+                m_tilePending.insert(key);
+                m_worker.RequestTile(
+                    m_docId,
+                    m_generation,
+                    key,
+                    pixelScale,
+                    originX,
+                    originY,
+                    tileW,
+                    tileH,
+                    RenderPriority::VisibleTile);
+            }
+        }
+    }
+}
+
+void TileRenderer::EnsureBrushes(GraphicsDevice& gfx)
+{
+    ID2D1DeviceContext3* ctx = gfx.D2DContext();
+    if (m_brushOwner == ctx && m_paperBrush)
+    {
+        return;
+    }
+
+    m_brushOwner = ctx;
+    ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), m_paperBrush.put());
+    ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f), m_shadowBrush.put());
+    ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.08f), m_borderBrush.put());
+}
+
+void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
+{
+    if (!gfx.BeginDraw())
+    {
+        return;
+    }
+
+    ID2D1DeviceContext3* ctx = gfx.D2DContext();
+    EnsureBrushes(gfx);
+
+    // Clear with transparent so the Mica Alt backdrop subtly shines around the document canvas,
+    // or a subtle neutral tint. Transparent lets WinUI Mica Alt show cleanly!
+    ctx->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    ctx->SetTransform(D2D1::Matrix3x2F::Identity());
+
+    if (!m_pages.empty())
+    {
+        const float zoom = std::max(0.05f, vp.zoom);
+        const float dpiScale = std::max(1.0f, vp.dpiScale);
+        const float centerOffsetX = std::max(0.0f, (vp.viewportWidthDip - m_contentWidthPt * zoom) * 0.5f);
+
+        const float visTopPt = vp.scrollY / zoom;
+        const float visBottomPt = (vp.scrollY + vp.viewportHeightDip) / zoom;
+
+        auto firstIt = std::lower_bound(
+            m_pages.begin(), m_pages.end(), visTopPt,
+            [](const PageLayout& p, float y) { return (p.yPt + p.heightPt) < y; });
+
+        const uint32_t firstVisible = (firstIt == m_pages.end())
+            ? static_cast<uint32_t>(m_pages.size() - 1)
+            : firstIt->pageIndex;
+
+        for (uint32_t p = firstVisible; p < m_pages.size(); ++p)
+        {
+            const PageLayout& page = m_pages[p];
+            if (page.yPt > visBottomPt)
+            {
+                break;
+            }
+
+            const float leftDip = page.xPt * zoom - vp.scrollX + centerOffsetX;
+            const float topDip = page.yPt * zoom - vp.scrollY;
+            const float widthDip = page.widthPt * zoom;
+            const float heightDip = page.heightPt * zoom;
+            const D2D1_RECT_F pageRect = D2D1::RectF(leftDip, topDip, leftDip + widthDip, topDip + heightDip);
+
+            // Soft elevation shadow behind the paper.
+            const D2D1_RECT_F shadowRect = D2D1::RectF(
+                leftDip + 2.0f, topDip + 3.0f, leftDip + widthDip + 2.0f, topDip + heightDip + 4.0f);
+            ctx->FillRectangle(shadowRect, m_shadowBrush.get());
+
+            // Crisp paper base.
+            ctx->FillRectangle(pageRect, m_paperBrush.get());
+
+            // Pass 1: Draw low-res full-page bitmap first (zero white flash).
+            auto lowIt = m_lowResMap.find(p);
+            if (lowIt != m_lowResMap.end() && lowIt->second->bitmap)
+            {
+                m_lowResLru.splice(m_lowResLru.begin(), m_lowResLru, lowIt->second);
+                ctx->DrawBitmap(
+                    lowIt->second->bitmap.get(),
+                    pageRect,
+                    1.0f,
+                    D2D1_INTERPOLATION_MODE_LINEAR);
+            }
+
+            // Pass 2: Draw crisp 512x512 tiles at the active scale bucket.
+            if (m_activeScaleBucket > 0 && m_lastRasterPixelScale > 0.0f)
+            {
+                const float tilePixelScale = m_lastRasterPixelScale;
+                const uint32_t pageWidthPx = std::max(1u, static_cast<uint32_t>(std::ceil(page.widthPt * tilePixelScale)));
+                const uint32_t pageHeightPx = std::max(1u, static_cast<uint32_t>(std::ceil(page.heightPt * tilePixelScale)));
+                const uint32_t numTilesX = (pageWidthPx + kTileSizePx - 1) / kTileSizePx;
+                const uint32_t numTilesY = (pageHeightPx + kTileSizePx - 1) / kTileSizePx;
+
+                const float pxToDip = zoom / tilePixelScale;
+
+                for (uint32_t ty = 0; ty < numTilesY; ++ty)
+                {
+                    const float tileTopDip = topDip + (ty * kTileSizePx) * pxToDip;
+                    if (tileTopDip > vp.viewportHeightDip)
+                    {
+                        break;
+                    }
+                    const uint32_t tileHPx = std::min(kTileSizePx, pageHeightPx - ty * kTileSizePx);
+                    const float tileBottomDip = tileTopDip + tileHPx * pxToDip;
+                    if (tileBottomDip < 0.0f)
+                    {
+                        continue;
+                    }
+
+                    for (uint32_t tx = 0; tx < numTilesX; ++tx)
+                    {
+                        const float tileLeftDip = leftDip + (tx * kTileSizePx) * pxToDip;
+                        if (tileLeftDip > vp.viewportWidthDip)
+                        {
+                            break;
+                        }
+                        const uint32_t tileWPx = std::min(kTileSizePx, pageWidthPx - tx * kTileSizePx);
+                        const float tileRightDip = tileLeftDip + tileWPx * pxToDip;
+                        if (tileRightDip < 0.0f)
+                        {
+                            continue;
+                        }
+
+                        TileKey key{ p, m_activeScaleBucket, static_cast<uint16_t>(tx), static_cast<uint16_t>(ty) };
+                        auto tileIt = m_tileMap.find(key);
+                        if (tileIt != m_tileMap.end() && tileIt->second->bitmap)
+                        {
+                            m_tileLru.splice(m_tileLru.begin(), m_tileLru, tileIt->second);
+                            const D2D1_RECT_F destRect = D2D1::RectF(
+                                tileLeftDip,
+                                tileTopDip,
+                                std::min(tileRightDip, pageRect.right),
+                                std::min(tileBottomDip, pageRect.bottom));
+
+                            const D2D1_INTERPOLATION_MODE interp =
+                                (std::abs(zoom * dpiScale - tilePixelScale) < 0.01f)
+                                    ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+                                    : D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+
+                            ctx->DrawBitmap(tileIt->second->bitmap.get(), destRect, 1.0f, interp);
+                        }
+                    }
+                }
+            }
+
+            // Hairline page border.
+            ctx->DrawRectangle(pageRect, m_borderBrush.get(), 1.0f / dpiScale);
+        }
+    }
+
+    gfx.EndDrawAndPresent();
+}
+
+} // namespace brink

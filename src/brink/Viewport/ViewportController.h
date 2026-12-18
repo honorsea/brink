@@ -1,0 +1,78 @@
+#pragma once
+
+#include "Graphics\TileRenderer.h"
+
+#include <winrt/Microsoft.UI.Composition.h>
+#include <winrt/Microsoft.UI.Composition.Interactions.h>
+#include <winrt/Microsoft.UI.Xaml.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
+
+#include <functional>
+
+namespace brink
+{
+
+// Manages compositor-thread inertial scrolling, continuous focal-point pinch-to-zoom,
+// instant inertia cancellation, and smooth mouse-wheel spring scrolling via InteractionTracker.
+class ViewportController
+{
+public:
+    using ChangedCallback = std::function<void(const ViewportState& state, bool settled)>;
+
+    static constexpr float kMinZoom = 0.25f;
+    static constexpr float kMaxZoom = 8.0f;
+
+    ViewportController();
+    ~ViewportController();
+
+    ViewportController(const ViewportController&) = delete;
+    ViewportController& operator=(const ViewportController&) = delete;
+
+    void Initialize(
+        winrt::Microsoft::UI::Xaml::UIElement const& hostElement,
+        ChangedCallback onChanged);
+
+    void SetContentSize(float contentWidthPt, float contentHeightPt);
+    void SetViewportSize(float widthDip, float heightDip, float dpiScale);
+
+    void SetZoomAndScroll(float zoom, float scrollX, float scrollY, bool animate = false);
+    void ZoomAroundPoint(float newZoom, float focalXDip, float focalYDip);
+    void ScrollBy(float deltaXDip, float deltaYDip, bool animate = true);
+    void ScrollToY(float targetYDip, bool animate = true);
+    void CancelInertia();
+
+    const ViewportState& State() const noexcept { return m_state; }
+
+    // Input hooks called from the SwapChainPanel event handlers.
+    void OnPointerPressed(winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args);
+    void OnPointerWheelChanged(
+        winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args,
+        winrt::Microsoft::UI::Xaml::UIElement const& relativeTo);
+
+    // Internal callbacks from IInteractionTrackerOwner.
+    void HandleValuesChanged(
+        winrt::Windows::Foundation::Numerics::float3 position,
+        float scale);
+    void HandleStateEntered(bool interacting, bool settled);
+
+private:
+    struct TrackerOwner;
+
+    void UpdateBounds();
+    float ClampScrollX(float x, float zoom) const noexcept;
+    float ClampScrollY(float y, float zoom) const noexcept;
+
+    winrt::Microsoft::UI::Composition::Compositor m_compositor{ nullptr };
+    winrt::Microsoft::UI::Composition::Interactions::InteractionTracker m_tracker{ nullptr };
+    winrt::Microsoft::UI::Composition::Interactions::VisualInteractionSource m_source{ nullptr };
+    winrt::com_ptr<TrackerOwner> m_owner;
+
+    ChangedCallback m_onChanged;
+    ViewportState m_state{};
+    float m_contentWidthPt = 0.0f;
+    float m_contentHeightPt = 0.0f;
+    float m_pendingWheelTargetY = 0.0f;
+    bool m_wheelAnimating = false;
+};
+
+} // namespace brink

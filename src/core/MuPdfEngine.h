@@ -1,0 +1,75 @@
+#pragma once
+
+#include "IDocumentEngine.h"
+
+#include <list>
+#include <unordered_map>
+
+struct fz_context;
+struct fz_document;
+struct fz_display_list;
+
+namespace brink
+{
+
+class MuPdfEngine final : public IDocumentEngine
+{
+public:
+    static constexpr size_t kDefaultDisplayListBudgetBytes = 150ull * 1024ull * 1024ull; // 150 MB
+
+    explicit MuPdfEngine(size_t displayListBudgetBytes = kDefaultDisplayListBudgetBytes);
+    ~MuPdfEngine() override;
+
+    MuPdfEngine(const MuPdfEngine&) = delete;
+    MuPdfEngine& operator=(const MuPdfEngine&) = delete;
+
+    bool Open(const std::wstring& filePath, std::string& outError) override;
+    void Close() override;
+    bool IsOpen() const override;
+
+    uint32_t PageCount() const override;
+    PageSize GetPageSize(uint32_t pageIndex) const override;
+    const std::vector<PageSize>& GetAllPageSizes() const override;
+
+    bool RenderTile(
+        uint32_t pageIndex,
+        float scale,
+        int32_t originXPx,
+        int32_t originYPx,
+        uint32_t widthPx,
+        uint32_t heightPx,
+        PixelBuffer& outPixels) override;
+
+    bool RenderLowResPage(
+        uint32_t pageIndex,
+        uint32_t maxDimensionPx,
+        PixelBuffer& outPixels) override;
+
+    size_t DisplayListCacheBytes() const override;
+    void TrimDisplayListCache(size_t maxBytes) override;
+
+private:
+    struct CachedDisplayList
+    {
+        uint32_t pageIndex = 0;
+        fz_display_list* list = nullptr;
+        size_t estimatedBytes = 0;
+    };
+
+    fz_display_list* GetOrCreateDisplayList(uint32_t pageIndex);
+    void EvictToBudget(size_t maxBytes);
+    void ClearCache();
+
+    fz_context* m_ctx = nullptr;
+    fz_document* m_doc = nullptr;
+    std::vector<PageSize> m_pageSizes;
+
+    size_t m_budgetBytes = kDefaultDisplayListBudgetBytes;
+    size_t m_cachedBytes = 0;
+
+    // LRU list: front = most recently used, back = least recently used
+    std::list<CachedDisplayList> m_lruList;
+    std::unordered_map<uint32_t, std::list<CachedDisplayList>::iterator> m_lruMap;
+};
+
+} // namespace brink
