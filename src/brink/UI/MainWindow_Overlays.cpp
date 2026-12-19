@@ -14,7 +14,7 @@ using namespace ::brink::ui;
 namespace winrt::brink::implementation
 {
 
-void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, uint64_t existingId)
+void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, uint64_t existingId, float initialWidthPt)
 {
     CloseAllInlineOverlays(true);
     auto s = ActiveSession();
@@ -38,7 +38,8 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
     }
     else
     {
-        m_ftRect = { xPt, yPt, xPt + 200.0f, yPt + 38.0f };
+        const float initW = std::clamp(initialWidthPt, 72.0f, 700.0f);
+        m_ftRect = { xPt, yPt, xPt + initW, yPt + 38.0f };
         m_ftTextColor = kFreeTextPalette[0]; m_ftFontSizePt = 13.0f; m_ftBold = false; m_ftItalic = false;
     }
 
@@ -64,7 +65,7 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
     ctrl::Border moveHandle; moveHandle.Width(26); moveHandle.Height(26); moveHandle.CornerRadius({ 4, 4, 4, 4 });
     moveHandle.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
     moveHandle.Child(MakeIcon(L"\xE7C2", 12));
-    ctrl::ToolTipService::SetToolTip(moveHandle, winrt::box_value(L"Drag to move"));
+    ctrl::ToolTipService::SetToolTip(moveHandle, winrt::box_value(T(Str::DragToMove)));
     moveHandle.PointerPressed([this, moveHandle](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
         m_ftMoving = true; auto p = e.GetCurrentPoint(InlineOverlayCanvas()).Position();
         m_ftMoveStartX = p.X; m_ftMoveStartY = p.Y; m_ftMoveStartRect = m_ftRect;
@@ -87,33 +88,45 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
     auto addDiv = [&]() { ctrl::Border d; d.Width(1); d.Height(16); d.Margin({ 2, 0, 2, 0 }); d.Background(media::SolidColorBrush(barBorder)); bar.Children().Append(d); };
     addDiv();
 
-    // Compact color swatches
+    // Compact dead-centered color swatches (including White!)
+    const auto subtleDotBorder = dark ? winrt::Windows::UI::ColorHelper::FromArgb(75, 255, 255, 255)
+                                      : winrt::Windows::UI::ColorHelper::FromArgb(75, 0, 0, 0);
     auto swatchRings = std::make_shared<std::vector<ctrl::Border>>();
     for (size_t i = 0; i < kFreeTextPalette.size(); ++i)
     {
         const auto c = kFreeTextPalette[i];
-        ctrl::Border ring; ring.Width(22); ring.Height(22); ring.CornerRadius({ 11, 11, 11, 11 });
-        ring.Padding({ 2, 2, 2, 2 }); ring.BorderThickness({ 1.5, 1.5, 1.5, 1.5 });
+        ctrl::Border ring; ring.Width(24); ring.Height(24); ring.CornerRadius({ 12, 12, 12, 12 });
+        ring.Padding({ 2, 2, 2, 2 }); ring.BorderThickness({ 2, 2, 2, 2 });
+        ring.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+        ring.VerticalAlignment(xaml::VerticalAlignment::Center);
         ring.BorderBrush(media::SolidColorBrush(ColorNear(c, m_ftTextColor) ? accentCol : winrt::Microsoft::UI::Colors::Transparent()));
-        ctrl::Border dot; dot.Width(14); dot.Height(14); dot.CornerRadius({ 7, 7, 7, 7 });
+        ctrl::Border dot; dot.Width(16); dot.Height(16); dot.CornerRadius({ 8, 8, 8, 8 });
+        dot.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+        dot.VerticalAlignment(xaml::VerticalAlignment::Center);
         dot.Background(media::SolidColorBrush(ToWinUiColor(c, true)));
+        dot.BorderBrush(media::SolidColorBrush(subtleDotBorder));
+        dot.BorderThickness({ 1, 1, 1, 1 });
         ring.Child(dot); swatchRings->push_back(ring);
 
-        ctrl::Button sb; sb.Padding({ 0, 0, 0, 0 }); sb.MinWidth(0); sb.MinHeight(0);
+        ctrl::Button sb; sb.Width(24); sb.Height(24); sb.Padding({ 0, 0, 0, 0 }); sb.MinWidth(0); sb.MinHeight(0);
+        sb.HorizontalContentAlignment(xaml::HorizontalAlignment::Center);
+        sb.VerticalContentAlignment(xaml::VerticalAlignment::Center);
         sb.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
-        sb.BorderThickness({ 0, 0, 0, 0 }); sb.CornerRadius({ 11, 11, 11, 11 }); sb.Content(ring);
+        sb.BorderThickness({ 0, 0, 0, 0 }); sb.CornerRadius({ 12, 12, 12, 12 }); sb.Content(ring);
         sb.Click([this, c, i, swatchRings, accentCol](auto const&, auto const&) {
             m_ftTextColor = c;
             if (m_ftTextBox)
             {
                 auto br = media::SolidColorBrush(ToWinUiColor(c, true));
+                const bool isLightText = (c.r > 0.8f && c.g > 0.8f && c.b > 0.8f);
                 m_ftTextBox.Foreground(br);
                 auto rd = m_ftTextBox.Resources();
                 rd.Insert(winrt::box_value(L"TextControlForeground"), br);
                 rd.Insert(winrt::box_value(L"TextControlForegroundPointerOver"), br);
                 rd.Insert(winrt::box_value(L"TextControlForegroundFocused"), br);
-                m_ftTextBox.RequestedTheme(xaml::ElementTheme::Dark);
-                m_ftTextBox.RequestedTheme(xaml::ElementTheme::Light);
+                m_ftTextBox.RequestedTheme(isLightText ? xaml::ElementTheme::Light : xaml::ElementTheme::Dark);
+                m_ftTextBox.RequestedTheme(isLightText ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light);
+                m_ftTextBox.Focus(xaml::FocusState::Programmatic);
             }
             for (size_t k = 0; k < swatchRings->size(); ++k)
                 (*swatchRings)[k].BorderBrush(media::SolidColorBrush(k == i ? accentCol : winrt::Microsoft::UI::Colors::Transparent()));
@@ -123,37 +136,37 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
     addDiv();
 
     // Size A- / A+ + Bold & Italic ToggleButtons + Delete & Done Fluent icons
-    auto sizeDec = MakeIconBtn(L"\xE8E7", L"Decrease font size", [this]() { m_ftFontSizePt = std::max(8.0f, m_ftFontSizePt - 2.0f); RepositionActiveInlineOverlay(); }, 26, 26);
-    auto sizeInc = MakeIconBtn(L"\xE8E8", L"Increase font size", [this]() { m_ftFontSizePt = std::min(48.0f, m_ftFontSizePt + 2.0f); RepositionActiveInlineOverlay(); }, 26, 26);
+    auto sizeDec = MakeIconBtn(L"\xE8E7", T(Str::DecreaseFontSize), [this]() { m_ftFontSizePt = std::max(8.0f, m_ftFontSizePt - 2.0f); RepositionActiveInlineOverlay(); }, 26, 26);
+    auto sizeInc = MakeIconBtn(L"\xE8E8", T(Str::IncreaseFontSize), [this]() { m_ftFontSizePt = std::min(48.0f, m_ftFontSizePt + 2.0f); RepositionActiveInlineOverlay(); }, 26, 26);
     ctrl::Primitives::ToggleButton boldBtn; boldBtn.Width(26); boldBtn.Height(26); boldBtn.Padding({ 0, 0, 0, 0 });
     boldBtn.BorderThickness({ 0, 0, 0, 0 }); boldBtn.CornerRadius({ 4, 4, 4, 4 }); boldBtn.IsChecked(m_ftBold);
-    boldBtn.Content(MakeIcon(L"\xE8DD", 12)); ctrl::ToolTipService::SetToolTip(boldBtn, winrt::box_value(L"Bold"));
+    boldBtn.Content(MakeIcon(L"\xE8DD", 12)); ctrl::ToolTipService::SetToolTip(boldBtn, winrt::box_value(T(Str::Bold)));
     boldBtn.Click([this, boldBtn](auto const&, auto const&) {
         m_ftBold = boldBtn.IsChecked().GetBoolean();
-        if (m_ftTextBox) m_ftTextBox.FontWeight(m_ftBold ? winrt::Microsoft::UI::Text::FontWeights::Bold() : winrt::Microsoft::UI::Text::FontWeights::Normal());
+        if (m_ftTextBox) { m_ftTextBox.FontWeight(m_ftBold ? winrt::Microsoft::UI::Text::FontWeights::Bold() : winrt::Microsoft::UI::Text::FontWeights::Normal()); m_ftTextBox.Focus(xaml::FocusState::Programmatic); }
     });
     ctrl::Primitives::ToggleButton italBtn; italBtn.Width(26); italBtn.Height(26); italBtn.Padding({ 0, 0, 0, 0 });
     italBtn.BorderThickness({ 0, 0, 0, 0 }); italBtn.CornerRadius({ 4, 4, 4, 4 }); italBtn.IsChecked(m_ftItalic);
-    italBtn.Content(MakeIcon(L"\xE8DB", 12)); ctrl::ToolTipService::SetToolTip(italBtn, winrt::box_value(L"Italic"));
+    italBtn.Content(MakeIcon(L"\xE8DB", 12)); ctrl::ToolTipService::SetToolTip(italBtn, winrt::box_value(T(Str::Italic)));
     italBtn.Click([this, italBtn](auto const&, auto const&) {
         m_ftItalic = italBtn.IsChecked().GetBoolean();
-        if (m_ftTextBox) m_ftTextBox.FontStyle(m_ftItalic ? winrt::Windows::UI::Text::FontStyle::Italic : winrt::Windows::UI::Text::FontStyle::Normal);
+        if (m_ftTextBox) { m_ftTextBox.FontStyle(m_ftItalic ? winrt::Windows::UI::Text::FontStyle::Italic : winrt::Windows::UI::Text::FontStyle::Normal); m_ftTextBox.Focus(xaml::FocusState::Programmatic); }
     });
     bar.Children().Append(sizeDec); bar.Children().Append(sizeInc); bar.Children().Append(boldBtn); bar.Children().Append(italBtn);
     addDiv();
 
-    auto delBtn = MakeIconBtn(L"\xE74D", L"Delete text box", [this]() {
+    auto delBtn = MakeIconBtn(L"\xE74D", T(Str::DeleteTextBox), [this]() {
         const uint64_t id = m_ftExistingId;
         CommitFreeTextEditor(false);
         if (id != 0) if (auto ses = ActiveSession(); ses && ses->annotations && ses->annotations->RemoveFreeText(id))
         { UpdateTabHeader(ses); RefreshToolbarUi(); RequestRender(); }
     }, 26, 26);
-    auto okBtn = MakeIconBtn(L"\xE73E", L"Done", [this]() { CommitFreeTextEditor(true); }, 26, 26);
+    auto okBtn = MakeIconBtn(L"\xE73E", T(Str::Done), [this]() { CommitFreeTextEditor(true); }, 26, 26);
     bar.Children().Append(delBtn); bar.Children().Append(okBtn);
     mini.Child(bar);
     m_ftMiniBar = mini;
 
-    // 2. Truly transparent TextBox with subtle dashed outline (NO dark opaque background!)
+    // 2. Truly transparent auto-growing TextBox with dashed outline + live right-edge width resize grip!
     ctrl::Grid boxWrap;
     shapes::Rectangle dashedBorder;
     dashedBorder.RadiusX(3); dashedBorder.RadiusY(3);
@@ -166,9 +179,11 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
 
     ctrl::TextBox tb;
     if (auto st = xaml::Application::Current().Resources().TryLookup(winrt::box_value(L"TransparentInlineTextBoxStyle")).try_as<xaml::Style>()) tb.Style(st);
-    tb.RequestedTheme(xaml::ElementTheme::Light); // Paper is light by default; keep text black regardless of Dark Mode!
+    const bool isLightText = (m_ftTextColor.r > 0.8f && m_ftTextColor.g > 0.8f && m_ftTextColor.b > 0.8f);
+    tb.RequestedTheme(isLightText ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light);
     tb.AcceptsReturn(true); tb.TextWrapping(xaml::TextWrapping::Wrap);
-    tb.PlaceholderText(L"Type text…");
+    tb.Margin({ 0, 0, 8, 0 });
+    tb.PlaceholderText(T(Str::TypeTextPlaceholder));
     tb.Text(initText);
     {
         auto fg = media::SolidColorBrush(ToWinUiColor(m_ftTextColor, true));
@@ -177,16 +192,60 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
         rd.Insert(winrt::box_value(L"TextControlForeground"), fg);
         rd.Insert(winrt::box_value(L"TextControlForegroundPointerOver"), fg);
         rd.Insert(winrt::box_value(L"TextControlForegroundFocused"), fg);
-        rd.Insert(winrt::box_value(L"TextControlPlaceholderForeground"), media::SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(140, 90, 90, 96)));
+        rd.Insert(winrt::box_value(L"TextControlPlaceholderForeground"), media::SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(140, 120, 120, 128)));
     }
     tb.FontWeight(m_ftBold ? winrt::Microsoft::UI::Text::FontWeights::Bold() : winrt::Microsoft::UI::Text::FontWeights::Normal());
     tb.FontStyle(m_ftItalic ? winrt::Windows::UI::Text::FontStyle::Italic : winrt::Windows::UI::Text::FontStyle::Normal());
     tb.KeyDown([this](auto const&, xaml::Input::KeyRoutedEventArgs const& e) {
         if (e.Key() == winrt::Windows::System::VirtualKey::Escape) { CommitFreeTextEditor(false); e.Handled(true); }
     });
+    tb.Loaded([tb](auto const&, auto const&) {
+        tb.Focus(xaml::FocusState::Programmatic);
+        tb.SelectionStart(static_cast<int32_t>(tb.Text().size()));
+    });
+
+    // Right-edge width resize handle (adjustable after placement!)
+    ctrl::Border resizeGrip;
+    resizeGrip.Width(10);
+    resizeGrip.HorizontalAlignment(xaml::HorizontalAlignment::Right);
+    resizeGrip.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    resizeGrip.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
+    SetElementCursor(resizeGrip, winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeWestEast);
+    ctrl::ToolTipService::SetToolTip(resizeGrip, winrt::box_value(T(Str::DragToResizeWidth)));
+
+    ctrl::Border gripPill;
+    gripPill.Width(3); gripPill.Height(18); gripPill.CornerRadius({ 1.5, 1.5, 1.5, 1.5 });
+    gripPill.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    gripPill.VerticalAlignment(xaml::VerticalAlignment::Center);
+    gripPill.Background(media::SolidColorBrush(accentCol));
+    resizeGrip.Child(gripPill);
+
+    resizeGrip.PointerPressed([this, resizeGrip](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        m_ftResizing = true;
+        m_ftResizeStartX = e.GetCurrentPoint(InlineOverlayCanvas()).Position().X;
+        m_ftResizeStartW = m_ftRect.Width();
+        resizeGrip.CapturePointer(e.Pointer());
+        e.Handled(true);
+    });
+    resizeGrip.PointerMoved([this](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (!m_ftResizing || !m_viewport) return;
+        const float z = std::max(0.05f, m_viewport->State().zoom);
+        const double dxPt = (e.GetCurrentPoint(InlineOverlayCanvas()).Position().X - m_ftResizeStartX) / z;
+        const float newW = static_cast<float>(std::clamp(m_ftResizeStartW + dxPt, 72.0, 700.0));
+        m_ftRect.x1 = m_ftRect.x0 + newW;
+        RepositionActiveInlineOverlay();
+        e.Handled(true);
+    });
+    resizeGrip.PointerReleased([this, resizeGrip](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        m_ftResizing = false;
+        resizeGrip.ReleasePointerCapture(e.Pointer());
+        if (m_ftTextBox) m_ftTextBox.Focus(xaml::FocusState::Programmatic);
+        e.Handled(true);
+    });
 
     boxWrap.Children().Append(dashedBorder);
     boxWrap.Children().Append(tb);
+    boxWrap.Children().Append(resizeGrip);
     m_ftTextBox = tb;
     m_ftContainer = boxWrap;
 
@@ -195,16 +254,27 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
     InlineOverlayCanvas().Visibility(xaml::Visibility::Visible);
     RepositionActiveInlineOverlay();
     tb.Focus(xaml::FocusState::Programmatic);
+    if (m_dispatcher)
+        m_dispatcher.TryEnqueue([tb]() { try { tb.Focus(xaml::FocusState::Programmatic); tb.SelectionStart(static_cast<int32_t>(tb.Text().size())); } catch (...) {} });
 }
 
 void MainWindow::CommitFreeTextEditor(bool saveChanges)
 {
     if (!m_editingFreeText) return;
     const std::string text = m_ftTextBox ? ::brink::WideToUtf8(m_ftTextBox.Text().c_str()) : "";
+    // Capture actual auto-grown wrapped height & width BEFORE removing from visual tree so long text is NEVER clipped!
+    if (m_ftContainer && m_viewport)
+    {
+        const float z = std::max(0.05f, m_viewport->State().zoom);
+        const double actH = m_ftContainer.ActualHeight();
+        const double actW = m_ftContainer.ActualWidth();
+        if (actW > 20.0) m_ftRect.x1 = m_ftRect.x0 + std::max(60.0f, static_cast<float>(actW / z));
+        if (actH > 12.0) m_ftRect.y1 = m_ftRect.y0 + std::max(24.0f, static_cast<float>(actH / z) + 6.0f);
+    }
     if (m_ftContainer) { uint32_t i = 0; if (InlineOverlayCanvas().Children().IndexOf(m_ftContainer, i)) InlineOverlayCanvas().Children().RemoveAt(i); }
     if (m_ftMiniBar)   { uint32_t i = 0; if (InlineOverlayCanvas().Children().IndexOf(m_ftMiniBar, i)) InlineOverlayCanvas().Children().RemoveAt(i); }
     m_ftContainer = nullptr; m_ftMiniBar = nullptr; m_ftTextBox = nullptr;
-    m_editingFreeText = false; m_ftMoving = false;
+    m_editingFreeText = false; m_ftMoving = false; m_ftResizing = false;
     m_renderer->SetEditingFreeTextId(0);
     if (InlineOverlayCanvas().Children().Size() == 0) InlineOverlayCanvas().Visibility(xaml::Visibility::Collapsed);
 

@@ -135,13 +135,13 @@
                                         <MenuFlyoutItem Text="200%" Tag="2.0" Click="OnZoomPresetClicked" />
                                         <MenuFlyoutItem Text="300%" Tag="3.0" Click="OnZoomPresetClicked" />
                                         <MenuFlyoutSeparator />
-                                        <MenuFlyoutItem Text="Fit to width" Click="OnFitWidthClicked">
+                                        <MenuFlyoutItem x:Name="ZoomFitWidthItem" Text="Fit to width" Click="OnFitWidthClicked">
                                             <MenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE9A6;" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
-                                        <MenuFlyoutItem Text="Fit to page" Click="OnFitPageClicked">
+                                        <MenuFlyoutItem x:Name="ZoomFitPageItem" Text="Fit to page" Click="OnFitPageClicked">
                                             <MenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE740;" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
-                                        <MenuFlyoutItem Text="Actual size" Tag="1.0" Click="OnZoomPresetClicked">
+                                        <MenuFlyoutItem x:Name="ZoomActualSizeItem" Text="Actual size" Tag="1.0" Click="OnZoomPresetClicked">
                                             <MenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8A5;" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
                                     </MenuFlyout>
@@ -173,14 +173,14 @@
                                             <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE89A;" /></ToggleMenuFlyoutItem.Icon>
                                         </ToggleMenuFlyoutItem>
                                         <MenuFlyoutSeparator />
-                                        <MenuFlyoutItem Text="Fit to width" Click="OnFitWidthClicked">
+                                        <MenuFlyoutItem x:Name="LayoutFitWidthItem" Text="Fit to width" Click="OnFitWidthClicked">
                                             <MenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE9A6;" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
-                                        <MenuFlyoutItem Text="Fit to page" Click="OnFitPageClicked">
+                                        <MenuFlyoutItem x:Name="LayoutFitPageItem" Text="Fit to page" Click="OnFitPageClicked">
                                             <MenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE740;" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
                                         <MenuFlyoutSeparator />
-                                        <MenuFlyoutItem Text="Full screen (F11)" Click="OnFullScreenClicked">
+                                        <MenuFlyoutItem x:Name="LayoutFullScreenItem" Text="Full screen (F11)" Click="OnFullScreenClicked">
                                             <MenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE740;" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
                                     </MenuFlyout>
@@ -249,7 +249,7 @@
                                 <ToggleButton x:Name="PenToolButton" Style="{StaticResource ModeToolbarToggleButtonStyle}" Height="32" Width="34" Padding="0" CornerRadius="4,0,0,4"
                                               ToolTipService.ToolTip="Pen (P)" Click="OnToolSelected">
                                     <Grid Width="20" Height="22">
-                                        <Path x:Name="PenNibFillPath" Fill="#1A1A1F" Data="M 7.2,10.5 L 12.8,10.5 L 10,15.2 Z" />
+                                        <Ellipse x:Name="PenNibFillEllipse" Width="4.5" Height="4.5" Fill="#1A1A1F" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,4.5,0,0" />
                                         <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xED64;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" />
                                         <Border x:Name="PenColorBar" Width="14" Height="2.5" CornerRadius="1.25" Background="#1A1A1F" VerticalAlignment="Bottom" HorizontalAlignment="Center" />
                                     </Grid>
@@ -292,10 +292,10 @@
                                                 <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xED61;" /></ToggleMenuFlyoutItem.Icon>
                                             </ToggleMenuFlyoutItem>
                                             <MenuFlyoutSeparator />
-                                            <MenuFlyoutItem Text="Erase all ink on page" Click="OnClearPageInkClicked">
+                                            <MenuFlyoutItem x:Name="ErasePageInkMenuItem" Text="Erase all ink on page" Click="OnClearPageInkClicked">
                                                 <MenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xED62;" /></MenuFlyoutItem.Icon>
                                             </MenuFlyoutItem>
-                                            <MenuFlyoutItem Text="Erase all ink in document" Click="OnClearAllInkClicked">
+                                            <MenuFlyoutItem x:Name="EraseAllInkMenuItem" Text="Erase all ink in document" Click="OnClearAllInkClicked">
                                                 <MenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xED62;" /></MenuFlyoutItem.Icon>
                                             </MenuFlyoutItem>
                                         </MenuFlyout>
@@ -381,7 +381,7 @@
                                     ToolTipService.ToolTip="Voice &amp; speed" Click="OnOpenVoiceOptionsClicked">
                                 <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                     <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE7F6;" FontSize="16" />
-                                    <TextBlock Text="Voice" FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="ReadAloudVoiceText" Text="Voice" FontSize="12" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                         </StackPanel>
@@ -420,13 +420,19 @@
                             <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE712;" FontSize="16" />
                             <Button.Flyout>
                                 <MenuFlyout x:Name="OptionsFlyout" Placement="BottomEdgeAlignedRight">
-                                    <MenuFlyoutSubItem Text="Theme">
+                                    <MenuFlyoutSubItem x:Name="ThemeMenuSubItem" Text="Theme">
                                         <MenuFlyoutSubItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE790;" /></MenuFlyoutSubItem.Icon>
                                         <RadioMenuFlyoutItem x:Name="ThemeSystemItem" GroupName="AppThemeGroup" Text="System" IsChecked="True" Click="OnThemeOptionClicked" />
                                         <RadioMenuFlyoutItem x:Name="ThemeLightItem" GroupName="AppThemeGroup" Text="Light" Click="OnThemeOptionClicked" />
                                         <RadioMenuFlyoutItem x:Name="ThemeDarkItem" GroupName="AppThemeGroup" Text="Dark" Click="OnThemeOptionClicked" />
                                         <MenuFlyoutSeparator />
                                         <ToggleMenuFlyoutItem x:Name="InvertPaperItem" Text="Invert" Click="OnDarkPaperToggled" />
+                                    </MenuFlyoutSubItem>
+                                    <MenuFlyoutSubItem x:Name="LanguageMenuSubItem" Text="Language">
+                                        <MenuFlyoutSubItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE774;" /></MenuFlyoutSubItem.Icon>
+                                        <RadioMenuFlyoutItem x:Name="LangSystemItem" GroupName="AppLangGroup" Text="System" IsChecked="True" Click="OnLanguageOptionClicked" />
+                                        <RadioMenuFlyoutItem x:Name="LangEnglishItem" GroupName="AppLangGroup" Text="English" Click="OnLanguageOptionClicked" />
+                                        <RadioMenuFlyoutItem x:Name="LangTurkishItem" GroupName="AppLangGroup" Text="Türkçe" Click="OnLanguageOptionClicked" />
                                     </MenuFlyoutSubItem>
                                     <MenuFlyoutSeparator />
                                     <MenuFlyoutItem x:Name="OptionsOpenBtn" Text="Open" KeyboardAcceleratorTextOverride="Ctrl+O" Click="OnOpenClicked">
@@ -534,14 +540,14 @@
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="14" HorizontalAlignment="Center">
                                 <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8E5;" FontSize="26" Opacity="0.55" HorizontalAlignment="Center" />
-                                <TextBlock Text="Drop a PDF here or open a file" FontSize="13" Opacity="0.65" HorizontalAlignment="Center" />
-                                <Button Content="Open PDF" Style="{StaticResource AccentButtonStyle}" Padding="20,7"
+                                <TextBlock x:Name="EmptyStatePromptText" Text="Drop a PDF here or open a file" FontSize="13" Opacity="0.65" HorizontalAlignment="Center" />
+                                <Button x:Name="EmptyStateOpenButton" Content="Open PDF" Style="{StaticResource AccentButtonStyle}" Padding="20,7"
                                         HorizontalAlignment="Center" Click="OnOpenClicked" />
                             </StackPanel>
                         </Border>
 
                         <StackPanel x:Name="RecentFilesSection" Spacing="10" Visibility="Collapsed">
-                            <TextBlock Text="Recent" FontSize="12" FontWeight="SemiBold" Opacity="0.65" />
+                            <TextBlock x:Name="RecentFilesHeaderText" Text="Recent" FontSize="12" FontWeight="SemiBold" Opacity="0.65" />
                             <VariableSizedWrapGrid x:Name="RecentFilesGrid" Orientation="Horizontal" ItemWidth="256" ItemHeight="84" />
                         </StackPanel>
                     </StackPanel>

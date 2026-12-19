@@ -306,11 +306,20 @@ void MainWindow::OnCanvasPointerPressed(winrt::Windows::Foundation::IInspectable
         return;
     }
 
-    // 5. TextBox & StickyNote tools
+    // 5. TextBox (supports click for default width OR click-and-drag to choose custom width before placement!) & StickyNote
     if (m_toolSettings.activeTool == ::brink::InkTool::TextBox)
     {
-        const auto existing = s->annotations->HitTestFreeText(pi, px, py, 4.0f);
-        OpenFreeTextEditor(pi, px, py, existing.value_or(0));
+        if (const auto existing = s->annotations->HitTestFreeText(pi, px, py, 4.0f))
+        {
+            OpenFreeTextEditor(pi, px, py, *existing);
+            args.Handled(true);
+            return;
+        }
+        m_placingFreeText = true;
+        m_ftDragPage = pi;
+        m_ftDragStartXPt = px;
+        m_ftDragStartYPt = py;
+        DocumentCanvas().CapturePointer(args.Pointer());
         args.Handled(true);
         return;
     }
@@ -424,6 +433,41 @@ void MainWindow::OnCanvasPointerMoved(winrt::Windows::Foundation::IInspectable c
         }
         args.Handled(true); return;
     }
+    if (m_placingFreeText && m_renderer && m_viewport)
+    {
+        float px = 0, py = 0;
+        if (m_renderer->CanvasDipToPagePt(m_ftDragPage, pt.Position().X, pt.Position().Y, m_viewport->State(), px, py))
+        {
+            const float x0 = std::min(m_ftDragStartXPt, px);
+            const float wPt = std::abs(px - m_ftDragStartXPt);
+            if (wPt >= 16.0f)
+            {
+                if (!m_ftDragPreview)
+                {
+                    ctrl::Border b;
+                    b.CornerRadius({ 3, 3, 3, 3 });
+                    b.BorderThickness({ 1.5, 1.5, 1.5, 1.5 });
+                    b.BorderBrush(media::SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(220, 0x00, 0x78, 0xD4)));
+                    b.Background(media::SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(24, 0x00, 0x78, 0xD4)));
+                    b.IsHitTestVisible(false);
+                    m_ftDragPreview = b;
+                    InlineOverlayCanvas().Children().Append(b);
+                    InlineOverlayCanvas().Visibility(xaml::Visibility::Visible);
+                }
+                float pL = 0, pT = 0, pW = 0, pH = 0;
+                const auto& vp = m_viewport->State();
+                if (m_renderer->PageRectDip(m_ftDragPage, vp, pL, pT, pW, pH))
+                {
+                    const float z = std::max(0.05f, vp.zoom);
+                    m_ftDragPreview.Width(std::max(36.0, double(wPt) * z));
+                    m_ftDragPreview.Height(std::max(30.0, 38.0 * z));
+                    ctrl::Canvas::SetLeft(m_ftDragPreview, pL + x0 * z);
+                    ctrl::Canvas::SetTop(m_ftDragPreview, pT + m_ftDragStartYPt * z);
+                }
+            }
+        }
+        args.Handled(true); return;
+    }
     if (m_drawingShape && m_renderer && m_viewport)
     {
         float px = 0, py = 0;
@@ -504,6 +548,27 @@ void MainWindow::OnCanvasPointerReleased(winrt::Windows::Foundation::IInspectabl
         RequestRender();
         args.Handled(true); return;
     }
+    if (m_placingFreeText)
+    {
+        m_placingFreeText = false;
+        DocumentCanvas().ReleasePointerCapture(args.Pointer());
+        if (m_ftDragPreview)
+        {
+            uint32_t idx = 0;
+            if (InlineOverlayCanvas().Children().IndexOf(m_ftDragPreview, idx)) InlineOverlayCanvas().Children().RemoveAt(idx);
+            m_ftDragPreview = nullptr;
+            if (InlineOverlayCanvas().Children().Size() == 0) InlineOverlayCanvas().Visibility(xaml::Visibility::Collapsed);
+        }
+        float px = m_ftDragStartXPt, py = m_ftDragStartYPt;
+        const auto pt = args.GetCurrentPoint(DocumentCanvas());
+        if (m_renderer && m_viewport)
+            m_renderer->CanvasDipToPagePt(m_ftDragPage, pt.Position().X, pt.Position().Y, m_viewport->State(), px, py);
+        const float draggedW = std::abs(px - m_ftDragStartXPt);
+        const float startX = (draggedW >= 36.0f) ? std::min(m_ftDragStartXPt, px) : m_ftDragStartXPt;
+        const float widthPt = (draggedW >= 36.0f) ? std::clamp(draggedW, 72.0f, 700.0f) : 200.0f;
+        OpenFreeTextEditor(m_ftDragPage, startX, m_ftDragStartYPt, 0, widthPt);
+        args.Handled(true); return;
+    }
     if (m_drawingShape)
     {
         m_drawingShape = false;
@@ -574,6 +639,17 @@ void MainWindow::OnCanvasPointerCaptureLost(winrt::Windows::Foundation::IInspect
 {
     if (m_inkInput) m_inkInput->HandleUiPointerCaptureLost(args);
     m_middlePanning = false; m_shapeDragHandle = -1;
+    if (m_placingFreeText)
+    {
+        m_placingFreeText = false;
+        if (m_ftDragPreview)
+        {
+            uint32_t idx = 0;
+            if (InlineOverlayCanvas().Children().IndexOf(m_ftDragPreview, idx)) InlineOverlayCanvas().Children().RemoveAt(idx);
+            m_ftDragPreview = nullptr;
+            if (InlineOverlayCanvas().Children().Size() == 0) InlineOverlayCanvas().Visibility(xaml::Visibility::Collapsed);
+        }
+    }
     if (m_drawingShape) { m_drawingShape = false; m_renderer->SetPreviewShape(false, {}); RequestRender(); }
     if (m_selectingText) { m_selectingText = false; m_selDragStarted = false; m_smartHighlighting = false; m_renderer->ClearPreviewHighlightQuads(); RequestRender(); }
 }
@@ -586,8 +662,22 @@ void MainWindow::OnCanvasPointerWheelChanged(winrt::Windows::Foundation::IInspec
 void MainWindow::OnCanvasRightTapped(winrt::Windows::Foundation::IInspectable const&, xaml::Input::RightTappedRoutedEventArgs const& e)
 {
     auto s = ActiveSession();
+    const auto pt = e.GetPosition(DocumentCanvas());
     const bool hasSel = (s && s->selection.valid && !s->selection.text.empty());
-    ShowCanvasContextMenu(e.GetPosition(DocumentCanvas()), hasSel);
+    std::string linkUri;
+    if (s && s->isOpen && m_renderer && m_viewport)
+    {
+        uint32_t pi = 0; float px = 0, py = 0;
+        if (m_renderer->HitTestPage(pt.X, pt.Y, m_viewport->State(), pi, px, py))
+        {
+            if (auto it = s->textPages.find(pi); it != s->textPages.end())
+            {
+                if (const auto* lnk = HitTestPageLink(it->second, px, py); lnk && !lnk->uri.empty())
+                    linkUri = lnk->uri;
+            }
+        }
+    }
+    ShowCanvasContextMenu(pt, hasSel, std::move(linkUri));
     e.Handled(true);
 }
 
@@ -684,7 +774,7 @@ void MainWindow::OnRootKeyDown(winrt::Windows::Foundation::IInspectable const&, 
         return;
     }
 
-    if (typing || m_organizerOpen || m_ocrActive) return;
+    if (typing || m_editingFreeText || m_editingNote || m_editingForm || m_organizerOpen || m_ocrActive) return;
     // Do not steal arrow keys when a MenuFlyout / Flyout / ContentDialog popup is open!
     if (auto xr = RootGrid().XamlRoot())
     {

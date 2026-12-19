@@ -29,6 +29,8 @@ MainWindow::MainWindow()
     m_toolSettings = m_appState.toolPresets;
     m_toolSettings.activeTool = ::brink::InkTool::Pan;
     m_themeMode = m_appState.themeMode;
+    m_language = m_appState.language;
+    ::brink::ui::L10n::SetLanguage(m_language);
     m_darkPaperInDarkMode = m_appState.darkPaperInDarkMode;
     m_verticalTabs = m_appState.verticalTabs;
 
@@ -96,6 +98,7 @@ MainWindow::MainWindow()
     PopulateRecentFilesUi(true);
     ApplyVerticalTabsMode(m_verticalTabs, false); // Start collapsed on launch even when vertical tabs are enabled!
     ApplyDarkPaperState();
+    ApplyLocalization();
     RefreshToolbarUi();
 }
 
@@ -270,6 +273,7 @@ void MainWindow::CaptureAndSaveAppState()
     }
     m_appState.toolPresets = m_toolSettings;
     m_appState.themeMode = m_themeMode;
+    m_appState.language = m_language;
     m_appState.darkPaperInDarkMode = m_darkPaperInDarkMode;
     m_appState.verticalTabs = m_verticalTabs;
     ::brink::AppStateStore::Save(m_statePath, m_appState);
@@ -391,7 +395,7 @@ void MainWindow::UpdateStatusText()
     const uint32_t total = m_renderer->PageCount();
     const int pct = static_cast<int>(std::lround((vp.zoom / 1.333333f) * 100.0f));
     if (PageJumpBox().FocusState() == xaml::FocusState::Unfocused) PageJumpBox().Text(std::to_wstring(cur + 1));
-    PageCountText().Text(L"of " + std::to_wstring(total));
+    PageCountText().Text(std::wstring(::brink::ui::T(::brink::ui::Str::OfTotalFormat)) + std::to_wstring(total));
     ZoomPercentText().Text(std::to_wstring(pct) + L"%");
 
     std::wstring title = s->displayTitle;

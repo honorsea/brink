@@ -36,6 +36,13 @@ enum class AppThemeMode : uint8_t
     Dark = 2
 };
 
+enum class AppLanguage : uint8_t
+{
+    System = 0,
+    English = 1,
+    Turkish = 2
+};
+
 struct RecentFileMeta
 {
     std::wstring filePath;
@@ -51,6 +58,7 @@ struct PersistedAppState
     ReadingLayoutMode defaultLayout = ReadingLayoutMode::Continuous;
     bool defaultTwoPageCoverOffset = true;
     AppThemeMode themeMode = AppThemeMode::System;
+    AppLanguage language = AppLanguage::System;
     bool darkPaperInDarkMode = false;
     bool verticalTabs = false;
     std::vector<std::wstring> recentFiles;

@@ -409,6 +409,9 @@ void MainWindow::RefreshToolbarUi()
     ThemeLightItem().IsChecked(m_themeMode == ::brink::AppThemeMode::Light);
     ThemeDarkItem().IsChecked(m_themeMode == ::brink::AppThemeMode::Dark);
     InvertPaperItem().IsChecked(m_darkPaperInDarkMode);
+    LangSystemItem().IsChecked(m_language == ::brink::AppLanguage::System);
+    LangEnglishItem().IsChecked(m_language == ::brink::AppLanguage::English);
+    LangTurkishItem().IsChecked(m_language == ::brink::AppLanguage::Turkish);
 
     // Markup tool buttons + persisted eraser icon/state
     const auto t = m_toolSettings.activeTool;
@@ -426,7 +429,7 @@ void MainWindow::RefreshToolbarUi()
     PrecisionEraserMenuItem().IsChecked(m_toolSettings.usePrecisionEraser);
 
     auto penBrush = media::SolidColorBrush(ToWinUiColor(m_toolSettings.penColor, true));
-    PenNibFillPath().Fill(penBrush);
+    PenNibFillEllipse().Fill(penBrush);
     PenColorBar().Background(penBrush);
     auto hlBrush = media::SolidColorBrush(ToWinUiColor(m_toolSettings.highlighterColor, true));
     HighlighterFillIcon().Foreground(hlBrush);
@@ -440,37 +443,46 @@ void MainWindow::RefreshToolbarUi()
 void MainWindow::ShowTitleBarContextMenu(winrt::Windows::Foundation::Point pt)
 {
     ctrl::MenuFlyout menu;
-    AddMenuItem(menu, L"New tab", L"\xE710", [this]() { CreateSession(true); });
-    AddMenuItem(menu, L"Reopen closed tab", L"\xE7A7", [this]() { ReopenClosedTab(); }, !m_closedTabPaths.empty());
+    AddMenuItem(menu, T(Str::NewTab), L"\xE710", [this]() { CreateSession(true); });
+    AddMenuItem(menu, T(Str::ReopenClosedTab), L"\xE7A7", [this]() { ReopenClosedTab(); }, !m_closedTabPaths.empty());
     menu.Items().Append(ctrl::MenuFlyoutSeparator{});
-    AddMenuItem(menu, m_verticalTabs ? L"Turn off vertical tabs" : L"Turn on vertical tabs", L"\xE8A0",
+    AddMenuItem(menu, m_verticalTabs ? T(Str::TurnOffVerticalTabs) : T(Str::TurnOnVerticalTabs), L"\xE8A0",
         [this]() { ApplyVerticalTabsMode(!m_verticalTabs, !m_verticalTabs); });
-    AddMenuItem(menu, m_splitOpen ? L"Close split screen" : L"Open in split screen", L"\xE89A",
+    AddMenuItem(menu, m_splitOpen ? T(Str::CloseSplitScreen) : T(Str::OpenInSplitScreen), L"\xE89A",
         [this]() { if (m_splitOpen) CloseSplitView(); else OpenSplitView(); });
     if (m_sessions.size() > 1)
-        AddMenuItem(menu, L"Move tab to new window", L"\xE8A7", [this]() { TearOutSessionToNewWindow(m_activeSessionId); });
+        AddMenuItem(menu, T(Str::MoveTabNewWindow), L"\xE8A7", [this]() { TearOutSessionToNewWindow(m_activeSessionId); });
     menu.Items().Append(ctrl::MenuFlyoutSeparator{});
-    AddMenuItem(menu, L"Close tab", L"\xE711", [this]() { RequestCloseSession(m_activeSessionId); });
+    AddMenuItem(menu, T(Str::CloseTab), L"\xE711", [this]() { RequestCloseSession(m_activeSessionId); });
     ApplyThemeToFlyout(menu);
     ctrl::Primitives::FlyoutShowOptions opts; opts.Position(pt);
     menu.ShowAt(RootGrid(), opts);
 }
 
-void MainWindow::ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, bool hasSelection)
+void MainWindow::ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, bool hasSelection, std::string linkUri)
 {
     auto s = ActiveSession();
     if (!s || !s->isOpen) return;
     ctrl::MenuFlyout menu;
+    if (!linkUri.empty())
+    {
+        AddMenuItem(menu, T(Str::CopyLink), L"\xE71B", [uri = std::move(linkUri)]() {
+            winrt::Windows::ApplicationModel::DataTransfer::DataPackage dp;
+            dp.SetText(::brink::Utf8ToWide(uri));
+            winrt::Windows::ApplicationModel::DataTransfer::Clipboard::SetContent(dp);
+        });
+        menu.Items().Append(ctrl::MenuFlyoutSeparator{});
+    }
     if (hasSelection)
     {
-        AddMenuItem(menu, L"Copy", L"\xE8C8", [this]() { CopySelectionToClipboard(false); });
-        AddMenuItem(menu, L"Copy as plain text", L"\xE8D2", [this]() { CopySelectionToClipboard(true); });
-        AddMenuItem(menu, L"Highlight", L"\xE7E6", [this]() { CommitSmartHighlightFromSelection(); });
-        AddMenuItem(menu, L"Search in document", L"\xE721", [this, txt = s->selection.text]() {
+        AddMenuItem(menu, T(Str::Copy), L"\xE8C8", [this]() { CopySelectionToClipboard(false); });
+        AddMenuItem(menu, T(Str::CopyPlainText), L"\xE8D2", [this]() { CopySelectionToClipboard(true); });
+        AddMenuItem(menu, T(Str::Highlight), L"\xE7E6", [this]() { CommitSmartHighlightFromSelection(); });
+        AddMenuItem(menu, T(Str::SearchInDocument), L"\xE721", [this, txt = s->selection.text]() {
             SetSidebarVisible(true, ::brink::SidebarTab::Search);
             if (m_searchInputBox) { m_searchInputBox.Text(::brink::Utf8ToWide(txt)); TriggerSearchFromInput(); }
         });
-        AddMenuItem(menu, L"Read aloud from here", L"\xE767", [this, p = s->selection.pageIndex, c = s->selection.startChar]() {
+        AddMenuItem(menu, T(Str::ReadAloudFromHere), L"\xE767", [this, p = s->selection.pageIndex, c = s->selection.startChar]() {
             StartReadAloud(p, c);
         });
     }
@@ -478,15 +490,15 @@ void MainWindow::ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, boo
     {
         uint32_t pi = 0; float px = 0, py = 0;
         const bool hit = m_renderer->HitTestPage(pt.X, pt.Y, m_viewport->State(), pi, px, py);
-        AddMenuItem(menu, L"Add text box", L"\xF683", [this, pi, px, py]() { OpenFreeTextEditor(pi, px, py, 0); }, hit);
-        AddMenuItem(menu, L"Add sticky note", L"\xE70B", [this, pi, px, py]() { OpenStickyNotePopup(pi, px, py, 0); }, hit);
+        AddMenuItem(menu, T(Str::AddTextBox), L"\xF683", [this, pi, px, py]() { OpenFreeTextEditor(pi, px, py, 0); }, hit);
+        AddMenuItem(menu, T(Str::AddStickyNote), L"\xE70B", [this, pi, px, py]() { OpenStickyNotePopup(pi, px, py, 0); }, hit);
         menu.Items().Append(ctrl::MenuFlyoutSeparator{});
-        AddMenuItem(menu, L"Rotate clockwise", L"\xE7AD", [this]() { OnRotateCurrentPageCwClicked(nullptr, nullptr); });
-        AddMenuItem(menu, L"Zoom in", L"\xE710", [this]() { OnZoomInClicked(nullptr, nullptr); });
-        AddMenuItem(menu, L"Zoom out", L"\xE738", [this]() { OnZoomOutClicked(nullptr, nullptr); });
-        AddMenuItem(menu, L"Fit to page", L"\xE740", [this]() { OnFitPageClicked(nullptr, nullptr); });
+        AddMenuItem(menu, T(Str::RotateClockwise), L"\xE7AD", [this]() { OnRotateCurrentPageCwClicked(nullptr, nullptr); });
+        AddMenuItem(menu, T(Str::ZoomIn), L"\xE710", [this]() { OnZoomInClicked(nullptr, nullptr); });
+        AddMenuItem(menu, T(Str::ZoomOut), L"\xE738", [this]() { OnZoomOutClicked(nullptr, nullptr); });
+        AddMenuItem(menu, T(Str::FitToPage), L"\xE740", [this]() { OnFitPageClicked(nullptr, nullptr); });
         menu.Items().Append(ctrl::MenuFlyoutSeparator{});
-        AddMenuItem(menu, L"Print", L"\xE749", [this]() { TriggerPrintActiveFile(); });
+        AddMenuItem(menu, T(Str::Print), L"\xE749", [this]() { TriggerPrintActiveFile(); });
     }
     ApplyThemeToFlyout(menu);
     ctrl::Primitives::FlyoutShowOptions opts; opts.Position(pt);
@@ -851,6 +863,135 @@ void MainWindow::OnThemeOptionClicked(winrt::Windows::Foundation::IInspectable c
     else if (sender == ThemeDarkItem()) m_themeMode = ::brink::AppThemeMode::Dark;
     ApplyThemeAndChromeColors();
     RefreshToolbarUi();
+}
+
+void MainWindow::OnLanguageOptionClicked(winrt::Windows::Foundation::IInspectable const& sender, xaml::RoutedEventArgs const&)
+{
+    if (m_syncingControls) return;
+    if (sender == LangSystemItem())       m_language = ::brink::AppLanguage::System;
+    else if (sender == LangEnglishItem()) m_language = ::brink::AppLanguage::English;
+    else if (sender == LangTurkishItem()) m_language = ::brink::AppLanguage::Turkish;
+    L10n::SetLanguage(m_language);
+    ApplyLocalization();
+    RefreshToolbarUi();
+    CaptureAndSaveAppState();
+}
+
+void MainWindow::ApplyLocalization()
+{
+    auto tip = [](xaml::DependencyObject const& el, Str s) {
+        ctrl::ToolTipService::SetToolTip(el, winrt::box_value(T(s)));
+    };
+
+    // Toolbar tooltips
+    tip(SidebarToggleButton(),    Str::NavigationPaneTip);
+    tip(SearchButton(),           Str::SearchDocumentTip);
+    tip(PageJumpBox(),            Str::CurrentPageTip);
+    tip(ZoomOutButton(),          Str::ZoomOutTip);
+    tip(ZoomDropdownButton(),     Str::ZoomLevelTip);
+    tip(ZoomInButton(),           Str::ZoomInTip);
+    tip(LayoutButton(),           Str::PageViewTip);
+    tip(RotateCwButton(),         Str::RotateCwTip);
+    tip(OcrButton(),              Str::OcrTip);
+    tip(ReadAloudEnterButton(),   Str::ReadAloudTip);
+    tip(MarkupEnterButton(),      Str::DrawAnnotateTip);
+    tip(SaveButton(),             Str::SaveTip);
+    tip(OrganizePagesButton(),    Str::OrganizePagesTip);
+    tip(ShareButton(),            Str::ShareTip);
+    tip(OptionsButton(),          Str::MoreOptionsTip);
+    SignatureBadgeText().Text(T(Str::SignedBadge));
+
+    // Zoom & Layout menus
+    ZoomFitWidthItem().Text(T(Str::FitToWidth));
+    ZoomFitPageItem().Text(T(Str::FitToPage));
+    ZoomActualSizeItem().Text(T(Str::ActualSize));
+    LayoutContinuousItem().Text(T(Str::ContinuousScroll));
+    LayoutSingleItem().Text(T(Str::SinglePage));
+    LayoutTwoPageItem().Text(T(Str::TwoPageView));
+    CoverOffsetItem().Text(T(Str::ShowCoverSeparately));
+    SplitViewMenuItem().Text(T(Str::SplitScreen));
+    LayoutFitWidthItem().Text(T(Str::FitToWidth));
+    LayoutFitPageItem().Text(T(Str::FitToPage));
+    LayoutFullScreenItem().Text(T(Str::FullScreen));
+
+    // Options menu (Theme, Language, File)
+    ThemeMenuSubItem().Text(T(Str::Theme));
+    ThemeSystemItem().Text(T(Str::ThemeSystem));
+    ThemeLightItem().Text(T(Str::ThemeLight));
+    ThemeDarkItem().Text(T(Str::ThemeDark));
+    InvertPaperItem().Text(T(Str::InvertPaper));
+    LanguageMenuSubItem().Text(T(Str::Language));
+    LangSystemItem().Text(T(Str::LangSystem));
+    LangEnglishItem().Text(T(Str::LangEnglish));
+    LangTurkishItem().Text(T(Str::LangTurkish));
+    OptionsOpenBtn().Text(T(Str::Open));
+    OptionsSaveBtn().Text(T(Str::Save));
+    OptionsSaveAsBtn().Text(T(Str::SaveAs));
+    OptionsPrintBtn().Text(T(Str::Print));
+    OptionsPropsBtn().Text(T(Str::DocumentInfo));
+
+    // Markup mode
+    tip(PanToolButton(),            Str::SelectPanTip);
+    tip(PenToolButton(),            Str::PenTip);
+    tip(PenChevronButton(),         Str::PenOptionsTip);
+    tip(HighlighterToolButton(),    Str::HighlighterTip);
+    tip(HighlighterChevronButton(), Str::HighlighterOptionsTip);
+    tip(EraserToolButton(),         Str::EraserTip);
+    tip(EraserChevronButton(),      Str::EraserOptionsTip);
+    WholeEraserMenuItem().Text(T(Str::StrokeEraser));
+    PrecisionEraserMenuItem().Text(T(Str::PrecisionEraser));
+    ErasePageInkMenuItem().Text(T(Str::EraseAllInkPage));
+    EraseAllInkMenuItem().Text(T(Str::EraseAllInkDoc));
+    tip(ShapesToolButton(),         Str::ShapesTip);
+    tip(ShapesChevronButton(),      Str::ShapesOptionsTip);
+    tip(TextBoxToolButton(),        Str::TextBoxTip);
+    tip(StickyNoteToolButton(),     Str::StickyNoteTip);
+    tip(UndoButton(),               Str::UndoTip);
+    tip(RedoButton(),               Str::RedoTip);
+    tip(TouchDrawToggleButton(),    Str::DrawWithTouchTip);
+    tip(MarkupSaveButton(),         Str::SaveTip);
+    MarkupDoneButton().Content(winrt::box_value(T(Str::Done)));
+
+    // Read Aloud
+    tip(ReadAloudPrevButton(),      Str::PrevSentenceTip);
+    tip(ReadAloudNextButton(),      Str::NextSentenceTip);
+    tip(ReadAloudVoiceButton(),     Str::VoiceSpeedTip);
+    ReadAloudPlayText().Text(m_readAloudPlaying ? T(Str::Pause) : T(Str::Play));
+    if (!m_readAloudPlaying) ReadAloudStatusText().Text(T(Str::Ready));
+    ReadAloudVoiceText().Text(T(Str::Voice));
+    ReadAloudCloseButton().Content(winrt::box_value(T(Str::Close)));
+
+    // Empty state
+    EmptyStatePromptText().Text(T(Str::DropPdfPrompt));
+    EmptyStateOpenButton().Content(winrt::box_value(T(Str::OpenPdf)));
+    RecentFilesHeaderText().Text(T(Str::Recent));
+
+    // Update unnamed "New Tab" tabs + sidebar labels if loaded
+    for (const auto& s : m_sessions)
+    {
+        if (s && !s->isOpen && !s->isOpening && s->filePath.empty())
+        {
+            s->displayTitle = T(Str::NewTab);
+            UpdateTabHeader(s);
+        }
+    }
+    if (m_sidebarLoaded)
+    {
+        auto setTabLbl = [](ctrl::Button const& b, Str st) {
+            if (!b) return;
+            if (auto sp = b.Content().try_as<ctrl::StackPanel>())
+                if (auto tb = sp.Children().GetAt(0).try_as<ctrl::TextBlock>()) tb.Text(T(st));
+        };
+        setTabLbl(m_tabBtnTabs,    Str::TabTabs);
+        setTabLbl(m_tabBtnOutline, Str::TabContents);
+        setTabLbl(m_tabBtnThumbs,  Str::TabPages);
+        setTabLbl(m_tabBtnSearch,  Str::TabSearch);
+        setTabLbl(m_tabBtnNotes,   Str::TabNotes);
+        if (m_outlineEmptyText) m_outlineEmptyText.Text(T(Str::NoToc));
+        if (m_annotationsEmptyText) m_annotationsEmptyText.Text(T(Str::NoNotesYet));
+    }
+    UpdateStatusText();
+    UpdateCenterToolbarAlignment();
 }
 
 void MainWindow::OnDarkPaperToggled(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)

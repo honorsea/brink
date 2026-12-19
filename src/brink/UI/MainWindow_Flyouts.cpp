@@ -24,15 +24,15 @@ void MainWindow::ShowInkFlyout(bool isHighlighter, xaml::FrameworkElement const&
 
     ctrl::StackPanel root;
     root.Spacing(12);
-    root.Width(256);
+    root.Width(270);
 
     ctrl::TextBlock colorsLbl;
-    colorsLbl.Text(L"Colors");
+    colorsLbl.Text(T(Str::Colors));
     colorsLbl.FontSize(13);
     colorsLbl.Opacity(0.92);
     root.Children().Append(colorsLbl);
 
-    auto wave = MakeWavePreview(256, isHighlighter ? 50 : 42, curCol, std::clamp(curSize * (isHighlighter ? 0.95 : 1.5), 1.8, 26.0), isHighlighter);
+    auto wave = MakeWavePreview(270, isHighlighter ? 50 : 42, curCol, std::clamp(curSize * (isHighlighter ? 0.95 : 1.5), 1.8, 26.0), isHighlighter);
 
     auto onPickColor = [this, isHighlighter, wave](const ::brink::InkColor& c, std::vector<ctrl::Border>&, size_t) {
         if (isHighlighter)
@@ -56,7 +56,7 @@ void MainWindow::ShowInkFlyout(bool isHighlighter, xaml::FrameworkElement const&
     else               root.Children().Append(MakeSwatchGrid(kPenPalette, curCol, 6, dark, onPickColor));
 
     ctrl::TextBlock sizeLbl;
-    sizeLbl.Text(L"Size");
+    sizeLbl.Text(T(Str::Size));
     sizeLbl.FontSize(13);
     sizeLbl.Opacity(0.92);
     sizeLbl.Margin({ 0, 4, 0, 0 });
@@ -84,7 +84,7 @@ void MainWindow::ShowInkFlyout(bool isHighlighter, xaml::FrameworkElement const&
 
     ctrl::Grid togRow;
     SetCols(togRow, { { 1, xaml::GridUnitType::Star }, { 0, xaml::GridUnitType::Auto } });
-    ctrl::TextBlock togLbl; togLbl.Text(isHighlighter ? L"Snap to text" : L"Pressure sensitivity");
+    ctrl::TextBlock togLbl; togLbl.Text(isHighlighter ? T(Str::SnapToText) : T(Str::PressureSensitivity));
     togLbl.FontSize(13); togLbl.Opacity(0.92); togLbl.VerticalAlignment(xaml::VerticalAlignment::Center);
     ctrl::ToggleSwitch sw; sw.MinWidth(0); sw.OnContent(winrt::box_value(L"")); sw.OffContent(winrt::box_value(L""));
     sw.IsOn(isHighlighter ? (m_toolSettings.highlighterMode == ::brink::HighlighterMode::SmartText) : m_toolSettings.pressureSensitive);
@@ -106,7 +106,7 @@ void MainWindow::ShowInkFlyout(bool isHighlighter, xaml::FrameworkElement const&
         L"<Setter Property='BorderThickness' Value='1' />"
         L"<Setter Property='CornerRadius' Value='8' />"
         L"<Setter Property='Padding' Value='16,14,16,14' />"
-        L"<Setter Property='MaxWidth' Value='320' />"
+        L"<Setter Property='MaxWidth' Value='340' />"
         L"</Style>").as<xaml::Style>());
     flyout.Content(root);
     ApplyThemeToFlyout(flyout);
@@ -136,7 +136,7 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
         ic.Foreground(media::SolidColorBrush(fgCol));
         autoBtn.Content(ic);
     }
-    ctrl::ToolTipService::SetToolTip(autoBtn, winrt::box_value(L"Auto-shape: hold at end of a hand-drawn stroke to snap into a clean shape"));
+    ctrl::ToolTipService::SetToolTip(autoBtn, winrt::box_value(T(Str::AutoShapeTip)));
     autoBtn.Click([this, autoBtn](auto const&, auto const&) {
         m_toolSettings.autoShape = autoBtn.IsChecked().GetBoolean();
         if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
@@ -151,14 +151,14 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
     addDiv();
 
     // 2. Crisp vector shape icon buttons (Rectangle, RoundedRect, Ellipse, Triangle, Line, Arrow)
-    struct ShapeDef { ::brink::ShapeKind kind; const wchar_t* tip; const wchar_t* pathData; };
+    struct ShapeDef { ::brink::ShapeKind kind; Str tip; const wchar_t* pathData; };
     static constexpr ShapeDef kShapes[] = {
-        { ::brink::ShapeKind::Rectangle,   L"Rectangle",         L"M 2,3 L 14,3 L 14,13 L 2,13 Z" },
-        { ::brink::ShapeKind::RoundedRect, L"Rounded rectangle", L"M 4,3 L 12,3 A 2,2 0 0 1 14,5 L 14,11 A 2,2 0 0 1 12,13 L 4,13 A 2,2 0 0 1 2,11 L 2,5 A 2,2 0 0 1 4,3 Z" },
-        { ::brink::ShapeKind::Ellipse,     L"Oval",              L"M 8,2 A 6,6 0 1 0 8,14 A 6,6 0 1 0 8,2 Z" },
-        { ::brink::ShapeKind::Triangle,    L"Triangle",          L"M 8,2.5 L 14,13.5 L 2,13.5 Z" },
-        { ::brink::ShapeKind::Line,        L"Line",              L"M 2,14 L 14,2" },
-        { ::brink::ShapeKind::Arrow,       L"Arrow",             L"M 2,14 L 13,3 M 7,3 L 13,3 L 13,9" }
+        { ::brink::ShapeKind::Rectangle,   Str::Rectangle,        L"M 2,3 L 14,3 L 14,13 L 2,13 Z" },
+        { ::brink::ShapeKind::RoundedRect, Str::RoundedRectangle, L"M 4,3 L 12,3 A 2,2 0 0 1 14,5 L 14,11 A 2,2 0 0 1 12,13 L 4,13 A 2,2 0 0 1 2,11 L 2,5 A 2,2 0 0 1 4,3 Z" },
+        { ::brink::ShapeKind::Ellipse,     Str::Oval,             L"M 8,2 A 6,6 0 1 0 8,14 A 6,6 0 1 0 8,2 Z" },
+        { ::brink::ShapeKind::Triangle,    Str::Triangle,         L"M 8,2.5 L 14,13.5 L 2,13.5 Z" },
+        { ::brink::ShapeKind::Line,        Str::Line,             L"M 2,14 L 14,2" },
+        { ::brink::ShapeKind::Arrow,       Str::Arrow,            L"M 2,14 L 13,3 M 7,3 L 13,3 L 13,9" }
     };
 
     auto shapeBtns = std::make_shared<std::vector<ctrl::Primitives::ToggleButton>>();
@@ -168,7 +168,7 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
         tb.Width(34); tb.Height(32); tb.Padding({ 0, 0, 0, 0 });
         tb.CornerRadius({ 4, 4, 4, 4 }); tb.BorderThickness({ 0, 0, 0, 0 });
         tb.IsChecked(m_toolSettings.shapeKind == sd.kind);
-        ctrl::ToolTipService::SetToolTip(tb, winrt::box_value(sd.tip));
+        ctrl::ToolTipService::SetToolTip(tb, winrt::box_value(T(sd.tip)));
 
         const std::wstring xamlPath = std::wstring(
             L"<Path xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='16' Height='16' StrokeThickness='1.4' "
@@ -204,13 +204,13 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
             : media::SolidColorBrush(dark ? winrt::Windows::UI::ColorHelper::FromArgb(80, 255, 255, 255) : winrt::Windows::UI::ColorHelper::FromArgb(70, 0, 0, 0)));
     };
     syncStrokeDot();
-    ctrl::TextBlock olLbl; olLbl.Text(L"Outline"); olLbl.FontSize(12); olLbl.VerticalAlignment(xaml::VerticalAlignment::Center);
+    ctrl::TextBlock olLbl; olLbl.Text(T(Str::Outline)); olLbl.FontSize(12); olLbl.VerticalAlignment(xaml::VerticalAlignment::Center);
     oc.Children().Append(swatchDot); oc.Children().Append(olLbl); oc.Children().Append(MakeIcon(L"\xE70D", 9));
     outlineBtn.Content(oc);
 
-    ctrl::StackPanel subPanel; subPanel.Spacing(10); subPanel.Width(256);
+    ctrl::StackPanel subPanel; subPanel.Spacing(10); subPanel.Width(258);
     ctrl::Button noOutlineBtn; noOutlineBtn.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
-    noOutlineBtn.Content(winrt::box_value(L"No outline")); noOutlineBtn.FontSize(12); noOutlineBtn.Height(30);
+    noOutlineBtn.Content(winrt::box_value(T(Str::NoOutline))); noOutlineBtn.FontSize(12); noOutlineBtn.Height(30);
     noOutlineBtn.Click([this, syncStrokeDot](auto const&, auto const&) {
         m_toolSettings.shapeHasStroke = false;
         if (!m_toolSettings.shapeHasFill) m_toolSettings.shapeHasFill = true; // Keep shape visible!
@@ -226,8 +226,8 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
             syncStrokeDot();
             if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
             RefreshToolbarUi();
-        }, 34.0, 24.0, 8.0));
-    ctrl::TextBlock sl; sl.Text(L"Stroke width"); sl.FontSize(12); sl.Opacity(0.85);
+        }, 38.0, 30.0, 6.0));
+    ctrl::TextBlock sl; sl.Text(T(Str::StrokeWidth)); sl.FontSize(12); sl.Opacity(0.85);
     ctrl::Slider wSlider; wSlider.Minimum(1.0); wSlider.Maximum(10.0); wSlider.StepFrequency(0.5);
     wSlider.Value(std::clamp(double(m_toolSettings.shapeWidthPt), 1.0, 10.0));
     wSlider.ValueChanged([this](auto const&, ctrl::Primitives::RangeBaseValueChangedEventArgs const& e) {
@@ -256,13 +256,13 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
             : media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
     };
     syncFillDot();
-    ctrl::TextBlock flLbl; flLbl.Text(L"Fill"); flLbl.FontSize(12); flLbl.VerticalAlignment(xaml::VerticalAlignment::Center);
+    ctrl::TextBlock flLbl; flLbl.Text(T(Str::Fill)); flLbl.FontSize(12); flLbl.VerticalAlignment(xaml::VerticalAlignment::Center);
     fc.Children().Append(fillDot); fc.Children().Append(flLbl); fc.Children().Append(MakeIcon(L"\xE70D", 9));
     fillBtn.Content(fc);
 
-    ctrl::StackPanel fillPanel; fillPanel.Spacing(10); fillPanel.Width(256);
+    ctrl::StackPanel fillPanel; fillPanel.Spacing(10); fillPanel.Width(258);
     ctrl::Button noFillBtn; noFillBtn.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
-    noFillBtn.Content(winrt::box_value(L"No fill")); noFillBtn.FontSize(12); noFillBtn.Height(30);
+    noFillBtn.Content(winrt::box_value(T(Str::NoFill))); noFillBtn.FontSize(12); noFillBtn.Height(30);
     noFillBtn.Click([this, syncFillDot](auto const&, auto const&) {
         m_toolSettings.shapeHasFill = false;
         syncFillDot();
@@ -278,8 +278,8 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
             syncFillDot();
             if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
             RefreshToolbarUi();
-        }, 34.0, 24.0, 8.0));
-    ctrl::TextBlock opLbl; opLbl.Text(L"Fill opacity"); opLbl.FontSize(12); opLbl.Opacity(0.85);
+        }, 38.0, 30.0, 6.0));
+    ctrl::TextBlock opLbl; opLbl.Text(T(Str::FillOpacity)); opLbl.FontSize(12); opLbl.Opacity(0.85);
     ctrl::Slider opSlider; opSlider.Minimum(10.0); opSlider.Maximum(100.0); opSlider.StepFrequency(5.0);
     opSlider.Value(std::clamp(double(m_toolSettings.shapeFillColor.a * 100.0f), 10.0, 100.0));
     opSlider.ValueChanged([this](auto const&, ctrl::Primitives::RangeBaseValueChangedEventArgs const& e) {

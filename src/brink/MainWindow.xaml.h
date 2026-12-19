@@ -82,6 +82,7 @@ struct MainWindow : MainWindowT<MainWindow>
     void OnZoomInClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnZoomPresetClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnThemeOptionClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnLanguageOptionClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnDarkPaperToggled(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnSearchButtonClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnPageJumpKeyDown(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const&);
@@ -162,6 +163,7 @@ private:
     // Chrome, Theme, Modes, Share, Print, Save, Dialogs (UI/MainWindow_Chrome.cpp)
     void SetBarMode(BarMode mode);
     void ApplyThemeAndChromeColors();
+    void ApplyLocalization();
     void SyncTabThemeAndColors();
     void ApplyVerticalTabsMode(bool enabled, bool openSidebar = true);
     void UpdateResponsiveToolbar(double widthDip);
@@ -172,7 +174,7 @@ private:
     void JumpToPage(uint32_t pageIndex, bool centerInView = false, bool animate = true);
     void RefreshToolbarUi();
     void ShowTitleBarContextMenu(winrt::Windows::Foundation::Point pt);
-    void ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, bool hasSelection);
+    void ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, bool hasSelection, std::string linkUri = {});
     void TriggerSaveActiveSession(bool saveAsCopy);
     void TriggerPrintActiveFile();
     void TriggerShareActiveFile();
@@ -215,7 +217,7 @@ private:
     winrt::Windows::Foundation::IAsyncAction PickExtractPdfAsync(std::vector<uint32_t> pages);
 
     // Deferred Inline Overlays: FreeText, StickyNote, AcroForms (UI/MainWindow_Overlays.cpp)
-    void OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, uint64_t existingId);
+    void OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, uint64_t existingId, float initialWidthPt = 200.0f);
     void CommitFreeTextEditor(bool saveChanges);
     void OpenStickyNotePopup(uint32_t pageIndex, float xPt, float yPt, uint64_t existingId);
     void CloseStickyNotePopup(bool saveChanges);
@@ -278,6 +280,7 @@ private:
     bool m_allowCloseWithoutPrompt = false, m_closePromptOpen = false, m_closeWindowAfterSave = false;
     ::brink::SidebarTab m_sidebarTab = ::brink::SidebarTab::Outline;
     ::brink::AppThemeMode m_themeMode = ::brink::AppThemeMode::System;
+    ::brink::AppLanguage m_language = ::brink::AppLanguage::System;
     bool m_darkPaperInDarkMode = false;
     winrt::Microsoft::UI::Xaml::Controls::Primitives::FlyoutBase m_activeToolFlyout{ nullptr };
     std::wstring m_lastRecentSignature;
@@ -330,10 +333,15 @@ private:
     uint64_t m_ftExistingId = 0;
     ::brink::PdfRect m_ftRect{};
     ::brink::InkColor m_ftTextColor{ 0.10f, 0.10f, 0.12f, 1.0f };
-    bool m_ftBold = false, m_ftItalic = false, m_ftMoving = false;
+    bool m_ftBold = false, m_ftItalic = false, m_ftMoving = false, m_ftResizing = false;
     float m_ftFontSizePt = 12.0f;
     double m_ftMoveStartX = 0, m_ftMoveStartY = 0;
+    double m_ftResizeStartX = 0, m_ftResizeStartW = 200.0;
     ::brink::PdfRect m_ftMoveStartRect{};
+    bool m_placingFreeText = false;
+    uint32_t m_ftDragPage = 0;
+    float m_ftDragStartXPt = 0, m_ftDragStartYPt = 0;
+    winrt::Microsoft::UI::Xaml::Controls::Border m_ftDragPreview{ nullptr };
     winrt::Microsoft::UI::Xaml::Controls::TextBox m_ftTextBox{ nullptr };
     winrt::Microsoft::UI::Xaml::FrameworkElement m_ftContainer{ nullptr };
     winrt::Microsoft::UI::Xaml::Controls::Border m_ftMiniBar{ nullptr };

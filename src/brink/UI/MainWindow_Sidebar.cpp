@@ -2,6 +2,8 @@
 #include "MainWindow.xaml.h"
 #include "UI/UiHelpers.h"
 
+#include <winrt/Microsoft.UI.Composition.h>
+#include <winrt/Microsoft.UI.Xaml.Hosting.h>
 #include <winrt/Microsoft.UI.Xaml.Markup.h>
 
 namespace xaml = winrt::Microsoft::UI::Xaml;
@@ -26,9 +28,9 @@ void MainWindow::EnsureSidebarLoaded()
         panel.BorderBrush(br);
     panel.RightTapped([this](auto const&, xaml::Input::RightTappedRoutedEventArgs const& e) {
         ctrl::MenuFlyout m;
-        AddMenuItem(m, m_verticalTabs ? L"Turn off vertical tabs" : L"Turn on vertical tabs", L"\xE8A0", [this]() { ApplyVerticalTabsMode(!m_verticalTabs); });
-        AddMenuItem(m, L"New tab", L"\xE710", [this]() { CreateSession(true); });
-        AddMenuItem(m, L"Close navigation pane", L"\xE711", [this]() { SetSidebarVisible(false, m_sidebarTab); });
+        AddMenuItem(m, m_verticalTabs ? T(Str::TurnOffVerticalTabs) : T(Str::TurnOnVerticalTabs), L"\xE8A0", [this]() { ApplyVerticalTabsMode(!m_verticalTabs); });
+        AddMenuItem(m, T(Str::NewTab), L"\xE710", [this]() { CreateSession(true); });
+        AddMenuItem(m, T(Str::ClosePane), L"\xE711", [this]() { SetSidebarVisible(false, m_sidebarTab); });
         ApplyThemeToFlyout(m);
         ctrl::Primitives::FlyoutShowOptions opts; opts.Position(e.GetPosition(RootGrid()));
         m.ShowAt(RootGrid(), opts);
@@ -75,13 +77,13 @@ void MainWindow::EnsureSidebarLoaded()
         tabStrip.Children().Append(b);
     };
 
-    makeTab(L"Tabs",     ::brink::SidebarTab::Tabs,        m_tabBtnTabs,    m_tabIndTabs);
-    makeTab(L"Contents", ::brink::SidebarTab::Outline,     m_tabBtnOutline, m_tabIndOutline);
-    makeTab(L"Pages",    ::brink::SidebarTab::Thumbnails,  m_tabBtnThumbs,  m_tabIndThumbs);
-    makeTab(L"Search",   ::brink::SidebarTab::Search,      m_tabBtnSearch,  m_tabIndSearch);
-    makeTab(L"Notes",    ::brink::SidebarTab::Annotations, m_tabBtnNotes,   m_tabIndNotes);
+    makeTab(T(Str::TabTabs),     ::brink::SidebarTab::Tabs,        m_tabBtnTabs,    m_tabIndTabs);
+    makeTab(T(Str::TabContents), ::brink::SidebarTab::Outline,     m_tabBtnOutline, m_tabIndOutline);
+    makeTab(T(Str::TabPages),    ::brink::SidebarTab::Thumbnails,  m_tabBtnThumbs,  m_tabIndThumbs);
+    makeTab(T(Str::TabSearch),   ::brink::SidebarTab::Search,      m_tabBtnSearch,  m_tabIndSearch);
+    makeTab(T(Str::TabNotes),    ::brink::SidebarTab::Annotations, m_tabBtnNotes,   m_tabIndNotes);
 
-    auto closeBtn = MakeIconBtn(L"\xE711", L"Close pane", [this]() { SetSidebarVisible(false, m_sidebarTab); }, 26, 26);
+    auto closeBtn = MakeIconBtn(L"\xE711", T(Str::ClosePane), [this]() { SetSidebarVisible(false, m_sidebarTab); }, 26, 26);
     ctrl::Grid::SetColumn(tabStrip, 0); ctrl::Grid::SetColumn(closeBtn, 1);
     hdrGrid.Children().Append(tabStrip); hdrGrid.Children().Append(closeBtn);
     hdrBorder.Child(hdrGrid);
@@ -99,7 +101,7 @@ void MainWindow::EnsureSidebarLoaded()
     ctrl::ScrollViewer vtScroll;
     m_verticalTabsList = ctrl::StackPanel{}; m_verticalTabsList.Spacing(3); m_verticalTabsList.Padding({ 8, 8, 8, 8 });
     vtScroll.Content(m_verticalTabsList);
-    ctrl::Button newTabBtn; newTabBtn.Content(winrt::box_value(L"+ New tab"));
+    ctrl::Button newTabBtn; newTabBtn.Content(winrt::box_value(T(Str::PlusNewTab)));
     newTabBtn.HorizontalAlignment(xaml::HorizontalAlignment::Stretch); newTabBtn.Margin({ 8, 4, 8, 8 });
     newTabBtn.Click([this](auto const&, auto const&) { CreateSession(true); });
     ctrl::Grid::SetRow(vtScroll, 0); ctrl::Grid::SetRow(newTabBtn, 1);
@@ -117,7 +119,7 @@ void MainWindow::EnsureSidebarLoaded()
         if (auto fe = e.ClickedItem().try_as<xaml::FrameworkElement>())
             if (auto tag = fe.Tag().try_as<int32_t>(); tag && *tag >= 0) JumpToPage(static_cast<uint32_t>(*tag), m_renderer && m_renderer->IsDiscreteMode(), true);
     });
-    m_outlineEmptyText = ctrl::TextBlock{}; m_outlineEmptyText.Text(L"No table of contents");
+    m_outlineEmptyText = ctrl::TextBlock{}; m_outlineEmptyText.Text(T(Str::NoToc));
     m_outlineEmptyText.FontSize(12); m_outlineEmptyText.Opacity(0.55);
     m_outlineEmptyText.HorizontalAlignment(xaml::HorizontalAlignment::Center); m_outlineEmptyText.VerticalAlignment(xaml::VerticalAlignment::Center);
     m_outlineHost.Children().Append(m_outlineListView); m_outlineHost.Children().Append(m_outlineEmptyText);
@@ -200,7 +202,7 @@ void MainWindow::EnsureSidebarLoaded()
         if (auto fe = e.ClickedItem().try_as<xaml::FrameworkElement>())
             if (auto tag = fe.Tag().try_as<uint32_t>()) JumpToPage(*tag, m_renderer && m_renderer->IsDiscreteMode(), true);
     });
-    m_annotationsEmptyText = ctrl::TextBlock{}; m_annotationsEmptyText.Text(L"No notes or markup yet");
+    m_annotationsEmptyText = ctrl::TextBlock{}; m_annotationsEmptyText.Text(T(Str::NoNotesYet));
     m_annotationsEmptyText.FontSize(12); m_annotationsEmptyText.Opacity(0.55);
     m_annotationsEmptyText.HorizontalAlignment(xaml::HorizontalAlignment::Center); m_annotationsEmptyText.VerticalAlignment(xaml::VerticalAlignment::Center);
     m_notesHost.Children().Append(m_annotationsListView); m_notesHost.Children().Append(m_annotationsEmptyText);
@@ -246,10 +248,39 @@ void MainWindow::EnsureSidebarLoaded()
 
 void MainWindow::SetSidebarVisible(bool visible, ::brink::SidebarTab tab)
 {
+    const bool wasClosed = !m_sidebarOpen;
     m_sidebarOpen = visible;
     if (visible) { EnsureSidebarLoaded(); m_sidebarTab = tab; }
     SidebarHost().Visibility(visible ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
-    if (visible) { UpdateSidebarTabVisuals(); RefreshSidebarForActiveSession(); }
+    if (visible)
+    {
+        UpdateSidebarTabVisuals();
+        RefreshSidebarForActiveSession();
+        // Native Windows 11 Fluent 2 Compositor slide-in (100% Thread 2 GPU, zero timers, 0% idle CPU)
+        if (wasClosed && m_sidebarPanel)
+        {
+            try
+            {
+                xaml::Hosting::ElementCompositionPreview::SetIsTranslationEnabled(m_sidebarPanel, true);
+                auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(m_sidebarPanel);
+                auto comp = visual.Compositor();
+                auto ease = comp.CreateCubicBezierEasingFunction({ 0.1f, 0.9f }, { 0.2f, 1.0f });
+
+                auto slideAnim = comp.CreateVector3KeyFrameAnimation();
+                slideAnim.InsertKeyFrame(0.0f, { -56.0f, 0.0f, 0.0f });
+                slideAnim.InsertKeyFrame(1.0f, { 0.0f, 0.0f, 0.0f }, ease);
+                slideAnim.Duration(std::chrono::milliseconds(160));
+                visual.StartAnimation(L"Translation", slideAnim);
+
+                auto fadeAnim = comp.CreateScalarKeyFrameAnimation();
+                fadeAnim.InsertKeyFrame(0.0f, 0.0f);
+                fadeAnim.InsertKeyFrame(1.0f, 1.0f, ease);
+                fadeAnim.Duration(std::chrono::milliseconds(130));
+                visual.StartAnimation(L"Opacity", fadeAnim);
+            }
+            catch (...) {}
+        }
+    }
     ApplyThemeAndChromeColors(); // Updates seamless Mica topbar blend in Vertical Tabs mode!
     RefreshToolbarUi();
 }

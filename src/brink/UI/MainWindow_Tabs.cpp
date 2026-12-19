@@ -115,6 +115,7 @@ std::shared_ptr<::brink::DocumentSession> MainWindow::CreateSession(bool select)
 {
     auto s = std::make_shared<::brink::DocumentSession>();
     s->sessionId = m_nextSessionId++;
+    s->displayTitle = T(Str::NewTab);
     s->annotations = std::make_unique<::brink::AnnotationStore>();
     s->layoutMode = m_appState.defaultLayout;
     s->twoPageCoverOffset = m_appState.defaultTwoPageCoverOffset;
@@ -127,7 +128,7 @@ std::shared_ptr<::brink::DocumentSession> MainWindow::CreateSession(bool select)
     SetCols(hdr, { { 1, xaml::GridUnitType::Star }, { 0, xaml::GridUnitType::Auto } });
 
     ctrl::TextBlock tb;
-    tb.Text(L"New Tab"); tb.FontSize(12);
+    tb.Text(T(Str::NewTab)); tb.FontSize(12);
     tb.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
     tb.VerticalAlignment(xaml::VerticalAlignment::Center);
 
@@ -583,7 +584,7 @@ void MainWindow::FinalizeCloseSession(uint64_t sid)
         if (m_barMode != BarMode::Reading) SetBarMode(BarMode::Reading);
         if (s->worker) s->worker->RequestClose();
         s->ResetDocumentCaches();
-        s->filePath.clear(); s->displayTitle = L"New Tab";
+        s->filePath.clear(); s->displayTitle = T(Str::NewTab);
         m_thumbSources.clear(); m_thumbnailImages.clear(); m_organizerImages.clear();
         if (m_renderer) m_renderer->ClearDocument();
         DocumentCanvas().Visibility(xaml::Visibility::Collapsed);
@@ -620,11 +621,11 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::ConfirmCloseDirtySessionAsy
     ctrl::ContentDialog dlg;
     dlg.XamlRoot(RootGrid().XamlRoot());
     ApplyThemeToElement(dlg);
-    dlg.Title(winrt::box_value(L"Save changes?"));
-    dlg.Content(winrt::box_value(L"Save changes to \"" + s->displayTitle + L"\" before closing?"));
-    dlg.PrimaryButtonText(L"Save");
-    dlg.SecondaryButtonText(L"Don't save");
-    dlg.CloseButtonText(L"Cancel");
+    dlg.Title(winrt::box_value(T(Str::SaveChangesTitle)));
+    dlg.Content(winrt::box_value(std::wstring(T(Str::SaveChangesSinglePrefix)) + s->displayTitle + T(Str::SaveChangesSingleSuffix)));
+    dlg.PrimaryButtonText(T(Str::Save));
+    dlg.SecondaryButtonText(T(Str::DontSave));
+    dlg.CloseButtonText(T(Str::Cancel));
     dlg.DefaultButton(ctrl::ContentDialogButton::Primary);
     const auto res = co_await dlg.ShowAsync();
     if (res == ctrl::ContentDialogResult::Primary) { s->closeAfterSave = true; SwitchToSession(sid); TriggerSaveActiveSession(false); }
@@ -649,19 +650,19 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::ConfirmCloseWindowAsync()
     ctrl::ContentDialog dlg;
     dlg.XamlRoot(RootGrid().XamlRoot());
     ApplyThemeToElement(dlg);
-    dlg.Title(winrt::box_value(L"Save changes?"));
+    dlg.Title(winrt::box_value(T(Str::SaveChangesTitle)));
     if (dirty.size() == 1)
     {
-        dlg.Content(winrt::box_value(L"Save changes to \"" + dirty[0]->displayTitle + L"\" before closing?"));
-        dlg.PrimaryButtonText(L"Save");
+        dlg.Content(winrt::box_value(std::wstring(T(Str::SaveChangesSinglePrefix)) + dirty[0]->displayTitle + T(Str::SaveChangesSingleSuffix)));
+        dlg.PrimaryButtonText(T(Str::Save));
     }
     else
     {
-        dlg.Content(winrt::box_value(L"You have " + std::to_wstring(dirty.size()) + L" unsaved documents. Save all changes before closing?"));
-        dlg.PrimaryButtonText(L"Save all");
+        dlg.Content(winrt::box_value(std::wstring(T(Str::SaveChangesMultiPrefix)) + std::to_wstring(dirty.size()) + T(Str::SaveChangesMultiSuffix)));
+        dlg.PrimaryButtonText(T(Str::SaveAll));
     }
-    dlg.SecondaryButtonText(L"Don't save");
-    dlg.CloseButtonText(L"Cancel");
+    dlg.SecondaryButtonText(T(Str::DontSave));
+    dlg.CloseButtonText(T(Str::Cancel));
     dlg.DefaultButton(ctrl::ContentDialogButton::Primary);
 
     const auto res = co_await dlg.ShowAsync();

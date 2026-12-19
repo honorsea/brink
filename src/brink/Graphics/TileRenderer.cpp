@@ -695,7 +695,7 @@ IDWriteTextFormat* TileRenderer::GetOrCreateTextFormatLocked(float fontSizePt, b
         italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL, sz, L"", fmt.put())) || !fmt)
         return nullptr;
-    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
     if (m_textFormatCache.size() >= 32) m_textFormatCache.clear();
     IDWriteTextFormat* raw = fmt.get();
     m_textFormatCache[key] = std::move(fmt);
@@ -1022,7 +1022,7 @@ void TileRenderer::DrawPageOverlaysLocked(ID2D1DeviceContext3* ctx, const Visibl
             m_solidBrush->SetColor(ToD2D(ft.textColor));
             ctx->DrawText(wt.c_str(), static_cast<UINT32>(wt.size()), fmt,
                 D2D1::RectF(ft.rect.x0 + 3, ft.rect.y0 + 2, std::max(ft.rect.x0 + 8, ft.rect.x1 - 3), std::max(ft.rect.y0 + 8, ft.rect.y1 - 2)),
-                m_solidBrush.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                m_solidBrush.get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
         }
     }
     for (const auto& n : info.stickyNotes)

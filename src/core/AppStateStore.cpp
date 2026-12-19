@@ -98,6 +98,7 @@ bool AppStateStore::Load(const std::wstring& path, PersistedAppState& outState)
         if (int v = root.value("defaultLayout", 0); v >= 0 && v <= 2) outState.defaultLayout = static_cast<ReadingLayoutMode>(v);
         outState.defaultTwoPageCoverOffset = root.value("defaultTwoPageCoverOffset", true);
         if (int v = root.value("themeMode", 0); v >= 0 && v <= 2) outState.themeMode = static_cast<AppThemeMode>(v);
+        if (int v = root.value("language", 0); v >= 0 && v <= 2) outState.language = static_cast<AppLanguage>(v);
         outState.darkPaperInDarkMode = root.value("darkPaperInDarkMode", false);
         outState.verticalTabs = root.value("verticalTabs", false);
 
@@ -168,6 +169,7 @@ bool AppStateStore::Save(const std::wstring& path, const PersistedAppState& stat
         { "defaultLayout", static_cast<int>(state.defaultLayout) },
         { "defaultTwoPageCoverOffset", state.defaultTwoPageCoverOffset },
         { "themeMode", static_cast<int>(state.themeMode) },
+        { "language", static_cast<int>(state.language) },
         { "darkPaperInDarkMode", state.darkPaperInDarkMode },
         { "verticalTabs", state.verticalTabs }
     };

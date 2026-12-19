@@ -3,6 +3,7 @@
 #include "CoreUtils.h"
 #include "InkTypes.h"
 #include "MarkupTypes.h"
+#include "UI/Localization.h"
 
 #include <winrt/Microsoft.UI.h>
 #include <winrt/Microsoft.UI.Input.h>
@@ -66,9 +67,9 @@ inline constexpr std::array<InkColor, 12> kShapePalette = {{
     { 0.50f, 0.30f, 0.14f, 1.0f }, { 0.52f, 0.54f, 0.58f, 1.0f }, { 0.98f, 0.98f, 0.98f, 1.0f }
 }};
 
-inline constexpr std::array<InkColor, 5> kFreeTextPalette = {{
+inline constexpr std::array<InkColor, 6> kFreeTextPalette = {{
     { 0.10f, 0.10f, 0.12f, 1.0f }, { 0.84f, 0.14f, 0.16f, 1.0f }, { 0.08f, 0.38f, 0.88f, 1.0f },
-    { 0.10f, 0.56f, 0.26f, 1.0f }, { 0.46f, 0.16f, 0.64f, 1.0f }
+    { 0.10f, 0.56f, 0.26f, 1.0f }, { 0.46f, 0.16f, 0.64f, 1.0f }, { 0.98f, 0.98f, 0.98f, 1.0f }
 }};
 
 inline winrt::Windows::UI::Color ToWinUiColor(const InkColor& c, bool forceOpaque = true) noexcept
@@ -152,11 +153,11 @@ inline void SetRows(ctrl::Grid const& g, std::initializer_list<std::pair<double,
     for (const auto& [v, t] : defs) { ctrl::RowDefinition r; r.Height({ v, t }); g.RowDefinitions().Append(r); }
 }
 
-// Theme-reactive Windows 11 Photos / Snipping-Tool circular swatch grid with crisp outer ring on active color.
+// Theme-reactive Windows 11 Photos / Snipping-Tool circular swatch grid with dead-centered outer ring on active color.
 template <size_t N>
 ctrl::Grid MakeSwatchGrid(const std::array<InkColor, N>& palette, const InkColor& current, int cols,
                           bool darkTheme, std::function<void(const InkColor&, std::vector<ctrl::Border>&, size_t)> onPick,
-                          double ringSize = 36.0, double dotSize = 26.0, double spacing = 8.0)
+                          double ringSize = 40.0, double dotSize = 32.0, double spacing = 6.0)
 {
     ctrl::Grid grid;
     grid.ColumnSpacing(spacing); grid.RowSpacing(spacing);
@@ -168,8 +169,8 @@ ctrl::Grid MakeSwatchGrid(const std::array<InkColor, N>& palette, const InkColor
     rings->reserve(N);
     const auto activeCol = darkTheme ? winrt::Windows::UI::ColorHelper::FromArgb(255, 255, 255, 255)
                                      : winrt::Windows::UI::ColorHelper::FromArgb(235, 28, 28, 32);
-    const auto subtleCol = darkTheme ? winrt::Windows::UI::ColorHelper::FromArgb(55, 255, 255, 255)
-                                     : winrt::Windows::UI::ColorHelper::FromArgb(50, 0, 0, 0);
+    const auto subtleCol = darkTheme ? winrt::Windows::UI::ColorHelper::FromArgb(65, 255, 255, 255)
+                                     : winrt::Windows::UI::ColorHelper::FromArgb(55, 0, 0, 0);
     const double ringRadius = ringSize * 0.5;
     const double dotRadius = dotSize * 0.5;
 
@@ -179,17 +180,24 @@ ctrl::Grid MakeSwatchGrid(const std::array<InkColor, N>& palette, const InkColor
         ctrl::Border ring;
         ring.Width(ringSize); ring.Height(ringSize); ring.CornerRadius({ ringRadius, ringRadius, ringRadius, ringRadius });
         ring.Padding({ 2, 2, 2, 2 }); ring.BorderThickness({ 2, 2, 2, 2 });
+        ring.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+        ring.VerticalAlignment(xaml::VerticalAlignment::Center);
         ring.BorderBrush(media::SolidColorBrush(ColorNear(c, current) ? activeCol : winrt::Microsoft::UI::Colors::Transparent()));
 
         ctrl::Border dot;
         dot.Width(dotSize); dot.Height(dotSize); dot.CornerRadius({ dotRadius, dotRadius, dotRadius, dotRadius });
+        dot.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+        dot.VerticalAlignment(xaml::VerticalAlignment::Center);
         dot.Background(media::SolidColorBrush(ToWinUiColor(c, true)));
         dot.BorderBrush(media::SolidColorBrush(subtleCol));
         dot.BorderThickness({ 1, 1, 1, 1 });
         ring.Child(dot);
 
         ctrl::Button btn;
+        btn.Width(ringSize); btn.Height(ringSize);
         btn.Padding({ 0, 0, 0, 0 }); btn.MinWidth(0); btn.MinHeight(0);
+        btn.HorizontalContentAlignment(xaml::HorizontalAlignment::Center);
+        btn.VerticalContentAlignment(xaml::VerticalAlignment::Center);
         btn.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
         btn.BorderThickness({ 0, 0, 0, 0 }); btn.CornerRadius({ ringRadius, ringRadius, ringRadius, ringRadius });
         btn.Content(ring);
