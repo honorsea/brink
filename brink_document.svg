@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <clipPath id="doc-clip">
+      <path d="M296 32H132C112.118 32 96 48.118 96 68V444C96 463.882 112.118 480 132 480H360C379.882 480 396 463.882 396 444V132L296 32Z" />
+    </clipPath>
+    <filter id="doc-shadow" x="68" y="14" width="356" height="504" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0F172A" flood-opacity="0.18" />
+    </filter>
+    <filter id="badge-shadow" x="10" y="132" width="244" height="244" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.22" />
+    </filter>
+    <filter id="pen-shadow" x="256" y="100" width="236" height="360" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="8" />
+    </filter>
+    <linearGradient id="paper-grad" x1="96" y1="32" x2="396" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FCFDFE" />
+      <stop offset="0.55" stop-color="#EFF2F7" />
+      <stop offset="1" stop-color="#DCE3EE" />
+    </linearGradient>
+    <linearGradient id="fold-grad" x1="296" y1="132" x2="372" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D4DDE9" />
+      <stop offset="1" stop-color="#F7F9FC" />
+    </linearGradient>
+    <linearGradient id="badge-grad" x1="132" y1="148" x2="132" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#DF3646" />
+      <stop offset="1" stop-color="#A41725" />
+    </linearGradient>
+    <linearGradient id="nib-grad" x1="274" y1="376" x2="340" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E3E9F2" />
+      <stop offset="1" stop-color="#AEB9CB" />
+    </linearGradient>
+    <linearGradient id="barrel-grad" x1="340" y1="242" x2="406" y2="278" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8B95A8" />
+      <stop offset="1" stop-color="#545E70" />
+    </linearGradient>
+  </defs>
+
+  <!-- Folded-corner PDF sheet -->
+  <g filter="url(#doc-shadow)">
+    <path d="M296 32H132C112.118 32 96 48.118 96 68V444C96 463.882 112.118 480 132 480H360C379.882 480 396 463.882 396 444V132L296 32Z"
+          fill="url(#paper-grad)" stroke="#B8C4D6" stroke-width="4" />
+  </g>
+
+  <!-- Subtle folded dog-ear flap + shadow -->
+  <path d="M296 32V112C296 123.046 304.954 132 316 132H396L296 32Z" fill="url(#fold-grad)" stroke="#B8C4D6" stroke-width="3" stroke-linejoin="round" />
+
+  <!-- Crisp aligned document text bars -->
+  <rect x="136" y="88"  width="124" height="24" rx="12" fill="#9CA8B9" opacity="0.72" />
+  <rect x="136" y="148" width="168" height="24" rx="12" fill="#9CA8B9" opacity="0.50" />
+  <rect x="136" y="212" width="212" height="24" rx="12" fill="#9CA8B9" opacity="0.34" />
+  <rect x="136" y="276" width="212" height="24" rx="12" fill="#9CA8B9" opacity="0.28" />
+  <rect x="136" y="340" width="164" height="24" rx="12" fill="#9CA8B9" opacity="0.22" />
+  <rect x="136" y="404" width="128" height="24" rx="12" fill="#9CA8B9" opacity="0.16" />
+
+  <!-- Stylus shadow clipped to sheet -->
+  <g clip-path="url(#doc-clip)">
+    <path d="M276 446L284 356L400 146C410 128 433 121 451 131C469 141 476 164 466 182L350 392L276 446Z"
+          fill="#0F172A" fill-opacity="0.18" transform="translate(-4, 10)" filter="url(#pen-shadow)" />
+  </g>
+
+  <!-- Brink stylus (bottom-right) -->
+  <path d="M280 436L290 344L356 380L280 436Z" fill="url(#nib-grad)" />
+  <path d="M280 436L284 396L312 411L280 436Z" fill="#D92D3E" />
+  <path d="M289 346L404 138C414 120 437 113 455 123C473 133 480 156 470 174L355 382L289 346Z" fill="url(#barrel-grad)" />
+
+  <!-- Crimson brink signature badge (left) -->
+  <g filter="url(#badge-shadow)">
+    <rect x="36" y="148" width="192" height="192" rx="32" fill="url(#badge-grad)" />
+    <rect x="38" y="150" width="188" height="188" rx="30" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="3" />
+  </g>
+  <path d="M68 286C93.6 280.5 127.4 210.1 97.2 205.5C67 200.9 73.4 287.8 107.2 286C130.1 284.2 143.8 248.5 160.3 254.9C171.3 259.5 179.5 269.6 194.5 267.1"
+        stroke="#FFFFFF" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

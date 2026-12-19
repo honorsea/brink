@@ -185,6 +185,8 @@ public:
 
     virtual size_t DisplayListCacheBytes() const = 0;
     virtual void TrimDisplayListCache(size_t maxBytes) = 0;
+    virtual void RequestAbort() noexcept {}
+    virtual void ResetAbort() noexcept {}
 };
 
 } // namespace brink

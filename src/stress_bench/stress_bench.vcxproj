@@ -86,12 +86,14 @@
   </ItemDefinitionGroup>
 
   <ItemGroup>
+    <ClInclude Include="..\core\CoreUtils.h" />
     <ClInclude Include="..\core\InkTypes.h" />
     <ClInclude Include="..\core\MarkupTypes.h" />
     <ClInclude Include="..\core\PageLayout.h" />
     <ClInclude Include="..\core\AppStateStore.h" />
     <ClInclude Include="..\core\StrokeGeometry.h" />
     <ClInclude Include="..\core\StrokeSplitter.h" />
+    <ClInclude Include="..\core\ShapeRecognizer.h" />
     <ClInclude Include="..\core\AnnotationStore.h" />
     <ClInclude Include="..\core\IDocumentEngine.h" />
     <ClInclude Include="..\core\MuPdfEngine.h" />
@@ -104,8 +106,11 @@
     <ClCompile Include="..\core\AppStateStore.cpp" />
     <ClCompile Include="..\core\StrokeGeometry.cpp" />
     <ClCompile Include="..\core\StrokeSplitter.cpp" />
+    <ClCompile Include="..\core\ShapeRecognizer.cpp" />
     <ClCompile Include="..\core\AnnotationStore.cpp" />
     <ClCompile Include="..\core\MuPdfEngine.cpp" />
+    <ClCompile Include="..\core\MuPdfAnnotations.cpp" />
+    <ClCompile Include="..\core\MuPdfPageOps.cpp" />
     <ClCompile Include="..\core\DocumentWorker.cpp" />
   </ItemGroup>
 

@@ -27,8 +27,9 @@ enum class ShapeKind : uint8_t
     Rectangle = 0,
     RoundedRect = 1,
     Ellipse = 2,
-    Line = 3,
-    Arrow = 4
+    Triangle = 3,
+    Line = 4,
+    Arrow = 5
 };
 
 enum class HighlighterMode : uint8_t
@@ -161,10 +162,15 @@ struct InkToolSettings
 
     bool pressureSensitive = true;
     bool drawWithTouchOrMouse = false; // Default OFF: automatic palm rejection (touch always pans/zooms)
+    bool usePrecisionEraser = false;   // Persists last chosen eraser mode across tool switches
+    bool autoShape = false;            // Hold-to-snap freehand pen strokes to clean vector shapes
     HighlighterMode highlighterMode = HighlighterMode::SmartText;
 
     ShapeKind shapeKind = ShapeKind::Rectangle;
     InkColor shapeColor{ 0.11f, 0.36f, 1.00f, 1.0f };
+    InkColor shapeFillColor{ 0.11f, 0.36f, 1.00f, 0.22f };
+    bool shapeHasStroke = true;
+    bool shapeHasFill = false;
     float shapeWidthPt = 2.0f;
 };
 

@@ -1,6 +1,8 @@
 #include "DocumentWorker.h"
 
 #include <algorithm>
+#include <cmath>
+#include <utility>
 
 namespace brink
 {
@@ -8,376 +10,123 @@ namespace brink
 DocumentWorker::DocumentWorker(std::unique_ptr<IDocumentEngine> engine)
     : m_engine(std::move(engine))
 {
-    m_thread = std::thread([this]() { WorkerLoop(); });
+    m_thread = std::thread(&DocumentWorker::WorkerLoop, this);
 }
 
-DocumentWorker::~DocumentWorker()
-{
-    Shutdown();
-}
+DocumentWorker::~DocumentWorker() { Shutdown(); }
 
-void DocumentWorker::SetCallbacks(
-    OpenCallback onOpen,
-    LowResCallback onLowRes,
-    TileCallback onTile,
-    SaveCallback onSave)
+void DocumentWorker::SetCallbacks(OpenCallback o, LowResCallback l, TileCallback t, SaveCallback s)
 {
     std::lock_guard lock(m_mutex);
-    m_onOpen = std::move(onOpen);
-    m_onLowRes = std::move(onLowRes);
-    m_onTile = std::move(onTile);
-    m_onSave = std::move(onSave);
+    m_onOpen = std::move(o); m_onLowRes = std::move(l); m_onTile = std::move(t); m_onSave = std::move(s);
 }
 
-void DocumentWorker::SetAuxiliaryCallbacks(
-    TextCallback onText,
-    OutlineCallback onOutline,
-    ThumbnailCallback onThumbnail,
-    SearchCallback onSearch)
+void DocumentWorker::SetAuxiliaryCallbacks(TextCallback tx, OutlineCallback ol, ThumbnailCallback th, SearchCallback sc)
 {
     std::lock_guard lock(m_mutex);
-    m_onText = std::move(onText);
-    m_onOutline = std::move(onOutline);
-    m_onThumbnail = std::move(onThumbnail);
-    m_onSearch = std::move(onSearch);
+    m_onText = std::move(tx); m_onOutline = std::move(ol); m_onThumbnail = std::move(th); m_onSearch = std::move(sc);
 }
 
-void DocumentWorker::SetMilestone4Callbacks(
-    PageOpCallback onPageOp,
-    PageWidgetsCallback onPageWidgets,
-    FormUpdateCallback onFormUpdate)
+void DocumentWorker::SetMilestone4Callbacks(PageOpCallback po, PageWidgetsCallback pw, FormUpdateCallback fu)
 {
     std::lock_guard lock(m_mutex);
-    m_onPageOp = std::move(onPageOp);
-    m_onPageWidgets = std::move(onPageWidgets);
-    m_onFormUpdate = std::move(onFormUpdate);
+    m_onPageOp = std::move(po); m_onPageWidgets = std::move(pw); m_onFormUpdate = std::move(fu);
 }
 
-uint64_t DocumentWorker::RequestOpen(const std::wstring& filePath)
-{
-    const uint64_t newDocId = m_activeDocId.fetch_add(1, std::memory_order_acq_rel) + 1;
-    m_generation.fetch_add(1, std::memory_order_acq_rel);
-    m_searchId.fetch_add(1, std::memory_order_acq_rel);
-
-    {
-        std::lock_guard lock(m_mutex);
-        std::priority_queue<Job, std::vector<Job>, JobCompare> empty;
-        std::swap(m_queue, empty);
-
-        Job job{};
-        job.priority = RenderPriority::Open;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::Open;
-        job.docId = newDocId;
-        job.filePath = filePath;
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-    return newDocId;
-}
-
-void DocumentWorker::RequestSave(uint64_t docId, SaveRequest request)
-{
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
-        {
-            return;
-        }
-        Job job{};
-        job.priority = RenderPriority::Save;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::Save;
-        job.docId = docId;
-        job.saveRequest = std::move(request);
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-}
-
-uint64_t DocumentWorker::BumpGeneration()
-{
-    return m_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-}
-
-void DocumentWorker::UpdateVisiblePageRange(uint32_t firstPage, uint32_t lastPage) noexcept
-{
-    m_visibleFirstPage.store(firstPage, std::memory_order_release);
-    m_visibleLastPage.store(lastPage, std::memory_order_release);
-}
-
-void DocumentWorker::RequestLowResPage(
-    uint64_t docId,
-    uint32_t pageIndex,
-    uint32_t maxDimensionPx,
-    RenderPriority priority)
-{
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
-        {
-            return;
-        }
-        Job job{};
-        job.priority = priority;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::LowRes;
-        job.docId = docId;
-        job.pageIndex = pageIndex;
-        job.maxDimensionPx = maxDimensionPx;
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-}
-
-void DocumentWorker::RequestThumbnail(uint64_t docId, uint32_t pageIndex, uint32_t maxDimensionPx)
-{
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
-        {
-            return;
-        }
-        Job job{};
-        job.priority = RenderPriority::Thumbnail;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::Thumbnail;
-        job.docId = docId;
-        job.pageIndex = pageIndex;
-        job.maxDimensionPx = maxDimensionPx;
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-}
-
-void DocumentWorker::RequestTile(
-    uint64_t docId,
-    uint64_t generation,
-    TileKey key,
-    float scale,
-    int32_t originXPx,
-    int32_t originYPx,
-    uint32_t widthPx,
-    uint32_t heightPx,
-    RenderPriority priority)
-{
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
-        {
-            return;
-        }
-        Job job{};
-        job.priority = priority;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::Tile;
-        job.docId = docId;
-        job.generation = generation;
-        job.pageIndex = key.pageIndex;
-        job.tileKey = key;
-        job.scale = scale;
-        job.originXPx = originXPx;
-        job.originYPx = originYPx;
-        job.widthPx = widthPx;
-        job.heightPx = heightPx;
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-}
-
-void DocumentWorker::RequestTextExtract(uint64_t docId, uint32_t pageIndex)
-{
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
-        {
-            return;
-        }
-        Job job{};
-        job.priority = RenderPriority::TextExtract;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::TextExtract;
-        job.docId = docId;
-        job.pageIndex = pageIndex;
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-}
-
-void DocumentWorker::RequestOutline(uint64_t docId)
-{
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
-        {
-            return;
-        }
-        Job job{};
-        job.priority = RenderPriority::Outline;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::Outline;
-        job.docId = docId;
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-}
-
-uint64_t DocumentWorker::RequestSearch(uint64_t docId, const std::string& queryUtf8, bool matchCase)
-{
-    const uint64_t sid = m_searchId.fetch_add(1, std::memory_order_acq_rel) + 1;
-    if (queryUtf8.empty())
-    {
-        return sid;
-    }
-
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
-        {
-            return sid;
-        }
-        Job job{};
-        job.priority = RenderPriority::Search;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::SearchChunk;
-        job.docId = docId;
-        job.searchId = sid;
-        job.searchQuery = queryUtf8;
-        job.searchMatchCase = matchCase;
-        job.searchNextPage = 0;
-        job.searchTotalMatches = 0;
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-    return sid;
-}
-
-void DocumentWorker::RequestDocumentProperties(uint64_t docId, PropertiesCallback cb)
-{
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
-        {
-            return;
-        }
-        Job job{};
-        job.priority = RenderPriority::TextExtract;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::DocProperties;
-        job.docId = docId;
-        job.propertiesCallback = std::move(cb);
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-}
-
-void DocumentWorker::CancelSearch()
-{
-    m_searchId.fetch_add(1, std::memory_order_acq_rel);
-}
-
-void DocumentWorker::RequestPageOp(uint64_t docId, PageOpRequest request)
-{
-    // Bump generation & cancel search on mutating ops so stale renders don't race past structural edits.
-    if (request.kind != PageOpKind::Extract)
-    {
-        m_generation.fetch_add(1, std::memory_order_acq_rel);
-        m_searchId.fetch_add(1, std::memory_order_acq_rel);
-    }
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
-        {
-            return;
-        }
-        Job job{};
-        job.priority = RenderPriority::Save;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::PageOp;
-        job.docId = docId;
-        job.pageOpRequest = std::move(request);
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-}
-
-void DocumentWorker::RequestPageWidgets(uint64_t docId, uint32_t pageIndex)
-{
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
-        {
-            return;
-        }
-        Job job{};
-        job.priority = RenderPriority::TextExtract;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::PageWidgets;
-        job.docId = docId;
-        job.pageIndex = pageIndex;
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-}
-
-void DocumentWorker::RequestSetWidgetValue(
-    uint64_t docId,
-    uint32_t pageIndex,
-    uint32_t widgetIndex,
-    std::string valueUtf8,
-    bool isToggle)
-{
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
-        {
-            return;
-        }
-        Job job{};
-        job.priority = RenderPriority::Save;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::SetWidgetValue;
-        job.docId = docId;
-        job.pageIndex = pageIndex;
-        job.widgetIndex = widgetIndex;
-        job.widgetValue = std::move(valueUtf8);
-        job.widgetIsToggle = isToggle;
-        m_queue.push(std::move(job));
-    }
-    m_cv.notify_one();
-}
-
-void DocumentWorker::RequestTrimCache(size_t maxBytes)
+void DocumentWorker::Enqueue(RenderPriority p, uint64_t docId, uint64_t gen, JobPayload&& payload)
 {
     {
         std::lock_guard lock(m_mutex);
         if (m_stop) return;
-        Job job{};
-        job.priority = RenderPriority::Search;
-        job.sequence = m_nextSequence++;
-        job.kind = JobKind::TrimCache;
-        job.docId = m_activeDocId.load(std::memory_order_acquire);
-        job.trimMaxBytes = maxBytes;
-        m_queue.push(std::move(job));
+        m_queue.push(Job{ p, m_nextSequence++, docId, gen, std::move(payload) });
     }
     m_cv.notify_one();
 }
 
+uint64_t DocumentWorker::RequestOpen(const std::wstring& filePath)
+{
+    const uint64_t docId = m_activeDocId.fetch_add(1, std::memory_order_acq_rel) + 1;
+    m_generation.fetch_add(1, std::memory_order_acq_rel);
+    m_searchId.fetch_add(1, std::memory_order_acq_rel);
+    m_visibleFirstPage.store(0, std::memory_order_relaxed);
+    m_visibleLastPage.store(0, std::memory_order_relaxed);
+    if (m_engine) m_engine->RequestAbort();
+    Enqueue(RenderPriority::Open, docId, 0, OpenJob{ filePath });
+    return docId;
+}
+
+void DocumentWorker::RequestClose()
+{
+    m_activeDocId.fetch_add(1, std::memory_order_acq_rel);
+    m_generation.fetch_add(1, std::memory_order_acq_rel);
+    m_searchId.fetch_add(1, std::memory_order_acq_rel);
+    if (m_engine) m_engine->RequestAbort();
+    Enqueue(RenderPriority::Open, 0, 0, CloseJob{});
+}
+
+void DocumentWorker::RequestSave(uint64_t docId, SaveRequest req) { Enqueue(RenderPriority::Save, docId, 0, SaveJob{ std::move(req) }); }
+uint64_t DocumentWorker::BumpGeneration() { return m_generation.fetch_add(1, std::memory_order_acq_rel) + 1; }
+void DocumentWorker::UpdateVisiblePageRange(uint32_t first, uint32_t last) noexcept
+{
+    m_visibleFirstPage.store(first, std::memory_order_relaxed);
+    m_visibleLastPage.store(last, std::memory_order_relaxed);
+}
+
+void DocumentWorker::RequestLowResPage(uint64_t d, uint32_t p, uint32_t maxDim, RenderPriority prio) { Enqueue(prio, d, 0, LowResJob{ p, maxDim }); }
+void DocumentWorker::RequestThumbnail(uint64_t d, uint32_t p, uint32_t maxDim) { Enqueue(RenderPriority::Thumbnail, d, 0, ThumbJob{ p, maxDim }); }
+void DocumentWorker::RequestTile(uint64_t d, uint64_t gen, TileKey k, float sc, int32_t ox, int32_t oy, uint32_t w, uint32_t h, RenderPriority prio)
+{
+    Enqueue(prio, d, gen, TileJob{ k, sc, ox, oy, w, h });
+}
+void DocumentWorker::RequestTextExtract(uint64_t d, uint32_t p) { Enqueue(RenderPriority::TextExtract, d, 0, TextJob{ p }); }
+void DocumentWorker::RequestOutline(uint64_t d) { Enqueue(RenderPriority::Outline, d, 0, OutlineJob{}); }
+
+uint64_t DocumentWorker::RequestSearch(uint64_t docId, const std::string& queryUtf8, bool matchCase)
+{
+    const uint64_t sid = m_searchId.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (!queryUtf8.empty())
+        Enqueue(RenderPriority::Search, docId, 0, SearchChunkJob{ sid, queryUtf8, matchCase, 0, 0 });
+    return sid;
+}
+
+void DocumentWorker::CancelSearch() { m_searchId.fetch_add(1, std::memory_order_acq_rel); }
+void DocumentWorker::RequestDocumentProperties(uint64_t d, PropertiesCallback cb) { Enqueue(RenderPriority::Outline, d, 0, PropsJob{ std::move(cb) }); }
+void DocumentWorker::RequestPageOp(uint64_t d, PageOpRequest req) { Enqueue(RenderPriority::Save, d, 0, PageOpJob{ std::move(req) }); }
+void DocumentWorker::RequestPageWidgets(uint64_t d, uint32_t p) { Enqueue(RenderPriority::TextExtract, d, 0, WidgetsJob{ p }); }
+void DocumentWorker::RequestSetWidgetValue(uint64_t d, uint32_t p, uint32_t w, std::string val, bool tog)
+{
+    Enqueue(RenderPriority::TextExtract, d, 0, SetWidgetJob{ p, w, std::move(val), tog });
+}
+void DocumentWorker::RequestTrimCache(size_t maxBytes) { Enqueue(RenderPriority::Prefetch, 0, 0, TrimJob{ maxBytes }); }
+
+void DocumentWorker::RequestRenderPageSync(uint64_t docId, uint32_t pageIndex, float scale, PixelBuffer& outPixels)
+{
+    std::mutex doneMtx;
+    std::condition_variable doneCv;
+    bool done = false;
+    Enqueue(RenderPriority::Page1Immediate, docId, 0, SyncRenderJob{ pageIndex, scale, &outPixels, &doneCv, &done, &doneMtx });
+    std::unique_lock lk(doneMtx);
+    doneCv.wait(lk, [&] { return done; });
+}
+
 void DocumentWorker::Shutdown()
 {
+    m_activeDocId.fetch_add(1, std::memory_order_acq_rel);
+    m_generation.fetch_add(1, std::memory_order_acq_rel);
+    m_searchId.fetch_add(1, std::memory_order_acq_rel);
+    if (m_engine) m_engine->RequestAbort();
     {
         std::lock_guard lock(m_mutex);
-        if (m_stop)
-        {
-            return;
-        }
         m_stop = true;
+        std::priority_queue<Job, std::vector<Job>, JobCompare> empty;
+        m_queue.swap(empty);
+        m_onOpen = nullptr; m_onLowRes = nullptr; m_onTile = nullptr; m_onSave = nullptr;
+        m_onText = nullptr; m_onOutline = nullptr; m_onThumbnail = nullptr; m_onSearch = nullptr;
+        m_onPageOp = nullptr; m_onPageWidgets = nullptr; m_onFormUpdate = nullptr;
     }
     m_cv.notify_all();
-    if (m_thread.joinable())
-    {
+    if (m_thread.joinable() && m_thread.get_id() != std::this_thread::get_id())
         m_thread.join();
-    }
 }
 
 void DocumentWorker::WorkerLoop()
@@ -385,336 +134,195 @@ void DocumentWorker::WorkerLoop()
     while (true)
     {
         Job job{};
-        OpenCallback onOpen;
-        LowResCallback onLowRes;
-        TileCallback onTile;
-        SaveCallback onSave;
-        TextCallback onText;
-        OutlineCallback onOutline;
-        ThumbnailCallback onThumbnail;
-        SearchCallback onSearch;
-        PageOpCallback onPageOp;
-        PageWidgetsCallback onPageWidgets;
-        FormUpdateCallback onFormUpdate;
-
         {
             std::unique_lock lock(m_mutex);
             m_cv.wait(lock, [this]() { return m_stop || !m_queue.empty(); });
-            if (m_stop)
-            {
-                break;
-            }
+            if (m_stop) break;
             job = std::move(const_cast<Job&>(m_queue.top()));
             m_queue.pop();
-            onOpen = m_onOpen;
-            onLowRes = m_onLowRes;
-            onTile = m_onTile;
-            onSave = m_onSave;
-            onText = m_onText;
-            onOutline = m_onOutline;
-            onThumbnail = m_onThumbnail;
-            onSearch = m_onSearch;
-            onPageOp = m_onPageOp;
-            onPageWidgets = m_onPageWidgets;
-            onFormUpdate = m_onFormUpdate;
         }
 
-        if (job.docId != m_activeDocId.load(std::memory_order_acquire))
+        if (!m_engine) continue;
+        m_engine->ResetAbort();
+        const uint64_t curDoc = m_activeDocId.load(std::memory_order_acquire);
+
+        auto getCb = [&](auto& member) {
+            std::lock_guard lock(m_mutex);
+            return member;
+        };
+        auto isStaleDoc = [&]() { return job.docId != curDoc; };
+
+        if (auto* j = std::get_if<CloseJob>(&job.payload))
         {
-            continue;
+            (void)j;
+            m_engine->Close();
+            m_initialPage0RenderedDocId = 0;
         }
-
-        if (job.kind == JobKind::Open)
+        else if (auto* j = std::get_if<TrimJob>(&job.payload))
         {
-            OpenResult result{};
-            result.metadata.filePath = job.filePath;
-            result.success = m_engine->Open(job.filePath, result.error);
-            if (result.success)
-            {
-                result.metadata.pageCount = m_engine->PageCount();
-                result.metadata.pageSizes = m_engine->GetAllPageSizes();
-                result.metadata.hasDigitalSignatures = m_engine->HasDigitalSignatures();
-            }
-
-            if (onOpen)
-            {
-                onOpen(job.docId, std::move(result));
-            }
-
-            if (result.success && result.metadata.pageCount > 0)
-            {
-                LowResResult page1{};
-                page1.docId = job.docId;
-                page1.pageIndex = 0;
-                if (m_engine->RenderLowResPage(0, 384, page1.pixels) && onLowRes)
-                {
-                    m_initialPage0RenderedDocId = job.docId;
-                    onLowRes(std::move(page1));
-                }
-            }
+            m_engine->TrimDisplayListCache(j->maxBytes);
         }
-        else if (job.kind == JobKind::Save)
+        else if (auto* j = std::get_if<OpenJob>(&job.payload))
         {
-            SaveResult result{};
-            m_engine->SaveWithAnnotations(job.saveRequest, result);
-            if (onSave)
-            {
-                onSave(job.docId, std::move(result), std::move(job.saveRequest.payload));
-            }
-        }
-        else if (job.kind == JobKind::LowRes)
-        {
-            // Avoid duplicate Page 0 low-res render immediately after Open() already pushed it.
-            if (job.pageIndex == 0 && m_initialPage0RenderedDocId == job.docId)
-            {
-                m_initialPage0RenderedDocId = 0;
-                continue;
-            }
-            const uint32_t visFirst = m_visibleFirstPage.load(std::memory_order_acquire);
-            const uint32_t visLast = m_visibleLastPage.load(std::memory_order_acquire);
-            const uint32_t keepStart = (visFirst >= 3) ? (visFirst - 3) : 0;
-            const uint32_t keepEnd = visLast + 3;
-            if (job.pageIndex < keepStart || job.pageIndex > keepEnd)
-            {
-                continue;
-            }
-
-            LowResResult result{};
-            result.docId = job.docId;
-            result.pageIndex = job.pageIndex;
-            m_engine->RenderLowResPage(job.pageIndex, job.maxDimensionPx, result.pixels);
-            if (onLowRes)
-            {
-                onLowRes(std::move(result));
-            }
-        }
-        else if (job.kind == JobKind::Thumbnail)
-        {
-            ThumbnailResult result{};
-            result.docId = job.docId;
-            result.pageIndex = job.pageIndex;
-            m_engine->RenderLowResPage(job.pageIndex, job.maxDimensionPx, result.pixels);
-            if (onThumbnail)
-            {
-                onThumbnail(std::move(result));
-            }
-        }
-        else if (job.kind == JobKind::Tile)
-        {
-            if (job.generation != m_generation.load(std::memory_order_acquire))
-            {
-                continue;
-            }
-
-            const uint32_t visFirst = m_visibleFirstPage.load(std::memory_order_acquire);
-            const uint32_t visLast = m_visibleLastPage.load(std::memory_order_acquire);
-            const uint32_t keepStart = (visFirst >= 2) ? (visFirst - 2) : 0;
-            const uint32_t keepEnd = visLast + 2;
-            if (job.pageIndex < keepStart || job.pageIndex > keepEnd)
-            {
-                continue;
-            }
-
-            TileResult result{};
-            result.docId = job.docId;
-            result.key = job.tileKey;
-            m_engine->RenderTile(
-                job.pageIndex,
-                job.scale,
-                job.originXPx,
-                job.originYPx,
-                job.widthPx,
-                job.heightPx,
-                result.pixels);
-            if (onTile)
-            {
-                onTile(std::move(result));
-            }
-        }
-        else if (job.kind == JobKind::TextExtract)
-        {
-            TextExtractResult result{};
-            result.docId = job.docId;
-            result.pageIndex = job.pageIndex;
-            m_engine->ExtractPageText(job.pageIndex, result.text);
-            if (onText)
-            {
-                onText(std::move(result));
-            }
-        }
-        else if (job.kind == JobKind::Outline)
-        {
-            OutlineResult result{};
-            result.docId = job.docId;
-            m_engine->GetOutline(result.items);
-            if (onOutline)
-            {
-                onOutline(std::move(result));
-            }
-        }
-        else if (job.kind == JobKind::SearchChunk)
-        {
-            if (job.searchId != m_searchId.load(std::memory_order_acquire))
-            {
-                continue;
-            }
-
-            const uint32_t totalPages = m_engine->PageCount();
-            constexpr uint32_t kPagesPerChunk = 8;
-            constexpr uint32_t kMaxMatches = 500;
-
-            SearchProgressResult progress{};
-            progress.docId = job.docId;
-            progress.searchId = job.searchId;
-            progress.totalPages = totalPages;
-
-            uint32_t p = job.searchNextPage;
-            uint32_t scanned = 0;
-            uint32_t totalMatches = job.searchTotalMatches;
-            while (p < totalPages && scanned < kPagesPerChunk && totalMatches < kMaxMatches)
-            {
-                if (job.searchId != m_searchId.load(std::memory_order_acquire))
-                {
-                    break;
-                }
-                std::vector<SearchMatch> pageMatches;
-                m_engine->SearchPageText(p, job.searchQuery, pageMatches, job.searchMatchCase);
-                for (auto& m : pageMatches)
-                {
-                    if (totalMatches >= kMaxMatches) break;
-                    progress.newMatches.push_back(std::move(m));
-                    totalMatches++;
-                }
-                ++p;
-                ++scanned;
-            }
-
-            if (job.searchId != m_searchId.load(std::memory_order_acquire))
-            {
-                continue;
-            }
-
-            progress.scannedPages = p;
-            progress.finished = (p >= totalPages || totalMatches >= kMaxMatches);
-
-            if (onSearch && (!progress.newMatches.empty() || progress.finished))
-            {
-                onSearch(std::move(progress));
-            }
-
-            if (!progress.finished)
-            {
-                std::lock_guard lock(m_mutex);
-                if (!m_stop && job.docId == m_activeDocId.load(std::memory_order_acquire) &&
-                    job.searchId == m_searchId.load(std::memory_order_acquire))
-                {
-                    Job next{};
-                    next.priority = RenderPriority::Search;
-                    next.sequence = m_nextSequence++;
-                    next.kind = JobKind::SearchChunk;
-                    next.docId = job.docId;
-                    next.searchId = job.searchId;
-                    next.searchQuery = std::move(job.searchQuery);
-                    next.searchMatchCase = job.searchMatchCase;
-                    next.searchNextPage = p;
-                    next.searchTotalMatches = totalMatches;
-                    m_queue.push(std::move(next));
-                }
-            }
-        }
-        else if (job.kind == JobKind::PageOp)
-        {
-            const auto& req = job.pageOpRequest;
-            PageOpResult res{};
-            res.docId = job.docId;
-            res.kind = req.kind;
-            res.pageIndices = req.pageIndices;
-            res.rotateDeltaCW = req.rotateDeltaCW;
-            res.insertAtIndex = req.insertAtIndex;
-            res.path = req.path;
-            res.oldPageSizes = m_engine->GetAllPageSizes();
-
-            switch (req.kind)
-            {
-            case PageOpKind::Reorder:
-                res.success = m_engine->ReorderPages(req.pageIndices, res.error);
-                break;
-            case PageOpKind::Rotate:
-                res.success = m_engine->RotatePages(req.pageIndices, req.rotateDeltaCW, res.error);
-                break;
-            case PageOpKind::Delete:
-                res.success = m_engine->DeletePages(req.pageIndices, res.error);
-                break;
-            case PageOpKind::Merge:
-                res.success = m_engine->MergePdf(req.path, req.insertAtIndex, res.insertedCount, res.error);
-                break;
-            case PageOpKind::Extract:
-                res.success = m_engine->ExtractPages(req.pageIndices, req.path, res.error);
-                break;
-            case PageOpKind::Duplicate:
-                res.success = m_engine->DuplicatePages(req.pageIndices, res.error);
-                break;
-            case PageOpKind::InsertBlank:
-                res.success = m_engine->InsertBlankPage(req.insertAtIndex, req.blankWidthPt, req.blankHeightPt, res.error);
-                break;
-            }
-
-            res.newPageCount = m_engine->PageCount();
-            res.newPageSizes = m_engine->GetAllPageSizes();
-            res.structureDirty = m_engine->HasUnsavedStructuralOrFormEdits();
-            if (onPageOp)
-            {
-                onPageOp(std::move(res));
-            }
-        }
-        else if (job.kind == JobKind::PageWidgets)
-        {
-            PageWidgetsResult res{};
-            res.docId = job.docId;
-            res.pageIndex = job.pageIndex;
-            m_engine->GetPageFormFields(job.pageIndex, res.fields);
-            if (onPageWidgets)
-            {
-                onPageWidgets(std::move(res));
-            }
-        }
-        else if (job.kind == JobKind::SetWidgetValue)
-        {
-            FormUpdateResult res{};
-            res.docId = job.docId;
-            res.pageIndex = job.pageIndex;
-            res.widgetIndex = job.widgetIndex;
-            res.success = m_engine->SetFormFieldValue(
-                job.pageIndex,
-                job.widgetIndex,
-                job.widgetValue,
-                job.widgetIsToggle,
-                res.affectedPages,
-                res.error);
+            if (isStaleDoc()) continue;
+            OpenResult res{};
+            res.success = m_engine->Open(j->filePath, res.error);
             if (res.success)
             {
-                m_engine->GetPageFormFields(job.pageIndex, res.refreshedPageFields);
+                res.metadata = { j->filePath, m_engine->PageCount(), m_engine->GetAllPageSizes(), m_engine->HasDigitalSignatures() };
+                m_initialPage0RenderedDocId = 0;
             }
-            res.formsDirty = m_engine->HasUnsavedStructuralOrFormEdits();
-            if (onFormUpdate)
+            if (auto cb = getCb(m_onOpen)) cb(job.docId, std::move(res));
+
+            if (res.success && m_engine->PageCount() > 0 && !isStaleDoc())
             {
-                onFormUpdate(std::move(res));
+                LowResResult lr{ job.docId, 0, {} };
+                if (m_engine->RenderLowResPage(0, 384, lr.pixels) && !lr.pixels.Empty() && !isStaleDoc())
+                {
+                    m_initialPage0RenderedDocId = job.docId;
+                    if (auto cb = getCb(m_onLowRes)) cb(std::move(lr));
+                }
             }
         }
-        else if (job.kind == JobKind::DocProperties)
+        else if (auto* j = std::get_if<SaveJob>(&job.payload))
         {
+            if (isStaleDoc()) continue;
+            SaveResult sr{};
+            m_engine->SaveWithAnnotations(j->req, sr);
+            if (auto cb = getCb(m_onSave)) cb(job.docId, std::move(sr), std::move(j->req.payload));
+        }
+        else if (auto* j = std::get_if<LowResJob>(&job.payload))
+        {
+            if (isStaleDoc() || !m_engine->IsOpen()) continue;
+            if (j->pageIndex == 0 && m_initialPage0RenderedDocId == job.docId && j->maxDimPx <= 384) continue;
+            const uint32_t vf = m_visibleFirstPage.load(std::memory_order_relaxed);
+            const uint32_t vl = m_visibleLastPage.load(std::memory_order_relaxed);
+            if (vl >= vf && (j->pageIndex + 4 < vf || j->pageIndex > vl + 4)) continue;
+            LowResResult lr{ job.docId, j->pageIndex, {} };
+            if (m_engine->RenderLowResPage(j->pageIndex, j->maxDimPx, lr.pixels) && !lr.pixels.Empty() && !isStaleDoc())
+                if (auto cb = getCb(m_onLowRes)) cb(std::move(lr));
+        }
+        else if (auto* j = std::get_if<ThumbJob>(&job.payload))
+        {
+            if (isStaleDoc() || !m_engine->IsOpen()) continue;
+            ThumbnailResult tr{ job.docId, j->pageIndex, {} };
+            if (m_engine->RenderLowResPage(j->pageIndex, j->maxDimPx, tr.pixels) && !tr.pixels.Empty() && !isStaleDoc())
+                if (auto cb = getCb(m_onThumbnail)) cb(std::move(tr));
+        }
+        else if (auto* j = std::get_if<TileJob>(&job.payload))
+        {
+            if (isStaleDoc() || job.generation != m_generation.load(std::memory_order_acquire) || !m_engine->IsOpen()) continue;
+            const uint32_t vf = m_visibleFirstPage.load(std::memory_order_relaxed);
+            const uint32_t vl = m_visibleLastPage.load(std::memory_order_relaxed);
+            if (vl >= vf && (j->key.pageIndex + 2 < vf || j->key.pageIndex > vl + 2)) continue;
+            TileResult tr{ job.docId, j->key, {} };
+            if (m_engine->RenderTile(j->key.pageIndex, j->scale, j->ox, j->oy, j->w, j->h, tr.pixels) &&
+                !tr.pixels.Empty() && !isStaleDoc() && job.generation == m_generation.load(std::memory_order_acquire))
+                if (auto cb = getCb(m_onTile)) cb(std::move(tr));
+        }
+        else if (auto* j = std::get_if<TextJob>(&job.payload))
+        {
+            if (isStaleDoc() || !m_engine->IsOpen()) continue;
+            TextExtractResult tr{ job.docId, j->pageIndex, {} };
+            if (m_engine->ExtractPageText(j->pageIndex, tr.text) && !isStaleDoc())
+                if (auto cb = getCb(m_onText)) cb(std::move(tr));
+        }
+        else if (std::holds_alternative<OutlineJob>(job.payload))
+        {
+            if (isStaleDoc() || !m_engine->IsOpen()) continue;
+            OutlineResult r{ job.docId, {} };
+            m_engine->GetOutline(r.items);
+            if (!isStaleDoc()) if (auto cb = getCb(m_onOutline)) cb(std::move(r));
+        }
+        else if (auto* j = std::get_if<SearchChunkJob>(&job.payload))
+        {
+            if (isStaleDoc() || j->searchId != m_searchId.load(std::memory_order_acquire) || !m_engine->IsOpen()) continue;
+            const uint32_t total = m_engine->PageCount();
+            constexpr uint32_t kChunk = 8, kMaxMatches = 500;
+            const uint32_t end = std::min(total, j->nextPage + kChunk);
+            SearchProgressResult sr{ job.docId, j->searchId, {}, false, j->nextPage, total };
+            uint32_t matchesSoFar = j->totalMatches;
+            uint32_t cur = j->nextPage;
+            bool aborted = false;
+            for (; cur < end; ++cur)
+            {
+                if (j->searchId != m_searchId.load(std::memory_order_acquire) || m_activeDocId.load(std::memory_order_acquire) != job.docId)
+                { aborted = true; break; }
+                std::vector<SearchMatch> pm;
+                m_engine->SearchPageText(cur, j->query, pm, j->matchCase);
+                for (auto& m : pm) { sr.newMatches.push_back(std::move(m)); if (++matchesSoFar >= kMaxMatches) break; }
+                sr.scannedPages = cur + 1;
+                if (matchesSoFar >= kMaxMatches) { cur = total; break; }
+            }
+            if (aborted) continue;
+            sr.finished = (cur >= total) || (matchesSoFar >= kMaxMatches);
+            if (auto cb = getCb(m_onSearch)) cb(std::move(sr));
+            if (!sr.finished)
+                Enqueue(RenderPriority::Search, job.docId, 0, SearchChunkJob{ j->searchId, std::move(j->query), j->matchCase, cur, matchesSoFar });
+        }
+        else if (auto* j = std::get_if<PageOpJob>(&job.payload))
+        {
+            if (isStaleDoc() || !m_engine->IsOpen()) continue;
+            PageOpResult r{};
+            r.docId = job.docId; r.kind = j->req.kind; r.pageIndices = j->req.pageIndices;
+            r.rotateDeltaCW = j->req.rotateDeltaCW; r.insertAtIndex = j->req.insertAtIndex;
+            r.path = j->req.path; r.oldPageSizes = m_engine->GetAllPageSizes();
+            switch (j->req.kind)
+            {
+            case PageOpKind::Reorder:     r.success = m_engine->ReorderPages(j->req.pageIndices, r.error); break;
+            case PageOpKind::Rotate:      r.success = m_engine->RotatePages(j->req.pageIndices, j->req.rotateDeltaCW, r.error); break;
+            case PageOpKind::Delete:      r.success = m_engine->DeletePages(j->req.pageIndices, r.error); break;
+            case PageOpKind::Merge:       r.success = m_engine->MergePdf(j->req.path, j->req.insertAtIndex, r.insertedCount, r.error); break;
+            case PageOpKind::Extract:     r.success = m_engine->ExtractPages(j->req.pageIndices, j->req.path, r.error); break;
+            case PageOpKind::Duplicate:   r.success = m_engine->DuplicatePages(j->req.pageIndices, r.error); break;
+            case PageOpKind::InsertBlank: r.success = m_engine->InsertBlankPage(j->req.insertAtIndex, j->req.blankWidthPt, j->req.blankHeightPt, r.error); r.insertedCount = r.success ? 1 : 0; break;
+            }
+            if (r.success)
+            {
+                r.newPageCount = m_engine->PageCount();
+                r.newPageSizes = m_engine->GetAllPageSizes();
+                r.structureDirty = m_engine->HasUnsavedStructuralOrFormEdits();
+            }
+            if (auto cb = getCb(m_onPageOp)) cb(std::move(r));
+        }
+        else if (auto* j = std::get_if<WidgetsJob>(&job.payload))
+        {
+            if (isStaleDoc() || !m_engine->IsOpen()) continue;
+            PageWidgetsResult r{ job.docId, j->pageIndex, {} };
+            m_engine->GetPageFormFields(j->pageIndex, r.fields);
+            if (!isStaleDoc()) if (auto cb = getCb(m_onPageWidgets)) cb(std::move(r));
+        }
+        else if (auto* j = std::get_if<SetWidgetJob>(&job.payload))
+        {
+            if (isStaleDoc() || !m_engine->IsOpen()) continue;
+            FormUpdateResult r{ job.docId, j->pageIndex, j->widgetIndex, false, {}, {}, {}, false };
+            r.success = m_engine->SetFormFieldValue(j->pageIndex, j->widgetIndex, j->value, j->isToggle, r.affectedPages, r.error);
+            if (r.success) { m_engine->GetPageFormFields(j->pageIndex, r.refreshedPageFields); r.formsDirty = m_engine->HasUnsavedStructuralOrFormEdits(); }
+            if (!isStaleDoc()) if (auto cb = getCb(m_onFormUpdate)) cb(std::move(r));
+        }
+        else if (auto* j = std::get_if<PropsJob>(&job.payload))
+        {
+            if (isStaleDoc() || !m_engine->IsOpen()) continue;
             DocumentProperties props{};
             m_engine->GetDocumentProperties(props);
-            if (job.propertiesCallback)
-            {
-                job.propertiesCallback(job.docId, std::move(props));
-            }
+            if (!isStaleDoc() && j->cb) j->cb(job.docId, std::move(props));
         }
-        else if (job.kind == JobKind::TrimCache)
+        else if (auto* j = std::get_if<SyncRenderJob>(&job.payload))
         {
-            m_engine->TrimDisplayListCache(job.trimMaxBytes);
+            if (!isStaleDoc() && m_engine->IsOpen() && j->out)
+            {
+                const PageSize ps = m_engine->GetPageSize(j->pageIndex);
+                const uint32_t w = std::max(1u, static_cast<uint32_t>(std::ceil(ps.widthPt * j->scale)));
+                const uint32_t h = std::max(1u, static_cast<uint32_t>(std::ceil(ps.heightPt * j->scale)));
+                m_engine->RenderTile(j->pageIndex, j->scale, 0, 0, w, h, *j->out);
+            }
+            { std::lock_guard lk(*j->doneMtx); *j->done = true; }
+            j->doneCv->notify_one();
         }
     }
+
+    // Close MuPDF strictly on the worker thread that owns it before exiting.
+    if (m_engine) m_engine->Close();
 }
 
 } // namespace brink

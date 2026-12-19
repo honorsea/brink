@@ -142,6 +142,13 @@
     <Image Include="Assets\PdfFileIcon.png">
       <DeploymentContent>true</DeploymentContent>
     </Image>
+    <Image Include="Assets\PdfFileIcon.targetsize-16.png"><DeploymentContent>true</DeploymentContent></Image>
+    <Image Include="Assets\PdfFileIcon.targetsize-20.png"><DeploymentContent>true</DeploymentContent></Image>
+    <Image Include="Assets\PdfFileIcon.targetsize-24.png"><DeploymentContent>true</DeploymentContent></Image>
+    <Image Include="Assets\PdfFileIcon.targetsize-32.png"><DeploymentContent>true</DeploymentContent></Image>
+    <Image Include="Assets\PdfFileIcon.targetsize-48.png"><DeploymentContent>true</DeploymentContent></Image>
+    <Image Include="Assets\PdfFileIcon.targetsize-64.png"><DeploymentContent>true</DeploymentContent></Image>
+    <Image Include="Assets\PdfFileIcon.targetsize-256.png"><DeploymentContent>true</DeploymentContent></Image>
     <Image Include="Assets\SplashScreen.png">
       <DeploymentContent>true</DeploymentContent>
     </Image>
@@ -210,16 +217,19 @@
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </ClInclude>
     <ClInclude Include="DocumentSession.h" />
+    <ClInclude Include="UI\UiHelpers.h" />
     <ClInclude Include="Graphics\GraphicsDevice.h" />
     <ClInclude Include="Graphics\TileRenderer.h" />
     <ClInclude Include="Ink\InkInputController.h" />
     <ClInclude Include="Viewport\ViewportController.h" />
+    <ClInclude Include="..\core\CoreUtils.h" />
     <ClInclude Include="..\core\InkTypes.h" />
     <ClInclude Include="..\core\MarkupTypes.h" />
     <ClInclude Include="..\core\PageLayout.h" />
     <ClInclude Include="..\core\AppStateStore.h" />
     <ClInclude Include="..\core\StrokeGeometry.h" />
     <ClInclude Include="..\core\StrokeSplitter.h" />
+    <ClInclude Include="..\core\ShapeRecognizer.h" />
     <ClInclude Include="..\core\AnnotationStore.h" />
     <ClInclude Include="..\core\IDocumentEngine.h" />
     <ClInclude Include="..\core\MuPdfEngine.h" />
@@ -228,6 +238,7 @@
 
   <ItemGroup>
     <ApplicationDefinition Include="App.xaml" />
+    <Page Include="UI\BrinkStyles.xaml" />
     <Page Include="MainWindow.xaml" />
   </ItemGroup>
 
@@ -241,32 +252,30 @@
     <ClCompile Include="MainWindow.xaml.cpp">
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </ClCompile>
+    <ClCompile Include="UI\MainWindow_Tabs.cpp" />
+    <ClCompile Include="UI\MainWindow_Chrome.cpp" />
+    <ClCompile Include="UI\MainWindow_Input.cpp" />
+    <ClCompile Include="UI\MainWindow_Sidebar.cpp" />
+    <ClCompile Include="UI\MainWindow_Organizer.cpp" />
+    <ClCompile Include="UI\MainWindow_Overlays.cpp" />
+    <ClCompile Include="UI\MainWindow_Flyouts.cpp" />
+    <ClCompile Include="UI\MainWindow_ReadAloud.cpp" />
+    <ClCompile Include="UI\MainWindow_Split.cpp" />
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
     <ClCompile Include="Graphics\GraphicsDevice.cpp" />
     <ClCompile Include="Graphics\TileRenderer.cpp" />
     <ClCompile Include="Ink\InkInputController.cpp" />
     <ClCompile Include="Viewport\ViewportController.cpp" />
-    <ClCompile Include="..\core\PageLayout.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="..\core\AppStateStore.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="..\core\StrokeGeometry.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="..\core\StrokeSplitter.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="..\core\AnnotationStore.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="..\core\MuPdfEngine.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="..\core\DocumentWorker.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
+    <ClCompile Include="..\core\PageLayout.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\core\AppStateStore.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\core\StrokeGeometry.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\core\StrokeSplitter.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\core\ShapeRecognizer.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\core\AnnotationStore.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\core\MuPdfEngine.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\core\MuPdfAnnotations.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\core\MuPdfPageOps.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\core\DocumentWorker.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
   </ItemGroup>
 
   <ItemGroup>

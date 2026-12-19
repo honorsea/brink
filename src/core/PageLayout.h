@@ -34,8 +34,8 @@ class PageLayoutCalculator
 public:
     static constexpr float kPageGapPt = 16.0f;
     static constexpr float kSpreadGapPt = 12.0f;
-    static constexpr float kHorizontalMarginPt = 24.0f;
-    static constexpr float kVerticalMarginPt = 24.0f;
+    static constexpr float kHorizontalMarginPt = 12.0f;
+    static constexpr float kVerticalMarginPt = 18.0f;
 
     static DocumentLayoutResult Compute(
         const std::vector<PageSize>& pageSizes,

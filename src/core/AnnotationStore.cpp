@@ -1,6 +1,7 @@
 #include "AnnotationStore.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace brink
 {
@@ -10,58 +11,23 @@ namespace
 
 bool SegmentHitsRect(float ax, float ay, float bx, float by, const PdfRect& r, float pad) noexcept
 {
-    const float minX = std::min(ax, bx) - pad;
-    const float maxX = std::max(ax, bx) + pad;
-    const float minY = std::min(ay, by) - pad;
-    const float maxY = std::max(ay, by) + pad;
-    if (maxX < r.x0 || minX > r.x1 || maxY < r.y0 || minY > r.y1)
-    {
+    if (std::max(ax, bx) + pad < r.x0 || std::min(ax, bx) - pad > r.x1 ||
+        std::max(ay, by) + pad < r.y0 || std::min(ay, by) - pad > r.y1)
         return false;
-    }
-    return r.Contains(ax, ay, pad) || r.Contains(bx, by, pad) ||
-           r.Contains((ax + bx) * 0.5f, (ay + by) * 0.5f, pad);
+    return r.Contains(ax, ay, pad) || r.Contains(bx, by, pad) || r.Contains((ax + bx) * 0.5f, (ay + by) * 0.5f, pad);
 }
 
-float DistSqPointToSeg(float px, float py, float ax, float ay, float bx, float by) noexcept
+bool SegmentsWithinRadius(float ax, float ay, float bx, float by, float cx, float cy, float dx, float dy, float r) noexcept
 {
-    const float abx = bx - ax;
-    const float aby = by - ay;
-    const float lenSq = abx * abx + aby * aby;
-    if (lenSq <= 1e-6f)
-    {
-        const float dx = px - ax, dy = py - ay;
-        return dx * dx + dy * dy;
-    }
-    const float t = std::clamp(((px - ax) * abx + (py - ay) * aby) / lenSq, 0.0f, 1.0f);
-    const float cx = ax + t * abx;
-    const float cy = ay + t * aby;
-    const float dx = px - cx, dy = py - cy;
-    return dx * dx + dy * dy;
-}
-
-bool SegmentsWithinRadius(
-    float ax, float ay, float bx, float by,
-    float cx, float cy, float dx, float dy,
-    float radius) noexcept
-{
-    const float rSq = radius * radius;
-    // Fast AABB rejection
-    if (std::max(ax, bx) + radius < std::min(cx, dx) ||
-        std::min(ax, bx) - radius > std::max(cx, dx) ||
-        std::max(ay, by) + radius < std::min(cy, dy) ||
-        std::min(ay, by) - radius > std::max(cy, dy))
-    {
+    if (std::max(ax, bx) + r < std::min(cx, dx) || std::min(ax, bx) - r > std::max(cx, dx) ||
+        std::max(ay, by) + r < std::min(cy, dy) || std::min(ay, by) - r > std::max(cy, dy))
         return false;
-    }
-    // Check endpoint distances + midpoint + segment intersection
-    if (DistSqPointToSeg(ax, ay, cx, cy, dx, dy) <= rSq ||
-        DistSqPointToSeg(bx, by, cx, cy, dx, dy) <= rSq ||
-        DistSqPointToSeg(cx, cy, ax, ay, bx, by) <= rSq ||
-        DistSqPointToSeg(dx, dy, ax, ay, bx, by) <= rSq)
-    {
+    const float rSq = r * r;
+    if (PointToSegmentDistSq(ax, ay, cx, cy, dx, dy) <= rSq ||
+        PointToSegmentDistSq(bx, by, cx, cy, dx, dy) <= rSq ||
+        PointToSegmentDistSq(cx, cy, ax, ay, bx, by) <= rSq ||
+        PointToSegmentDistSq(dx, dy, ax, ay, bx, by) <= rSq)
         return true;
-    }
-    // Exact 2D proper segment intersection check (for fast crossing swipes)
     auto cross = [](float x1, float y1, float x2, float y2) noexcept { return x1 * y2 - y1 * x2; };
     const float d1 = cross(bx - ax, by - ay, cx - ax, cy - ay);
     const float d2 = cross(bx - ax, by - ay, dx - ax, dy - ay);
@@ -71,45 +37,37 @@ bool SegmentsWithinRadius(
            ((d3 > 0.0f && d4 < 0.0f) || (d3 < 0.0f && d4 > 0.0f));
 }
 
-bool ShapeHitBySegment(const ShapeAnnot& sh, float ax, float ay, float bx, float by, float eraserRadiusPt) noexcept
+bool ShapeHitBySegment(const ShapeAnnot& sh, float ax, float ay, float bx, float by, float eraserR) noexcept
 {
-    const float pad = eraserRadiusPt + sh.strokeWidthPt * 0.5f + 2.0f;
+    const float pad = eraserR + sh.strokeWidthPt * 0.5f + 2.0f;
     const PdfRect b = sh.Bounds();
-    // Fast AABB reject first
     if (std::max(ax, bx) + pad < b.x0 || std::min(ax, bx) - pad > b.x1 ||
         std::max(ay, by) + pad < b.y0 || std::min(ay, by) - pad > b.y1)
-    {
         return false;
-    }
     if (sh.kind == ShapeKind::Line || sh.kind == ShapeKind::Arrow)
-    {
         return SegmentsWithinRadius(ax, ay, bx, by, sh.x0, sh.y0, sh.x1, sh.y1, pad);
-    }
     if (sh.kind == ShapeKind::Ellipse)
     {
-        const float cx = (b.x0 + b.x1) * 0.5f;
-        const float cy = (b.y0 + b.y1) * 0.5f;
-        const float rx = std::max(0.5f, b.Width() * 0.5f);
-        const float ry = std::max(0.5f, b.Height() * 0.5f);
-        // Sample 24-segment polygon around ellipse perimeter for accurate border-only hit-test
+        const float cx = (b.x0 + b.x1) * 0.5f, cy = (b.y0 + b.y1) * 0.5f;
+        const float rx = std::max(0.5f, b.Width() * 0.5f), ry = std::max(0.5f, b.Height() * 0.5f);
         constexpr int kSegs = 24;
-        constexpr float kTwoPi = 6.2831853f;
         float px = cx + rx, py = cy;
         for (int i = 1; i <= kSegs; ++i)
         {
-            const float ang = (kTwoPi * static_cast<float>(i)) / kSegs;
-            const float nx = cx + rx * std::cos(ang);
-            const float ny = cy + ry * std::sin(ang);
-            if (SegmentsWithinRadius(ax, ay, bx, by, px, py, nx, ny, pad))
-            {
-                return true;
-            }
-            px = nx;
-            py = ny;
+            const float ang = (6.2831853f * static_cast<float>(i)) / kSegs;
+            const float nx = cx + rx * std::cos(ang), ny = cy + ry * std::sin(ang);
+            if (SegmentsWithinRadius(ax, ay, bx, by, px, py, nx, ny, pad)) return true;
+            px = nx; py = ny;
         }
         return false;
     }
-    // Rectangle / RoundedRect: test all 4 border edges
+    if (sh.kind == ShapeKind::Triangle)
+    {
+        const float mx = (b.x0 + b.x1) * 0.5f;
+        return SegmentsWithinRadius(ax, ay, bx, by, mx, b.y0, b.x1, b.y1, pad) ||
+               SegmentsWithinRadius(ax, ay, bx, by, b.x1, b.y1, b.x0, b.y1, pad) ||
+               SegmentsWithinRadius(ax, ay, bx, by, b.x0, b.y1, mx, b.y0, pad);
+    }
     return SegmentsWithinRadius(ax, ay, bx, by, b.x0, b.y0, b.x1, b.y0, pad) ||
            SegmentsWithinRadius(ax, ay, bx, by, b.x1, b.y0, b.x1, b.y1, pad) ||
            SegmentsWithinRadius(ax, ay, bx, by, b.x1, b.y1, b.x0, b.y1, pad) ||
@@ -118,540 +76,364 @@ bool ShapeHitBySegment(const ShapeAnnot& sh, float ax, float ay, float bx, float
 
 bool HighlightHitBySegment(const HighlightAnnot& hl, float ax, float ay, float bx, float by, float pad) noexcept
 {
-    if (!SegmentHitsRect(ax, ay, bx, by, hl.bounds, pad))
-    {
-        return false;
-    }
+    if (!SegmentHitsRect(ax, ay, bx, by, hl.bounds, pad)) return false;
     for (const auto& q : hl.quads)
+        if (SegmentHitsRect(ax, ay, bx, by, q.Bounds(), pad)) return true;
+    return false;
+}
+
+template <typename T>
+size_t CountMapItems(const std::unordered_map<uint32_t, std::vector<T>>& m) noexcept
+{
+    size_t n = 0;
+    for (const auto& [_, vec] : m) n += vec.size();
+    return n;
+}
+
+} // namespace
+
+// --- Templated private helpers ---
+
+template <typename T>
+uint64_t AnnotationStore::AddItem(PageMap<T>& map, std::vector<T> UndoEntry::*addedField, T item)
+{
+    if (item.id == 0) item.id = AllocateStrokeId();
+    const uint64_t id = item.id;
+    std::lock_guard lock(m_mutex);
+    UndoEntry e{};
+    (e.*addedField).push_back(item);
+    map[item.pageIndex].push_back(std::move(item));
+    PushUndoLocked(std::move(e));
+    return id;
+}
+
+template <typename T>
+bool AnnotationStore::RemoveItemById(PageMap<T>& map, std::vector<T> UndoEntry::*removedField, uint64_t id)
+{
+    std::lock_guard lock(m_mutex);
+    for (auto it = map.begin(); it != map.end(); ++it)
     {
-        if (SegmentHitsRect(ax, ay, bx, by, q.Bounds(), pad))
+        auto& vec = it->second;
+        for (auto vit = vec.begin(); vit != vec.end(); ++vit)
         {
+            if (vit->id != id) continue;
+            UndoEntry e{};
+            (e.*removedField).push_back(std::move(*vit));
+            vec.erase(vit);
+            if (vec.empty()) map.erase(it);
+            PushUndoLocked(std::move(e));
             return true;
         }
     }
     return false;
 }
 
-} // namespace
+template <typename T>
+void AnnotationStore::EraseByIdLocked(PageMap<T>& map, uint32_t pageIndex, uint64_t id)
+{
+    auto it = map.find(pageIndex);
+    if (it == map.end()) return;
+    auto& vec = it->second;
+    std::erase_if(vec, [id](const T& x) { return x.id == id; });
+    if (vec.empty()) map.erase(it);
+}
+
+template <typename T>
+std::vector<T> AnnotationStore::GetPageItems(const PageMap<T>& map, uint32_t pageIndex) const
+{
+    if (m_totalCount.load(std::memory_order_acquire) == 0) return {};
+    std::lock_guard lock(m_mutex);
+    auto it = map.find(pageIndex);
+    return (it != map.end()) ? it->second : std::vector<T>{};
+}
+
+template <typename T>
+bool AnnotationStore::TryGetItem(const PageMap<T>& map, uint64_t id, T& out) const
+{
+    std::lock_guard lock(m_mutex);
+    for (const auto& [_, vec] : map)
+        for (const auto& x : vec)
+            if (x.id == id) { out = x; return true; }
+    return false;
+}
+
+template <typename T, typename Pred>
+std::optional<uint64_t> AnnotationStore::HitTestItem(const PageMap<T>& map, uint32_t pageIndex, Pred&& pred) const
+{
+    if (m_totalCount.load(std::memory_order_acquire) == 0) return std::nullopt;
+    std::lock_guard lock(m_mutex);
+    auto it = map.find(pageIndex);
+    if (it == map.end()) return std::nullopt;
+    for (auto rit = it->second.rbegin(); rit != it->second.rend(); ++rit)
+        if (pred(*rit)) return rit->id;
+    return std::nullopt;
+}
+
+template <typename T>
+void AnnotationStore::RemapMapLocked(
+    PageMap<T>& map, const std::unordered_map<uint32_t, uint32_t>& oldToNew, std::unordered_set<std::string>& dropped)
+{
+    PageMap<T> next;
+    for (auto& [oldPage, list] : map)
+    {
+        auto it = oldToNew.find(oldPage);
+        if (it == oldToNew.end())
+        {
+            for (const auto& x : list) dropped.insert(x.PdfAnnotName());
+            continue;
+        }
+        for (auto& x : list) x.pageIndex = it->second;
+        next[it->second] = std::move(list);
+    }
+    map = std::move(next);
+}
+
+template <typename T>
+void AnnotationStore::CollectSaveItems(
+    const PageMap<T>& map, std::vector<T>& outAdd, std::unordered_set<std::string>& allLive,
+    const std::unordered_set<std::string>* committed)
+{
+    for (const auto& [_, vec] : map)
+    {
+        for (const auto& x : vec)
+        {
+            const std::string nm = x.PdfAnnotName();
+            allLive.insert(nm);
+            if (!committed || !committed->contains(nm)) outAdd.push_back(x);
+        }
+    }
+}
+
+template <typename T, typename Pred>
+bool AnnotationStore::EraseMatchingLocked(
+    PageMap<T>& map, uint32_t pageIndex, Pred&& pred,
+    std::unordered_map<uint64_t, T>& touched, std::vector<T>& standaloneRemoved,
+    const std::unordered_set<uint64_t>* skipIfCreated)
+{
+    auto it = map.find(pageIndex);
+    if (it == map.end()) return false;
+    auto& vec = it->second;
+    bool any = false;
+    for (const auto& x : vec) if (pred(x)) { any = true; break; }
+    if (!any) return false;
+
+    std::vector<T> survivors;
+    survivors.reserve(vec.size());
+    for (auto& x : vec)
+    {
+        if (!pred(x)) { survivors.push_back(std::move(x)); continue; }
+        if (m_inEraseGesture)
+        {
+            if (!skipIfCreated || !skipIfCreated->contains(x.id))
+                touched.try_emplace(x.id, std::move(x));
+        }
+        else
+        {
+            standaloneRemoved.push_back(std::move(x));
+        }
+    }
+    if (survivors.empty()) map.erase(it);
+    else vec = std::move(survivors);
+    return true;
+}
+
+// --- Public API ---
 
 void AnnotationStore::Clear()
 {
     std::lock_guard lock(m_mutex);
-    m_pages.clear();
-    m_highlights.clear();
-    m_freeTexts.clear();
-    m_notes.clear();
-    m_shapes.clear();
-    m_undoStack.clear();
-    m_redoStack.clear();
+    m_pages.clear(); m_highlights.clear(); m_freeTexts.clear(); m_notes.clear(); m_shapes.clear();
+    m_undoStack.clear(); m_redoStack.clear();
     m_savedUndoIndex = 0;
     m_committedPdfNames.clear();
-    m_inEraseGesture = false;
-    m_eraseTouchedOriginals.clear();
-    m_eraseTouchedHighlights.clear();
-    m_eraseTouchedShapes.clear();
-    m_eraseCreatedIds.clear();
-    m_nextId.store(1, std::memory_order_release);
+    ClearEraseScratchLocked();
     m_totalCount.store(0, std::memory_order_release);
     m_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
-void AnnotationStore::UpdateTotalCountLocked() noexcept
-{
-    size_t count = 0;
-    for (const auto& [p, list] : m_pages) count += list.size();
-    for (const auto& [p, list] : m_highlights) count += list.size();
-    for (const auto& [p, list] : m_freeTexts) count += list.size();
-    for (const auto& [p, list] : m_notes) count += list.size();
-    for (const auto& [p, list] : m_shapes) count += list.size();
-    m_totalCount.store(count, std::memory_order_release);
-}
-
-uint64_t AnnotationStore::AllocateStrokeId() noexcept
-{
-    return m_nextId.fetch_add(1, std::memory_order_acq_rel);
-}
-
-void AnnotationStore::InvalidateRedoAndSaveIndexLocked()
-{
-    m_redoStack.clear();
-    if (m_savedUndoIndex.has_value() && *m_savedUndoIndex > m_undoStack.size())
-    {
-        m_savedUndoIndex.reset();
-    }
-}
+uint64_t AnnotationStore::AllocateStrokeId() noexcept { return m_nextId.fetch_add(1, std::memory_order_relaxed); }
 
 uint64_t AnnotationStore::AddStroke(InkStroke stroke)
 {
-    if (stroke.points.empty())
-    {
-        return 0;
-    }
-    if (stroke.id == 0)
-    {
-        stroke.id = AllocateStrokeId();
-    }
+    if (stroke.points.empty()) return 0;
     stroke.RecomputeBounds();
-
-    std::lock_guard lock(m_mutex);
-    InvalidateRedoAndSaveIndexLocked();
-
-    const uint64_t id = stroke.id;
-    m_pages[stroke.pageIndex].push_back(stroke);
-
-    UndoEntry entry{};
-    entry.addedStrokes.push_back(std::move(stroke));
-    m_undoStack.push_back(std::move(entry));
-
-    UpdateTotalCountLocked();
-    m_revision.fetch_add(1, std::memory_order_acq_rel);
-    return id;
+    return AddItem(m_pages, &UndoEntry::addedStrokes, std::move(stroke));
 }
 
-uint64_t AnnotationStore::AddHighlight(HighlightAnnot highlight)
-{
-    if (highlight.quads.empty())
-    {
-        return 0;
-    }
-    if (highlight.id == 0)
-    {
-        highlight.id = AllocateStrokeId();
-    }
-    highlight.RecomputeBounds();
-
-    std::lock_guard lock(m_mutex);
-    InvalidateRedoAndSaveIndexLocked();
-
-    const uint64_t id = highlight.id;
-    m_highlights[highlight.pageIndex].push_back(highlight);
-
-    UndoEntry entry{};
-    entry.addedHighlights.push_back(std::move(highlight));
-    m_undoStack.push_back(std::move(entry));
-
-    UpdateTotalCountLocked();
-    m_revision.fetch_add(1, std::memory_order_acq_rel);
-    return id;
-}
-
-bool AnnotationStore::RemoveHighlight(uint64_t id)
+size_t AnnotationStore::ClearInk(std::optional<uint32_t> pageIndex)
 {
     std::lock_guard lock(m_mutex);
-    for (auto it = m_highlights.begin(); it != m_highlights.end(); ++it)
+    FlushEraseGestureLocked();
+    UndoEntry e{};
+    if (pageIndex.has_value())
     {
-        auto& list = it->second;
-        for (size_t i = 0; i < list.size(); ++i)
+        if (auto it = m_pages.find(*pageIndex); it != m_pages.end())
         {
-            if (list[i].id == id)
-            {
-                UndoEntry entry{};
-                entry.removedHighlights.push_back(list[i]);
-                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
-                if (list.empty())
-                {
-                    m_highlights.erase(it);
-                }
-                InvalidateRedoAndSaveIndexLocked();
-                m_undoStack.push_back(std::move(entry));
-                UpdateTotalCountLocked();
-                m_revision.fetch_add(1, std::memory_order_acq_rel);
-                return true;
-            }
+            e.removedStrokes = std::move(it->second);
+            m_pages.erase(it);
         }
     }
-    return false;
-}
-
-std::vector<HighlightAnnot> AnnotationStore::GetPageHighlights(uint32_t pageIndex) const
-{
-    std::lock_guard lock(m_mutex);
-    auto it = m_highlights.find(pageIndex);
-    return (it != m_highlights.end()) ? it->second : std::vector<HighlightAnnot>{};
-}
-
-std::vector<HighlightAnnot> AnnotationStore::GetAllHighlightsSnapshot() const
-{
-    std::lock_guard lock(m_mutex);
-    std::vector<HighlightAnnot> all;
-    for (const auto& [pageIdx, list] : m_highlights)
+    else
     {
-        all.insert(all.end(), list.begin(), list.end());
+        for (auto& [_, vec] : m_pages)
+            for (auto& s : vec) e.removedStrokes.push_back(std::move(s));
+        m_pages.clear();
     }
+    const size_t removed = e.removedStrokes.size();
+    if (removed > 0) PushUndoLocked(std::move(e));
+    return removed;
+}
+
+uint64_t AnnotationStore::ReplaceStrokeWithShape(uint64_t strokeId, ShapeAnnot shape)
+{
+    if (shape.id == 0) shape.id = AllocateStrokeId();
+    const uint64_t shapeId = shape.id;
+    std::lock_guard lock(m_mutex);
+    UndoEntry e{};
+    for (auto it = m_pages.begin(); it != m_pages.end(); ++it)
+    {
+        auto& vec = it->second;
+        for (auto vit = vec.begin(); vit != vec.end(); ++vit)
+        {
+            if (vit->id == strokeId)
+            {
+                e.removedStrokes.push_back(std::move(*vit));
+                vec.erase(vit);
+                if (vec.empty()) m_pages.erase(it);
+                break;
+            }
+        }
+        if (!e.removedStrokes.empty()) break;
+    }
+    e.addedShapes.push_back(shape);
+    m_shapes[shape.pageIndex].push_back(std::move(shape));
+    PushUndoLocked(std::move(e));
+    return shapeId;
+}
+
+std::vector<InkStroke> AnnotationStore::GetPageStrokes(uint32_t pageIndex) const { return GetPageItems(m_pages, pageIndex); }
+std::vector<InkStroke> AnnotationStore::GetAllStrokesSnapshot() const
+{
+    std::lock_guard lock(m_mutex);
+    std::vector<InkStroke> all;
+    for (const auto& [_, vec] : m_pages) all.insert(all.end(), vec.begin(), vec.end());
     return all;
 }
 
-bool AnnotationStore::PageHasHighlights(uint32_t pageIndex) const
+uint64_t AnnotationStore::AddHighlight(HighlightAnnot hl)
 {
-    std::lock_guard lock(m_mutex);
-    auto it = m_highlights.find(pageIndex);
-    return it != m_highlights.end() && !it->second.empty();
+    if (hl.quads.empty()) return 0;
+    hl.RecomputeBounds();
+    return AddItem(m_highlights, &UndoEntry::addedHighlights, std::move(hl));
 }
+bool AnnotationStore::RemoveHighlight(uint64_t id) { return RemoveItemById(m_highlights, &UndoEntry::removedHighlights, id); }
+std::vector<HighlightAnnot> AnnotationStore::GetPageHighlights(uint32_t pageIndex) const { return GetPageItems(m_highlights, pageIndex); }
 
-uint64_t AnnotationStore::AddFreeText(FreeTextAnnot ft)
-{
-    if (ft.id == 0)
-    {
-        ft.id = AllocateStrokeId();
-    }
-
-    std::lock_guard lock(m_mutex);
-    InvalidateRedoAndSaveIndexLocked();
-
-    const uint64_t id = ft.id;
-    m_freeTexts[ft.pageIndex].push_back(ft);
-
-    UndoEntry entry{};
-    entry.addedFreeTexts.push_back(std::move(ft));
-    m_undoStack.push_back(std::move(entry));
-
-    UpdateTotalCountLocked();
-    m_revision.fetch_add(1, std::memory_order_acq_rel);
-    return id;
-}
-
-bool AnnotationStore::UpdateFreeText(uint64_t id, const std::string& newText, const PdfRect& newRect)
-{
-    std::lock_guard lock(m_mutex);
-    for (auto& [pageIdx, list] : m_freeTexts)
-    {
-        for (auto& ft : list)
-        {
-            if (ft.id == id)
-            {
-                if (ft.text == newText &&
-                    std::abs(ft.rect.x0 - newRect.x0) < 0.01f &&
-                    std::abs(ft.rect.y0 - newRect.y0) < 0.01f &&
-                    std::abs(ft.rect.x1 - newRect.x1) < 0.01f &&
-                    std::abs(ft.rect.y1 - newRect.y1) < 0.01f)
-                {
-                    return false;
-                }
-                FreeTextAnnot oldCopy = ft;
-                ft.text = newText;
-                ft.rect = newRect;
-                // Allocate new id so incremental PDF save replaces the old /NM cleanly.
-                ft.id = AllocateStrokeId();
-                FreeTextAnnot newCopy = ft;
-
-                UndoEntry entry{};
-                entry.removedFreeTexts.push_back(std::move(oldCopy));
-                entry.addedFreeTexts.push_back(std::move(newCopy));
-                InvalidateRedoAndSaveIndexLocked();
-                m_undoStack.push_back(std::move(entry));
-                m_revision.fetch_add(1, std::memory_order_acq_rel);
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
+uint64_t AnnotationStore::AddFreeText(FreeTextAnnot ft) { return AddItem(m_freeTexts, &UndoEntry::addedFreeTexts, std::move(ft)); }
 bool AnnotationStore::UpdateFreeTextFull(uint64_t id, const FreeTextAnnot& updated)
 {
     std::lock_guard lock(m_mutex);
-    for (auto& [pageIdx, list] : m_freeTexts)
+    for (auto& [_, vec] : m_freeTexts)
     {
-        for (auto& ft : list)
+        for (auto& ft : vec)
         {
-            if (ft.id == id)
-            {
-                const bool unchanged =
-                    ft.text == updated.text &&
-                    std::abs(ft.rect.x0 - updated.rect.x0) < 0.01f &&
-                    std::abs(ft.rect.y0 - updated.rect.y0) < 0.01f &&
-                    std::abs(ft.rect.x1 - updated.rect.x1) < 0.01f &&
-                    std::abs(ft.rect.y1 - updated.rect.y1) < 0.01f &&
-                    std::abs(ft.textColor.r - updated.textColor.r) < 0.005f &&
-                    std::abs(ft.textColor.g - updated.textColor.g) < 0.005f &&
-                    std::abs(ft.textColor.b - updated.textColor.b) < 0.005f &&
-                    ft.hasBackground == updated.hasBackground &&
-                    ft.bold == updated.bold &&
-                    ft.italic == updated.italic &&
-                    std::abs(ft.fontSizePt - updated.fontSizePt) < 0.01f;
-                if (unchanged)
-                {
-                    return false;
-                }
-
-                UndoEntry entry{};
-                entry.removedFreeTexts.push_back(ft);
-                ft.text = updated.text;
-                ft.rect = updated.rect;
-                ft.textColor = updated.textColor;
-                ft.bgColor = updated.bgColor;
-                ft.hasBackground = updated.hasBackground;
-                ft.bold = updated.bold;
-                ft.italic = updated.italic;
-                ft.fontSizePt = updated.fontSizePt;
-                // Allocate new ID so incremental PDF save deletes old /NM and writes updated /NM!
-                ft.id = AllocateStrokeId();
-                entry.addedFreeTexts.push_back(ft);
-                InvalidateRedoAndSaveIndexLocked();
-                m_undoStack.push_back(std::move(entry));
-                UpdateTotalCountLocked();
-                m_revision.fetch_add(1, std::memory_order_acq_rel);
-                return true;
-            }
+            if (ft.id != id) continue;
+            FreeTextAnnot fresh = updated;
+            fresh.id = AllocateStrokeId();
+            fresh.pageIndex = ft.pageIndex;
+            UndoEntry e{};
+            e.removedFreeTexts.push_back(ft);
+            e.addedFreeTexts.push_back(fresh);
+            ft = std::move(fresh);
+            PushUndoLocked(std::move(e));
+            return true;
         }
     }
     return false;
 }
-
-bool AnnotationStore::RemoveFreeText(uint64_t id)
+bool AnnotationStore::RemoveFreeText(uint64_t id) { return RemoveItemById(m_freeTexts, &UndoEntry::removedFreeTexts, id); }
+std::vector<FreeTextAnnot> AnnotationStore::GetPageFreeTexts(uint32_t pageIndex) const { return GetPageItems(m_freeTexts, pageIndex); }
+bool AnnotationStore::TryGetFreeText(uint64_t id, FreeTextAnnot& out) const { return TryGetItem(m_freeTexts, id, out); }
+std::optional<uint64_t> AnnotationStore::HitTestFreeText(uint32_t p, float x, float y, float pad) const
 {
-    std::lock_guard lock(m_mutex);
-    for (auto it = m_freeTexts.begin(); it != m_freeTexts.end(); ++it)
-    {
-        auto& list = it->second;
-        for (size_t i = 0; i < list.size(); ++i)
-        {
-            if (list[i].id == id)
-            {
-                UndoEntry entry{};
-                entry.removedFreeTexts.push_back(list[i]);
-                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
-                if (list.empty())
-                {
-                    m_freeTexts.erase(it);
-                }
-                InvalidateRedoAndSaveIndexLocked();
-                m_undoStack.push_back(std::move(entry));
-                UpdateTotalCountLocked();
-                m_revision.fetch_add(1, std::memory_order_acq_rel);
-                return true;
-            }
-        }
-    }
-    return false;
+    return HitTestItem(m_freeTexts, p, [&](const FreeTextAnnot& ft) { return ft.rect.Contains(x, y, pad); });
 }
 
-std::vector<FreeTextAnnot> AnnotationStore::GetPageFreeTexts(uint32_t pageIndex) const
-{
-    std::lock_guard lock(m_mutex);
-    auto it = m_freeTexts.find(pageIndex);
-    return (it != m_freeTexts.end()) ? it->second : std::vector<FreeTextAnnot>{};
-}
-
-std::vector<FreeTextAnnot> AnnotationStore::GetAllFreeTextsSnapshot() const
-{
-    std::lock_guard lock(m_mutex);
-    std::vector<FreeTextAnnot> all;
-    for (const auto& [pageIdx, list] : m_freeTexts)
-    {
-        all.insert(all.end(), list.begin(), list.end());
-    }
-    return all;
-}
-
-bool AnnotationStore::TryGetFreeText(uint64_t id, FreeTextAnnot& out) const
-{
-    std::lock_guard lock(m_mutex);
-    for (const auto& [pageIdx, list] : m_freeTexts)
-    {
-        for (const auto& ft : list)
-        {
-            if (ft.id == id)
-            {
-                out = ft;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-std::optional<uint64_t> AnnotationStore::HitTestFreeText(uint32_t pageIndex, float xPt, float yPt, float pad) const
-{
-    std::lock_guard lock(m_mutex);
-    auto it = m_freeTexts.find(pageIndex);
-    if (it == m_freeTexts.end()) return std::nullopt;
-    const auto& list = it->second;
-    for (auto rit = list.rbegin(); rit != list.rend(); ++rit)
-    {
-        if (rit->rect.Contains(xPt, yPt, pad))
-        {
-            return rit->id;
-        }
-    }
-    return std::nullopt;
-}
-
-uint64_t AnnotationStore::AddStickyNote(StickyNoteAnnot note)
-{
-    if (note.id == 0)
-    {
-        note.id = AllocateStrokeId();
-    }
-
-    std::lock_guard lock(m_mutex);
-    InvalidateRedoAndSaveIndexLocked();
-
-    const uint64_t id = note.id;
-    m_notes[note.pageIndex].push_back(note);
-
-    UndoEntry entry{};
-    entry.addedNotes.push_back(std::move(note));
-    m_undoStack.push_back(std::move(entry));
-
-    UpdateTotalCountLocked();
-    m_revision.fetch_add(1, std::memory_order_acq_rel);
-    return id;
-}
-
+uint64_t AnnotationStore::AddStickyNote(StickyNoteAnnot n) { return AddItem(m_notes, &UndoEntry::addedNotes, std::move(n)); }
 bool AnnotationStore::UpdateStickyNote(uint64_t id, const std::string& newText)
 {
     std::lock_guard lock(m_mutex);
-    for (auto& [pageIdx, list] : m_notes)
+    for (auto& [_, vec] : m_notes)
     {
-        for (auto& note : list)
+        for (auto& n : vec)
         {
-            if (note.id == id)
-            {
-                if (note.text == newText)
-                {
-                    return false;
-                }
-                StickyNoteAnnot oldCopy = note;
-                note.text = newText;
-                // New id so incremental PDF save updates cleanly via delete+add.
-                note.id = AllocateStrokeId();
-                StickyNoteAnnot newCopy = note;
-
-                UndoEntry entry{};
-                entry.removedNotes.push_back(std::move(oldCopy));
-                entry.addedNotes.push_back(std::move(newCopy));
-                InvalidateRedoAndSaveIndexLocked();
-                m_undoStack.push_back(std::move(entry));
-                m_revision.fetch_add(1, std::memory_order_acq_rel);
-                return true;
-            }
+            if (n.id != id) continue;
+            StickyNoteAnnot fresh = n;
+            fresh.id = AllocateStrokeId();
+            fresh.text = newText;
+            UndoEntry e{};
+            e.removedNotes.push_back(n);
+            e.addedNotes.push_back(fresh);
+            n = std::move(fresh);
+            PushUndoLocked(std::move(e));
+            return true;
         }
     }
     return false;
 }
+bool AnnotationStore::RemoveStickyNote(uint64_t id) { return RemoveItemById(m_notes, &UndoEntry::removedNotes, id); }
+std::vector<StickyNoteAnnot> AnnotationStore::GetPageStickyNotes(uint32_t pageIndex) const { return GetPageItems(m_notes, pageIndex); }
+bool AnnotationStore::TryGetStickyNote(uint64_t id, StickyNoteAnnot& out) const { return TryGetItem(m_notes, id, out); }
+std::optional<uint64_t> AnnotationStore::HitTestStickyNote(uint32_t p, float x, float y, float pad) const
+{
+    return HitTestItem(m_notes, p, [&](const StickyNoteAnnot& n) { return n.PinRect().Contains(x, y, pad); });
+}
 
-bool AnnotationStore::RemoveStickyNote(uint64_t id)
+uint64_t AnnotationStore::AddShape(ShapeAnnot sh) { return AddItem(m_shapes, &UndoEntry::addedShapes, std::move(sh)); }
+uint64_t AnnotationStore::UpdateShapeFull(uint64_t id, const ShapeAnnot& updated)
 {
     std::lock_guard lock(m_mutex);
-    for (auto it = m_notes.begin(); it != m_notes.end(); ++it)
+    for (auto& [_, vec] : m_shapes)
     {
-        auto& list = it->second;
-        for (size_t i = 0; i < list.size(); ++i)
+        for (auto& sh : vec)
         {
-            if (list[i].id == id)
-            {
-                UndoEntry entry{};
-                entry.removedNotes.push_back(list[i]);
-                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
-                if (list.empty())
-                {
-                    m_notes.erase(it);
-                }
-                InvalidateRedoAndSaveIndexLocked();
-                m_undoStack.push_back(std::move(entry));
-                UpdateTotalCountLocked();
-                m_revision.fetch_add(1, std::memory_order_acq_rel);
-                return true;
-            }
+            if (sh.id != id) continue;
+            ShapeAnnot fresh = updated;
+            fresh.id = AllocateStrokeId();
+            fresh.pageIndex = sh.pageIndex;
+            const uint64_t newId = fresh.id;
+            UndoEntry e{};
+            e.removedShapes.push_back(sh);
+            e.addedShapes.push_back(fresh);
+            sh = std::move(fresh);
+            PushUndoLocked(std::move(e));
+            return newId;
         }
     }
-    return false;
+    return 0;
 }
-
-std::vector<StickyNoteAnnot> AnnotationStore::GetPageStickyNotes(uint32_t pageIndex) const
+bool AnnotationStore::RemoveShape(uint64_t id) { return RemoveItemById(m_shapes, &UndoEntry::removedShapes, id); }
+std::vector<ShapeAnnot> AnnotationStore::GetPageShapes(uint32_t pageIndex) const { return GetPageItems(m_shapes, pageIndex); }
+bool AnnotationStore::TryGetShape(uint64_t id, ShapeAnnot& out) const { return TryGetItem(m_shapes, id, out); }
+std::optional<uint64_t> AnnotationStore::HitTestShape(uint32_t p, float x, float y, float pad) const
 {
-    std::lock_guard lock(m_mutex);
-    auto it = m_notes.find(pageIndex);
-    return (it != m_notes.end()) ? it->second : std::vector<StickyNoteAnnot>{};
-}
-
-std::vector<StickyNoteAnnot> AnnotationStore::GetAllStickyNotesSnapshot() const
-{
-    std::lock_guard lock(m_mutex);
-    std::vector<StickyNoteAnnot> all;
-    for (const auto& [pageIdx, list] : m_notes)
-    {
-        all.insert(all.end(), list.begin(), list.end());
-    }
-    return all;
-}
-
-bool AnnotationStore::TryGetStickyNote(uint64_t id, StickyNoteAnnot& out) const
-{
-    std::lock_guard lock(m_mutex);
-    for (const auto& [pageIdx, list] : m_notes)
-    {
-        for (const auto& n : list)
-        {
-            if (n.id == id)
-            {
-                out = n;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-std::optional<uint64_t> AnnotationStore::HitTestStickyNote(uint32_t pageIndex, float xPt, float yPt, float pad) const
-{
-    std::lock_guard lock(m_mutex);
-    auto it = m_notes.find(pageIndex);
-    if (it == m_notes.end()) return std::nullopt;
-    const auto& list = it->second;
-    for (auto rit = list.rbegin(); rit != list.rend(); ++rit)
-    {
-        if (rit->PinRect().Contains(xPt, yPt, pad))
-        {
-            return rit->id;
-        }
-    }
-    return std::nullopt;
+    return HitTestItem(m_shapes, p, [&](const ShapeAnnot& sh) {
+        if (sh.hasFill && sh.kind != ShapeKind::Line && sh.kind != ShapeKind::Arrow && sh.Bounds().Contains(x, y, pad))
+            return true;
+        return ShapeHitBySegment(sh, x, y, x, y, pad);
+    });
 }
 
 bool AnnotationStore::RemoveMarkup(MarkupKind kind, uint64_t id)
 {
-    if (kind == MarkupKind::SmartHighlight)
+    switch (kind)
     {
-        return RemoveHighlight(id);
-    }
-    if (kind == MarkupKind::FreeText)
-    {
-        return RemoveFreeText(id);
-    }
-    if (kind == MarkupKind::StickyNote)
-    {
-        return RemoveStickyNote(id);
-    }
-    if (kind == MarkupKind::Shape)
-    {
-        return RemoveShape(id);
-    }
-
-    // InkPen or InkHighlighter
-    std::lock_guard lock(m_mutex);
-    for (auto it = m_pages.begin(); it != m_pages.end(); ++it)
-    {
-        auto& list = it->second;
-        for (size_t i = 0; i < list.size(); ++i)
-        {
-            if (list[i].id == id)
-            {
-                UndoEntry entry{};
-                entry.removedStrokes.push_back(list[i]);
-                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
-                if (list.empty())
-                {
-                    m_pages.erase(it);
-                }
-                InvalidateRedoAndSaveIndexLocked();
-                m_undoStack.push_back(std::move(entry));
-                UpdateTotalCountLocked();
-                m_revision.fetch_add(1, std::memory_order_acq_rel);
-                return true;
-            }
-        }
+    case MarkupKind::InkPen:
+    case MarkupKind::InkHighlighter: return RemoveItemById(m_pages, &UndoEntry::removedStrokes, id);
+    case MarkupKind::SmartHighlight: return RemoveHighlight(id);
+    case MarkupKind::FreeText:       return RemoveFreeText(id);
+    case MarkupKind::StickyNote:     return RemoveStickyNote(id);
+    case MarkupKind::Shape:          return RemoveShape(id);
     }
     return false;
 }
@@ -660,1044 +442,320 @@ std::vector<MarkupSummary> AnnotationStore::GetAllMarkupSummaries() const
 {
     std::lock_guard lock(m_mutex);
     std::vector<MarkupSummary> out;
-
-    for (const auto& [pageIdx, list] : m_pages)
-    {
-        for (const auto& s : list)
-        {
-            MarkupSummary item{};
-            item.kind = (s.kind == InkStrokeKind::Highlighter) ? MarkupKind::InkHighlighter : MarkupKind::InkPen;
-            item.id = s.id;
-            item.pageIndex = pageIdx;
-            item.anchorXPt = s.bounds.minX;
-            item.anchorYPt = s.bounds.minY;
-            item.color = s.color;
-            item.previewText = (s.kind == InkStrokeKind::Highlighter) ? "Freehand highlight" : "Ink stroke";
-            out.push_back(std::move(item));
-        }
-    }
-
-    for (const auto& [pageIdx, list] : m_highlights)
-    {
-        for (const auto& hl : list)
-        {
-            MarkupSummary item{};
-            item.kind = MarkupKind::SmartHighlight;
-            item.id = hl.id;
-            item.pageIndex = pageIdx;
-            item.anchorXPt = hl.bounds.x0;
-            item.anchorYPt = hl.bounds.y0;
-            item.color = hl.color;
-            item.previewText = hl.selectedText.empty() ? "Highlight" : hl.selectedText;
-            out.push_back(std::move(item));
-        }
-    }
-
-    for (const auto& [pageIdx, list] : m_freeTexts)
-    {
-        for (const auto& ft : list)
-        {
-            MarkupSummary item{};
-            item.kind = MarkupKind::FreeText;
-            item.id = ft.id;
-            item.pageIndex = pageIdx;
-            item.anchorXPt = ft.rect.x0;
-            item.anchorYPt = ft.rect.y0;
-            item.color = ft.textColor;
-            item.previewText = ft.text.empty() ? "Text box" : ft.text;
-            out.push_back(std::move(item));
-        }
-    }
-
-    for (const auto& [pageIdx, list] : m_notes)
-    {
-        for (const auto& n : list)
-        {
-            MarkupSummary item{};
-            item.kind = MarkupKind::StickyNote;
-            item.id = n.id;
-            item.pageIndex = pageIdx;
-            item.anchorXPt = n.xPt;
-            item.anchorYPt = n.yPt;
-            item.color = n.color;
-            item.previewText = n.text.empty() ? "Sticky note" : n.text;
-            out.push_back(std::move(item));
-        }
-    }
-
-    for (const auto& [pageIdx, list] : m_shapes)
-    {
-        for (const auto& sh : list)
+    for (const auto& [p, vec] : m_pages)
+        for (const auto& s : vec)
+            out.push_back({ s.kind == InkStrokeKind::Highlighter ? MarkupKind::InkHighlighter : MarkupKind::InkPen,
+                s.id, p, s.bounds.minX, s.bounds.minY, s.color,
+                s.kind == InkStrokeKind::Highlighter ? "Freehand highlight" : "Ink stroke" });
+    for (const auto& [p, vec] : m_highlights)
+        for (const auto& h : vec)
+            out.push_back({ MarkupKind::SmartHighlight, h.id, p, h.bounds.x0, h.bounds.y0, h.color,
+                h.selectedText.empty() ? "Highlight" : h.selectedText });
+    for (const auto& [p, vec] : m_freeTexts)
+        for (const auto& ft : vec)
+            out.push_back({ MarkupKind::FreeText, ft.id, p, ft.rect.x0, ft.rect.y0, ft.textColor,
+                ft.text.empty() ? "Text box" : ft.text });
+    for (const auto& [p, vec] : m_notes)
+        for (const auto& n : vec)
+            out.push_back({ MarkupKind::StickyNote, n.id, p, n.xPt, n.yPt, n.color,
+                n.text.empty() ? "Sticky note" : n.text });
+    static constexpr const char* kShapeNames[] = { "Rectangle", "Rounded rectangle", "Ellipse", "Triangle", "Line", "Arrow" };
+    for (const auto& [p, vec] : m_shapes)
+        for (const auto& sh : vec)
         {
             const PdfRect b = sh.Bounds();
-            MarkupSummary item{};
-            item.kind = MarkupKind::Shape;
-            item.id = sh.id;
-            item.pageIndex = pageIdx;
-            item.anchorXPt = b.x0;
-            item.anchorYPt = b.y0;
-            item.color = sh.strokeColor;
-            switch (sh.kind)
-            {
-            case ShapeKind::Rectangle: item.previewText = "Rectangle"; break;
-            case ShapeKind::RoundedRect: item.previewText = "Rounded rectangle"; break;
-            case ShapeKind::Ellipse: item.previewText = "Ellipse"; break;
-            case ShapeKind::Line: item.previewText = "Line"; break;
-            case ShapeKind::Arrow: item.previewText = "Arrow"; break;
-            }
-            out.push_back(std::move(item));
+            const size_t ki = std::min<size_t>(static_cast<size_t>(sh.kind), 5);
+            out.push_back({ MarkupKind::Shape, sh.id, p, b.x0, b.y0, sh.strokeColor, kShapeNames[ki] });
         }
-    }
-
-    std::sort(out.begin(), out.end(), [](const MarkupSummary& a, const MarkupSummary& b)
-    {
+    std::sort(out.begin(), out.end(), [](const MarkupSummary& a, const MarkupSummary& b) {
         if (a.pageIndex != b.pageIndex) return a.pageIndex < b.pageIndex;
         if (std::abs(a.anchorYPt - b.anchorYPt) > 1.0f) return a.anchorYPt < b.anchorYPt;
         return a.id < b.id;
     });
-
     return out;
 }
+
+// --- Erase gestures ---
 
 void AnnotationStore::BeginEraseGesture()
 {
     std::lock_guard lock(m_mutex);
+    ClearEraseScratchLocked();
     m_inEraseGesture = true;
-    m_eraseTouchedOriginals.clear();
-    m_eraseTouchedHighlights.clear();
-    m_eraseTouchedShapes.clear();
-    m_eraseCreatedIds.clear();
 }
 
-bool AnnotationStore::ApplyWholeStrokeErase(
-    uint32_t pageIndex,
-    float ax, float ay,
-    float bx, float by,
-    float eraserRadiusPt)
+bool AnnotationStore::ApplyWholeStrokeErase(uint32_t pageIndex, float ax, float ay, float bx, float by, float r)
 {
     std::lock_guard lock(m_mutex);
-    bool erasedAny = false;
-    UndoEntry standaloneEntry{};
-
-    // 1. Check ink strokes
-    auto pageIt = m_pages.find(pageIndex);
-    if (pageIt != m_pages.end() && !pageIt->second.empty())
-    {
-        auto& list = pageIt->second;
-        for (size_t i = 0; i < list.size(); ++i)
-        {
-            if (!HitTestStrokeCapsule(list[i], ax, ay, bx, by, eraserRadiusPt))
-            {
-                continue;
-            }
-
-            std::vector<InkStroke> kept;
-            kept.reserve(list.size());
-            for (size_t j = 0; j < i; ++j)
-            {
-                kept.push_back(std::move(list[j]));
-            }
-
-            erasedAny = true;
-            for (size_t j = i; j < list.size(); ++j)
-            {
-                auto& stroke = list[j];
-                if (j == i || HitTestStrokeCapsule(stroke, ax, ay, bx, by, eraserRadiusPt))
-                {
-                    if (m_inEraseGesture)
-                    {
-                        if (m_eraseCreatedIds.find(stroke.id) == m_eraseCreatedIds.end())
-                        {
-                            m_eraseTouchedOriginals.try_emplace(stroke.id, stroke);
-                        }
-                    }
-                    else
-                    {
-                        standaloneEntry.removedStrokes.push_back(stroke);
-                    }
-                }
-                else
-                {
-                    kept.push_back(std::move(stroke));
-                }
-            }
-
-            list = std::move(kept);
-            break;
-        }
-        if (list.empty())
-        {
-            m_pages.erase(pageIt);
-        }
-    }
-
-    // 2. Check /Highlight smart text highlights
-    auto hlIt = m_highlights.find(pageIndex);
-    if (hlIt != m_highlights.end() && !hlIt->second.empty())
-    {
-        auto& list = hlIt->second;
-        std::vector<HighlightAnnot> kept;
-        bool erasedHl = false;
-        for (size_t i = 0; i < list.size(); ++i)
-        {
-            if (HighlightHitBySegment(list[i], ax, ay, bx, by, eraserRadiusPt))
-            {
-                if (!erasedHl)
-                {
-                    erasedHl = true;
-                    kept.reserve(list.size());
-                    for (size_t j = 0; j < i; ++j)
-                    {
-                        kept.push_back(std::move(list[j]));
-                    }
-                }
-                erasedAny = true;
-                if (m_inEraseGesture)
-                {
-                    m_eraseTouchedHighlights.try_emplace(list[i].id, list[i]);
-                }
-                else
-                {
-                    standaloneEntry.removedHighlights.push_back(list[i]);
-                }
-            }
-            else if (erasedHl)
-            {
-                kept.push_back(std::move(list[i]));
-            }
-        }
-        if (erasedHl)
-        {
-            list = std::move(kept);
-            if (list.empty())
-            {
-                m_highlights.erase(hlIt);
-            }
-        }
-    }
-
-    // 3. Check vector shapes (exact border/segment hit for closed shapes & lines/arrows)
-    auto shIt = m_shapes.find(pageIndex);
-    if (shIt != m_shapes.end() && !shIt->second.empty())
-    {
-        auto& list = shIt->second;
-        for (size_t i = 0; i < list.size(); )
-        {
-            const auto& sh = list[i];
-            if (ShapeHitBySegment(sh, ax, ay, bx, by, eraserRadiusPt))
-            {
-                erasedAny = true;
-                if (m_inEraseGesture)
-                {
-                    m_eraseTouchedShapes.try_emplace(sh.id, sh);
-                }
-                else
-                {
-                    standaloneEntry.removedShapes.push_back(sh);
-                }
-                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
-                continue;
-            }
-            ++i;
-        }
-        if (list.empty()) m_shapes.erase(shIt);
-    }
-
-    if (!erasedAny)
-    {
-        return false;
-    }
-
-    if (!m_inEraseGesture)
-    {
-        InvalidateRedoAndSaveIndexLocked();
-        m_undoStack.push_back(std::move(standaloneEntry));
-    }
-
-    UpdateTotalCountLocked();
-    m_revision.fetch_add(1, std::memory_order_acq_rel);
+    UndoEntry standalone{};
+    bool changed = false;
+    changed |= EraseMatchingLocked(m_pages, pageIndex,
+        [&](const InkStroke& s) { return HitTestStrokeCapsule(s, ax, ay, bx, by, r); },
+        m_eraseTouchedOriginals, standalone.removedStrokes, &m_eraseCreatedIds);
+    changed |= EraseMatchingLocked(m_highlights, pageIndex,
+        [&](const HighlightAnnot& h) { return HighlightHitBySegment(h, ax, ay, bx, by, r); },
+        m_eraseTouchedHighlights, standalone.removedHighlights);
+    changed |= EraseMatchingLocked(m_shapes, pageIndex,
+        [&](const ShapeAnnot& sh) { return ShapeHitBySegment(sh, ax, ay, bx, by, r); },
+        m_eraseTouchedShapes, standalone.removedShapes);
+    if (!changed) return false;
+    if (!m_inEraseGesture) PushUndoLocked(std::move(standalone));
+    else { UpdateTotalCountLocked(); m_revision.fetch_add(1, std::memory_order_acq_rel); }
     return true;
 }
 
-bool AnnotationStore::ApplyPrecisionErase(
-    uint32_t pageIndex,
-    float ax, float ay,
-    float bx, float by,
-    float eraserRadiusPt)
+bool AnnotationStore::ApplyPrecisionErase(uint32_t pageIndex, float ax, float ay, float bx, float by, float r)
 {
     std::lock_guard lock(m_mutex);
-    auto pageIt = m_pages.find(pageIndex);
-    if (pageIt == m_pages.end() || pageIt->second.empty())
-    {
-        return false;
-    }
+    auto it = m_pages.find(pageIndex);
+    if (it == m_pages.end()) return false;
 
-    auto& list = pageIt->second;
-    bool modifiedAny = false;
-    UndoEntry standaloneEntry{};
-    auto idAlloc = [this]() -> uint64_t { return AllocateStrokeId(); };
+    auto& vec = it->second;
+    bool anyHit = false;
+    for (const auto& stroke : vec)
+        if (HitTestStrokeCapsule(stroke, ax, ay, bx, by, r)) { anyHit = true; break; }
+    if (!anyHit) return false;
 
-    for (size_t i = 0; i < list.size(); ++i)
+    std::vector<InkStroke> next;
+    next.reserve(vec.size() + 4);
+    UndoEntry standalone{};
+    bool changed = false;
+
+    for (auto& stroke : vec)
     {
-        StrokeSplitResult firstSplit = SplitStrokeByEraser(
-            list[i], ax, ay, bx, by, eraserRadiusPt, idAlloc);
-        if (!firstSplit.modified)
+        auto split = SplitStrokeByEraser(stroke, ax, ay, bx, by, r, [this]() { return AllocateStrokeId(); });
+        if (!split.modified) { next.push_back(std::move(stroke)); continue; }
+        changed = true;
+        if (m_inEraseGesture)
         {
-            continue;
+            if (!m_eraseCreatedIds.contains(stroke.id)) m_eraseTouchedOriginals.try_emplace(stroke.id, std::move(stroke));
+            for (auto& p : split.pieces) { m_eraseCreatedIds.insert(p.id); next.push_back(std::move(p)); }
         }
-
-        std::vector<InkStroke> updated;
-        updated.reserve(list.size() + 2);
-        for (size_t j = 0; j < i; ++j)
+        else
         {
-            updated.push_back(std::move(list[j]));
+            standalone.removedStrokes.push_back(std::move(stroke));
+            for (auto& p : split.pieces) { standalone.addedStrokes.push_back(p); next.push_back(std::move(p)); }
         }
-
-        modifiedAny = true;
-        auto recordSplit = [&](const InkStroke& orig, StrokeSplitResult&& split)
-        {
-            if (m_inEraseGesture)
-            {
-                if (m_eraseCreatedIds.find(orig.id) == m_eraseCreatedIds.end())
-                {
-                    m_eraseTouchedOriginals.try_emplace(orig.id, orig);
-                }
-                for (const auto& piece : split.pieces)
-                {
-                    m_eraseCreatedIds.insert(piece.id);
-                }
-            }
-            else
-            {
-                standaloneEntry.removedStrokes.push_back(orig);
-                for (const auto& piece : split.pieces)
-                {
-                    standaloneEntry.addedStrokes.push_back(piece);
-                }
-            }
-
-            for (auto& piece : split.pieces)
-            {
-                updated.push_back(std::move(piece));
-            }
-        };
-
-        recordSplit(list[i], std::move(firstSplit));
-
-        for (size_t j = i + 1; j < list.size(); ++j)
-        {
-            StrokeSplitResult split = SplitStrokeByEraser(
-                list[j], ax, ay, bx, by, eraserRadiusPt, idAlloc);
-            if (!split.modified)
-            {
-                updated.push_back(std::move(list[j]));
-                continue;
-            }
-            recordSplit(list[j], std::move(split));
-        }
-
-        list = std::move(updated);
-        break;
     }
-
-    if (!modifiedAny)
-    {
-        return false;
-    }
-
-    if (list.empty())
-    {
-        m_pages.erase(pageIt);
-    }
-
-    if (!m_inEraseGesture)
-    {
-        InvalidateRedoAndSaveIndexLocked();
-        m_undoStack.push_back(std::move(standaloneEntry));
-    }
-
-    UpdateTotalCountLocked();
-    m_revision.fetch_add(1, std::memory_order_acq_rel);
+    if (!changed) { vec = std::move(next); return false; }
+    if (next.empty()) m_pages.erase(it); else vec = std::move(next);
+    if (!m_inEraseGesture) PushUndoLocked(std::move(standalone));
+    else { UpdateTotalCountLocked(); m_revision.fetch_add(1, std::memory_order_acq_rel); }
     return true;
 }
 
 bool AnnotationStore::EndEraseGesture()
 {
     std::lock_guard lock(m_mutex);
-    if (!m_inEraseGesture)
-    {
-        return false;
-    }
-    m_inEraseGesture = false;
+    if (!m_inEraseGesture) return false;
+    const size_t before = m_undoStack.size();
+    FlushEraseGestureLocked();
+    return m_undoStack.size() > before;
+}
 
-    if (m_eraseTouchedOriginals.empty() && m_eraseTouchedHighlights.empty() && m_eraseTouchedShapes.empty())
-    {
-        m_eraseCreatedIds.clear();
-        return false;
-    }
+// --- Undo / Redo ---
 
-    UndoEntry entry{};
-    entry.removedStrokes.reserve(m_eraseTouchedOriginals.size());
-    for (auto& [id, orig] : m_eraseTouchedOriginals)
-    {
-        entry.removedStrokes.push_back(std::move(orig));
-    }
-    entry.removedHighlights.reserve(m_eraseTouchedHighlights.size());
-    for (auto& [id, hl] : m_eraseTouchedHighlights)
-    {
-        entry.removedHighlights.push_back(std::move(hl));
-    }
-    entry.removedShapes.reserve(m_eraseTouchedShapes.size());
-    for (auto& [id, sh] : m_eraseTouchedShapes)
-    {
-        entry.removedShapes.push_back(std::move(sh));
-    }
+bool AnnotationStore::CanUndo() const { std::lock_guard lock(m_mutex); return !m_undoStack.empty(); }
+bool AnnotationStore::CanRedo() const { std::lock_guard lock(m_mutex); return !m_redoStack.empty(); }
 
-    if (!m_eraseCreatedIds.empty())
-    {
-        for (const auto& [pageIdx, list] : m_pages)
-        {
-            for (const auto& stroke : list)
-            {
-                if (m_eraseCreatedIds.find(stroke.id) != m_eraseCreatedIds.end())
-                {
-                    entry.addedStrokes.push_back(stroke);
-                }
-            }
-        }
-    }
-
-    m_eraseTouchedOriginals.clear();
-    m_eraseTouchedHighlights.clear();
-    m_eraseTouchedShapes.clear();
-    m_eraseCreatedIds.clear();
-
-    InvalidateRedoAndSaveIndexLocked();
-    m_undoStack.push_back(std::move(entry));
+void AnnotationStore::ApplyUndoEntryLocked(const UndoEntry& e, bool isRedo)
+{
+    auto apply = [&]<typename T>(PageMap<T>& map, const std::vector<T>& rem, const std::vector<T>& add) {
+        const auto& toErase = isRedo ? rem : add;
+        const auto& toInsert = isRedo ? add : rem;
+        for (const auto& x : toErase) EraseByIdLocked(map, x.pageIndex, x.id);
+        for (const auto& x : toInsert) map[x.pageIndex].push_back(x);
+    };
+    apply(m_pages, e.removedStrokes, e.addedStrokes);
+    apply(m_highlights, e.removedHighlights, e.addedHighlights);
+    apply(m_freeTexts, e.removedFreeTexts, e.addedFreeTexts);
+    apply(m_notes, e.removedNotes, e.addedNotes);
+    apply(m_shapes, e.removedShapes, e.addedShapes);
     UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
-    return true;
-}
-
-void AnnotationStore::RemoveStrokeByIdLocked(uint32_t pageIndex, uint64_t strokeId)
-{
-    auto it = m_pages.find(pageIndex);
-    if (it == m_pages.end()) return;
-    auto& list = it->second;
-    std::erase_if(list, [strokeId](const InkStroke& s) { return s.id == strokeId; });
-    if (list.empty()) m_pages.erase(it);
-}
-
-void AnnotationStore::RemoveHighlightByIdLocked(uint32_t pageIndex, uint64_t id)
-{
-    auto it = m_highlights.find(pageIndex);
-    if (it == m_highlights.end()) return;
-    auto& list = it->second;
-    std::erase_if(list, [id](const HighlightAnnot& h) { return h.id == id; });
-    if (list.empty()) m_highlights.erase(it);
-}
-
-void AnnotationStore::RemoveFreeTextByIdLocked(uint32_t pageIndex, uint64_t id)
-{
-    auto it = m_freeTexts.find(pageIndex);
-    if (it == m_freeTexts.end()) return;
-    auto& list = it->second;
-    std::erase_if(list, [id](const FreeTextAnnot& f) { return f.id == id; });
-    if (list.empty()) m_freeTexts.erase(it);
-}
-
-void AnnotationStore::RemoveNoteByIdLocked(uint32_t pageIndex, uint64_t id)
-{
-    auto it = m_notes.find(pageIndex);
-    if (it == m_notes.end()) return;
-    auto& list = it->second;
-    std::erase_if(list, [id](const StickyNoteAnnot& n) { return n.id == id; });
-    if (list.empty()) m_notes.erase(it);
-}
-
-void AnnotationStore::RemoveShapeByIdLocked(uint32_t pageIndex, uint64_t id)
-{
-    auto it = m_shapes.find(pageIndex);
-    if (it == m_shapes.end()) return;
-    auto& list = it->second;
-    std::erase_if(list, [id](const ShapeAnnot& s) { return s.id == id; });
-    if (list.empty()) m_shapes.erase(it);
-}
-
-uint64_t AnnotationStore::AddShape(ShapeAnnot shape)
-{
-    if (shape.id == 0) shape.id = AllocateStrokeId();
-    std::lock_guard lock(m_mutex);
-    InvalidateRedoAndSaveIndexLocked();
-    const uint64_t id = shape.id;
-    m_shapes[shape.pageIndex].push_back(shape);
-    UndoEntry entry{};
-    entry.addedShapes.push_back(std::move(shape));
-    m_undoStack.push_back(std::move(entry));
-    UpdateTotalCountLocked();
-    m_revision.fetch_add(1, std::memory_order_acq_rel);
-    return id;
-}
-
-bool AnnotationStore::RemoveShape(uint64_t id)
-{
-    std::lock_guard lock(m_mutex);
-    for (auto it = m_shapes.begin(); it != m_shapes.end(); ++it)
-    {
-        auto& list = it->second;
-        for (size_t i = 0; i < list.size(); ++i)
-        {
-            if (list[i].id == id)
-            {
-                UndoEntry entry{};
-                entry.removedShapes.push_back(list[i]);
-                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
-                if (list.empty()) m_shapes.erase(it);
-                InvalidateRedoAndSaveIndexLocked();
-                m_undoStack.push_back(std::move(entry));
-                UpdateTotalCountLocked();
-                m_revision.fetch_add(1, std::memory_order_acq_rel);
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-std::vector<ShapeAnnot> AnnotationStore::GetPageShapes(uint32_t pageIndex) const
-{
-    std::lock_guard lock(m_mutex);
-    auto it = m_shapes.find(pageIndex);
-    return (it != m_shapes.end()) ? it->second : std::vector<ShapeAnnot>{};
-}
-
-std::vector<ShapeAnnot> AnnotationStore::GetAllShapesSnapshot() const
-{
-    std::lock_guard lock(m_mutex);
-    std::vector<ShapeAnnot> all;
-    for (const auto& [p, list] : m_shapes) all.insert(all.end(), list.begin(), list.end());
-    return all;
-}
-
-std::optional<uint64_t> AnnotationStore::HitTestShape(uint32_t pageIndex, float xPt, float yPt, float pad) const
-{
-    std::lock_guard lock(m_mutex);
-    auto it = m_shapes.find(pageIndex);
-    if (it == m_shapes.end()) return std::nullopt;
-    const auto& list = it->second;
-    for (auto rit = list.rbegin(); rit != list.rend(); ++rit)
-    {
-        if (rit->Bounds().Contains(xPt, yPt, pad + rit->strokeWidthPt * 0.5f))
-        {
-            return rit->id;
-        }
-    }
-    return std::nullopt;
-}
-
-void AnnotationStore::InsertStrokeLocked(const InkStroke& stroke)
-{
-    m_pages[stroke.pageIndex].push_back(stroke);
-}
-
-bool AnnotationStore::CanUndo() const
-{
-    std::lock_guard lock(m_mutex);
-    return !m_undoStack.empty();
-}
-
-bool AnnotationStore::CanRedo() const
-{
-    std::lock_guard lock(m_mutex);
-    return !m_redoStack.empty();
 }
 
 bool AnnotationStore::Undo()
 {
     std::lock_guard lock(m_mutex);
+    FlushEraseGestureLocked();
     if (m_undoStack.empty()) return false;
-
-    UndoEntry entry = std::move(m_undoStack.back());
+    UndoEntry e = std::move(m_undoStack.back());
     m_undoStack.pop_back();
-
-    for (const auto& added : entry.addedStrokes) RemoveStrokeByIdLocked(added.pageIndex, added.id);
-    for (const auto& removed : entry.removedStrokes) InsertStrokeLocked(removed);
-
-    for (const auto& added : entry.addedHighlights) RemoveHighlightByIdLocked(added.pageIndex, added.id);
-    for (const auto& removed : entry.removedHighlights) m_highlights[removed.pageIndex].push_back(removed);
-
-    for (const auto& added : entry.addedFreeTexts) RemoveFreeTextByIdLocked(added.pageIndex, added.id);
-    for (const auto& removed : entry.removedFreeTexts) m_freeTexts[removed.pageIndex].push_back(removed);
-
-    for (const auto& added : entry.addedNotes) RemoveNoteByIdLocked(added.pageIndex, added.id);
-    for (const auto& removed : entry.removedNotes) m_notes[removed.pageIndex].push_back(removed);
-
-    for (const auto& added : entry.addedShapes) RemoveShapeByIdLocked(added.pageIndex, added.id);
-    for (const auto& removed : entry.removedShapes) m_shapes[removed.pageIndex].push_back(removed);
-
-    m_redoStack.push_back(std::move(entry));
-    UpdateTotalCountLocked();
-    m_revision.fetch_add(1, std::memory_order_acq_rel);
+    ApplyUndoEntryLocked(e, false);
+    m_redoStack.push_back(std::move(e));
     return true;
 }
 
 bool AnnotationStore::Redo()
 {
     std::lock_guard lock(m_mutex);
+    FlushEraseGestureLocked();
     if (m_redoStack.empty()) return false;
-
-    UndoEntry entry = std::move(m_redoStack.back());
+    UndoEntry e = std::move(m_redoStack.back());
     m_redoStack.pop_back();
-
-    for (const auto& removed : entry.removedStrokes) RemoveStrokeByIdLocked(removed.pageIndex, removed.id);
-    for (const auto& added : entry.addedStrokes) InsertStrokeLocked(added);
-
-    for (const auto& removed : entry.removedHighlights) RemoveHighlightByIdLocked(removed.pageIndex, removed.id);
-    for (const auto& added : entry.addedHighlights) m_highlights[added.pageIndex].push_back(added);
-
-    for (const auto& removed : entry.removedFreeTexts) RemoveFreeTextByIdLocked(removed.pageIndex, removed.id);
-    for (const auto& added : entry.addedFreeTexts) m_freeTexts[added.pageIndex].push_back(added);
-
-    for (const auto& removed : entry.removedNotes) RemoveNoteByIdLocked(removed.pageIndex, removed.id);
-    for (const auto& added : entry.addedNotes) m_notes[added.pageIndex].push_back(added);
-
-    for (const auto& removed : entry.removedShapes) RemoveShapeByIdLocked(removed.pageIndex, removed.id);
-    for (const auto& added : entry.addedShapes) m_shapes[added.pageIndex].push_back(added);
-
-    m_undoStack.push_back(std::move(entry));
-    UpdateTotalCountLocked();
-    m_revision.fetch_add(1, std::memory_order_acq_rel);
+    ApplyUndoEntryLocked(e, true);
+    m_undoStack.push_back(std::move(e));
     return true;
 }
 
 bool AnnotationStore::IsDirty() const
 {
     std::lock_guard lock(m_mutex);
-    if (m_inEraseGesture && (!m_eraseTouchedOriginals.empty() || !m_eraseTouchedHighlights.empty() || !m_eraseTouchedShapes.empty()))
-    {
-        return true;
-    }
-    if (!m_savedUndoIndex.has_value()) return true;
-    return m_undoStack.size() != *m_savedUndoIndex;
+    return !m_savedUndoIndex.has_value() || m_undoStack.size() != *m_savedUndoIndex;
 }
 
-size_t AnnotationStore::TotalStrokeCount() const
-{
-    std::lock_guard lock(m_mutex);
-    size_t count = 0;
-    for (const auto& [pageIdx, list] : m_pages) count += list.size();
-    return count;
-}
+size_t AnnotationStore::TotalStrokeCount() const { std::lock_guard lock(m_mutex); return CountMapItems(m_pages); }
+size_t AnnotationStore::TotalMarkupCount() const { return m_totalCount.load(std::memory_order_acquire); }
 
-size_t AnnotationStore::TotalMarkupCount() const
-{
-    std::lock_guard lock(m_mutex);
-    size_t count = 0;
-    for (const auto& [p, list] : m_pages) count += list.size();
-    for (const auto& [p, list] : m_highlights) count += list.size();
-    for (const auto& [p, list] : m_freeTexts) count += list.size();
-    for (const auto& [p, list] : m_notes) count += list.size();
-    for (const auto& [p, list] : m_shapes) count += list.size();
-    return count;
-}
-
-std::vector<InkStroke> AnnotationStore::GetPageStrokes(uint32_t pageIndex) const
-{
-    std::lock_guard lock(m_mutex);
-    auto it = m_pages.find(pageIndex);
-    return (it != m_pages.end()) ? it->second : std::vector<InkStroke>{};
-}
-
-bool AnnotationStore::PageHasStrokes(uint32_t pageIndex) const
-{
-    std::lock_guard lock(m_mutex);
-    auto it = m_pages.find(pageIndex);
-    return it != m_pages.end() && !it->second.empty();
-}
-
-std::vector<InkStroke> AnnotationStore::GetAllStrokesSnapshot() const
-{
-    std::lock_guard lock(m_mutex);
-    std::vector<InkStroke> all;
-    for (const auto& [pageIdx, list] : m_pages)
-    {
-        all.insert(all.end(), list.begin(), list.end());
-    }
-    return all;
-}
+// --- Page remap & rotation ---
 
 void AnnotationStore::RemapPages(const std::vector<uint32_t>& newToOld)
 {
     std::lock_guard lock(m_mutex);
-
-    // Build reverse map: oldPage -> newPage.
     std::unordered_map<uint32_t, uint32_t> oldToNew;
-    oldToNew.reserve(newToOld.size());
-    for (uint32_t newIdx = 0; newIdx < static_cast<uint32_t>(newToOld.size()); ++newIdx)
-    {
-        const uint32_t oldIdx = newToOld[newIdx];
-        if (oldIdx != kInvalidPageIndex)
-        {
-            oldToNew[oldIdx] = newIdx;
-        }
-    }
+    for (uint32_t np = 0; np < static_cast<uint32_t>(newToOld.size()); ++np)
+        if (newToOld[np] != kInvalidPageIndex) oldToNew.try_emplace(newToOld[np], np);
 
-    std::unordered_set<std::string> droppedCommittedNames;
+    std::unordered_set<std::string> dropped;
+    RemapMapLocked(m_pages, oldToNew, dropped);
+    RemapMapLocked(m_highlights, oldToNew, dropped);
+    RemapMapLocked(m_freeTexts, oldToNew, dropped);
+    RemapMapLocked(m_notes, oldToNew, dropped);
+    RemapMapLocked(m_shapes, oldToNew, dropped);
+    for (const auto& nm : dropped) m_committedPdfNames.erase(nm);
 
-    std::unordered_map<uint32_t, std::vector<InkStroke>> newPages;
-    for (auto& [oldPage, list] : m_pages)
-    {
-        auto it = oldToNew.find(oldPage);
-        if (it == oldToNew.end())
-        {
-            for (const auto& s : list) droppedCommittedNames.insert(s.PdfAnnotName());
-            continue;
-        }
-        const uint32_t np = it->second;
-        for (auto& s : list) s.pageIndex = np;
-        newPages[np] = std::move(list);
-    }
-    m_pages = std::move(newPages);
-
-    std::unordered_map<uint32_t, std::vector<HighlightAnnot>> newHighlights;
-    for (auto& [oldPage, list] : m_highlights)
-    {
-        auto it = oldToNew.find(oldPage);
-        if (it == oldToNew.end())
-        {
-            for (const auto& h : list) droppedCommittedNames.insert(h.PdfAnnotName());
-            continue;
-        }
-        const uint32_t np = it->second;
-        for (auto& h : list) h.pageIndex = np;
-        newHighlights[np] = std::move(list);
-    }
-    m_highlights = std::move(newHighlights);
-
-    std::unordered_map<uint32_t, std::vector<FreeTextAnnot>> newFreeTexts;
-    for (auto& [oldPage, list] : m_freeTexts)
-    {
-        auto it = oldToNew.find(oldPage);
-        if (it == oldToNew.end())
-        {
-            for (const auto& f : list) droppedCommittedNames.insert(f.PdfAnnotName());
-            continue;
-        }
-        const uint32_t np = it->second;
-        for (auto& f : list) f.pageIndex = np;
-        newFreeTexts[np] = std::move(list);
-    }
-    m_freeTexts = std::move(newFreeTexts);
-
-    std::unordered_map<uint32_t, std::vector<StickyNoteAnnot>> newNotes;
-    for (auto& [oldPage, list] : m_notes)
-    {
-        auto it = oldToNew.find(oldPage);
-        if (it == oldToNew.end())
-        {
-            for (const auto& n : list) droppedCommittedNames.insert(n.PdfAnnotName());
-            continue;
-        }
-        const uint32_t np = it->second;
-        for (auto& n : list) n.pageIndex = np;
-        newNotes[np] = std::move(list);
-    }
-    m_notes = std::move(newNotes);
-
-    std::unordered_map<uint32_t, std::vector<ShapeAnnot>> newShapes;
-    for (auto& [oldPage, list] : m_shapes)
-    {
-        auto it = oldToNew.find(oldPage);
-        if (it == oldToNew.end())
-        {
-            for (const auto& sh : list) droppedCommittedNames.insert(sh.PdfAnnotName());
-            continue;
-        }
-        const uint32_t np = it->second;
-        for (auto& sh : list) sh.pageIndex = np;
-        newShapes[np] = std::move(list);
-    }
-    m_shapes = std::move(newShapes);
-
-    for (const auto& nm : droppedCommittedNames)
-    {
-        m_committedPdfNames.erase(nm);
-    }
-
-    // Structural remapping invalidates prior Undo/Redo history to avoid stale page indices.
-    m_undoStack.clear();
-    m_redoStack.clear();
+    m_undoStack.clear(); m_redoStack.clear();
     m_savedUndoIndex.reset();
-    m_inEraseGesture = false;
-    m_eraseTouchedOriginals.clear();
-    m_eraseTouchedHighlights.clear();
-    m_eraseTouchedShapes.clear();
-    m_eraseCreatedIds.clear();
+    ClearEraseScratchLocked();
     UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
-void AnnotationStore::RotatePageAnnotations(uint32_t pageIndex, int deltaDegreesCW, float oldWidthPt, float oldHeightPt)
+void AnnotationStore::RotatePageAnnotations(uint32_t pageIndex, int deltaDegreesCW, float oldW, float oldH)
 {
     const int rot = ((deltaDegreesCW % 360) + 360) % 360;
-    if (rot == 0)
-    {
-        return;
-    }
-
-    auto rotatePt = [rot, oldWidthPt, oldHeightPt](float x, float y, float& outX, float& outY) noexcept
-    {
-        switch (rot)
-        {
-        case 90:
-            outX = oldHeightPt - y;
-            outY = x;
-            break;
-        case 180:
-            outX = oldWidthPt - x;
-            outY = oldHeightPt - y;
-            break;
-        case 270:
-            outX = y;
-            outY = oldWidthPt - x;
-            break;
-        default:
-            outX = x;
-            outY = y;
-            break;
-        }
+    if (rot == 0) return;
+    auto rotPt = [rot, oldW, oldH](float& x, float& y) noexcept {
+        const float ox = x, oy = y;
+        if (rot == 90)       { x = oldH - oy; y = ox; }
+        else if (rot == 180) { x = oldW - ox; y = oldH - oy; }
+        else if (rot == 270) { x = oy;        y = oldW - ox; }
     };
-
-    auto rotateRect = [&rotatePt](const PdfRect& r) noexcept -> PdfRect
-    {
-        float x0, y0, x1, y1, x2, y2, x3, y3;
-        rotatePt(r.x0, r.y0, x0, y0);
-        rotatePt(r.x1, r.y0, x1, y1);
-        rotatePt(r.x0, r.y1, x2, y2);
-        rotatePt(r.x1, r.y1, x3, y3);
-        return PdfRect{
-            std::min({ x0, x1, x2, x3 }),
-            std::min({ y0, y1, y2, y3 }),
-            std::max({ x0, x1, x2, x3 }),
-            std::max({ y0, y1, y2, y3 })
-        };
+    auto rotRect = [&](const PdfRect& r) noexcept -> PdfRect {
+        float x[4] = { r.x0, r.x1, r.x0, r.x1 }, y[4] = { r.y0, r.y0, r.y1, r.y1 };
+        for (int i = 0; i < 4; ++i) rotPt(x[i], y[i]);
+        return { std::min({ x[0], x[1], x[2], x[3] }), std::min({ y[0], y[1], y[2], y[3] }),
+                 std::max({ x[0], x[1], x[2], x[3] }), std::max({ y[0], y[1], y[2], y[3] }) };
     };
 
     std::lock_guard lock(m_mutex);
     bool touched = false;
-
     if (auto it = m_pages.find(pageIndex); it != m_pages.end())
-    {
-        for (auto& stroke : it->second)
-        {
-            for (auto& pt : stroke.points)
-            {
-                float nx = 0.0f, ny = 0.0f;
-                rotatePt(pt.xPt, pt.yPt, nx, ny);
-                pt.xPt = nx;
-                pt.yPt = ny;
-            }
-            stroke.RecomputeBounds();
-            touched = true;
-        }
-    }
-
+        for (auto& s : it->second) { for (auto& pt : s.points) rotPt(pt.xPt, pt.yPt); s.RecomputeBounds(); touched = true; }
     if (auto it = m_highlights.find(pageIndex); it != m_highlights.end())
-    {
-        for (auto& hl : it->second)
+        for (auto& h : it->second)
         {
-            for (auto& q : hl.quads)
-            {
-                float ulX, ulY, urX, urY, llX, llY, lrX, lrY;
-                rotatePt(q.ulX, q.ulY, ulX, ulY);
-                rotatePt(q.urX, q.urY, urX, urY);
-                rotatePt(q.llX, q.llY, llX, llY);
-                rotatePt(q.lrX, q.lrY, lrX, lrY);
-                q = TextQuad{ ulX, ulY, urX, urY, llX, llY, lrX, lrY };
-            }
-            hl.RecomputeBounds();
-            touched = true;
+            for (auto& q : h.quads) { rotPt(q.ulX, q.ulY); rotPt(q.urX, q.urY); rotPt(q.llX, q.llY); rotPt(q.lrX, q.lrY); }
+            h.RecomputeBounds(); touched = true;
         }
-    }
-
     if (auto it = m_freeTexts.find(pageIndex); it != m_freeTexts.end())
-    {
-        for (auto& ft : it->second)
-        {
-            ft.rect = rotateRect(ft.rect);
-            touched = true;
-        }
-    }
-
+        for (auto& ft : it->second) { ft.rect = rotRect(ft.rect); touched = true; }
     if (auto it = m_notes.find(pageIndex); it != m_notes.end())
-    {
-        for (auto& note : it->second)
-        {
-            const PdfRect rotated = rotateRect(note.PinRect());
-            note.xPt = rotated.x0;
-            note.yPt = rotated.y0;
-            touched = true;
-        }
-    }
-
+        for (auto& n : it->second) { const PdfRect rr = rotRect(n.PinRect()); n.xPt = rr.x0; n.yPt = rr.y0; touched = true; }
     if (auto it = m_shapes.find(pageIndex); it != m_shapes.end())
-    {
-        for (auto& sh : it->second)
-        {
-            float nx0, ny0, nx1, ny1;
-            rotatePt(sh.x0, sh.y0, nx0, ny0);
-            rotatePt(sh.x1, sh.y1, nx1, ny1);
-            sh.x0 = nx0;
-            sh.y0 = ny0;
-            sh.x1 = nx1;
-            sh.y1 = ny1;
-            touched = true;
-        }
-    }
+        for (auto& sh : it->second) { rotPt(sh.x0, sh.y0); rotPt(sh.x1, sh.y1); touched = true; }
 
     if (touched)
     {
-        m_undoStack.clear();
-        m_redoStack.clear();
-        m_savedUndoIndex.reset();
+        m_undoStack.clear(); m_redoStack.clear(); m_savedUndoIndex.reset();
         m_revision.fetch_add(1, std::memory_order_acq_rel);
     }
 }
 
+// --- Save payloads ---
+
 AnnotationSavePayload AnnotationStore::BuildSavePayload() const
 {
     std::lock_guard lock(m_mutex);
-    AnnotationSavePayload payload{};
-    payload.undoIndexAtSnapshot = m_undoStack.size();
-
-    for (const auto& [pageIdx, list] : m_pages)
-    {
-        for (const auto& stroke : list)
-        {
-            const std::string name = stroke.PdfAnnotName();
-            payload.allLiveAnnotNames.insert(name);
-            if (m_committedPdfNames.find(name) == m_committedPdfNames.end())
-            {
-                payload.strokesToAdd.push_back(stroke);
-            }
-        }
-    }
-    for (const auto& [pageIdx, list] : m_highlights)
-    {
-        for (const auto& hl : list)
-        {
-            const std::string name = hl.PdfAnnotName();
-            payload.allLiveAnnotNames.insert(name);
-            if (m_committedPdfNames.find(name) == m_committedPdfNames.end())
-            {
-                payload.highlightsToAdd.push_back(hl);
-            }
-        }
-    }
-    for (const auto& [pageIdx, list] : m_freeTexts)
-    {
-        for (const auto& ft : list)
-        {
-            const std::string name = ft.PdfAnnotName();
-            payload.allLiveAnnotNames.insert(name);
-            if (m_committedPdfNames.find(name) == m_committedPdfNames.end())
-            {
-                payload.freeTextsToAdd.push_back(ft);
-            }
-        }
-    }
-    for (const auto& [pageIdx, list] : m_notes)
-    {
-        for (const auto& note : list)
-        {
-            const std::string name = note.PdfAnnotName();
-            payload.allLiveAnnotNames.insert(name);
-            if (m_committedPdfNames.find(name) == m_committedPdfNames.end())
-            {
-                payload.stickyNotesToAdd.push_back(note);
-            }
-        }
-    }
-    for (const auto& [pageIdx, list] : m_shapes)
-    {
-        for (const auto& sh : list)
-        {
-            const std::string name = sh.PdfAnnotName();
-            payload.allLiveAnnotNames.insert(name);
-            if (m_committedPdfNames.find(name) == m_committedPdfNames.end())
-            {
-                payload.shapesToAdd.push_back(sh);
-            }
-        }
-    }
-
-    for (const auto& committedName : m_committedPdfNames)
-    {
-        if (payload.allLiveAnnotNames.find(committedName) == payload.allLiveAnnotNames.end())
-        {
-            payload.annotNamesToDelete.insert(committedName);
-        }
-    }
-
-    return payload;
+    AnnotationSavePayload p{};
+    p.undoIndexAtSnapshot = m_undoStack.size();
+    CollectSaveItems(m_pages, p.strokesToAdd, p.allLiveAnnotNames, &m_committedPdfNames);
+    CollectSaveItems(m_highlights, p.highlightsToAdd, p.allLiveAnnotNames, &m_committedPdfNames);
+    CollectSaveItems(m_freeTexts, p.freeTextsToAdd, p.allLiveAnnotNames, &m_committedPdfNames);
+    CollectSaveItems(m_notes, p.stickyNotesToAdd, p.allLiveAnnotNames, &m_committedPdfNames);
+    CollectSaveItems(m_shapes, p.shapesToAdd, p.allLiveAnnotNames, &m_committedPdfNames);
+    for (const auto& c : m_committedPdfNames)
+        if (!p.allLiveAnnotNames.contains(c)) p.annotNamesToDelete.insert(c);
+    return p;
 }
 
 AnnotationSavePayload AnnotationStore::BuildFullCopyPayload() const
 {
     std::lock_guard lock(m_mutex);
-    AnnotationSavePayload payload{};
-    payload.undoIndexAtSnapshot = m_undoStack.size();
-
-    for (const auto& [pageIdx, list] : m_pages)
-    {
-        for (const auto& s : list)
-        {
-            payload.allLiveAnnotNames.insert(s.PdfAnnotName());
-            payload.strokesToAdd.push_back(s);
-        }
-    }
-    for (const auto& [pageIdx, list] : m_highlights)
-    {
-        for (const auto& h : list)
-        {
-            payload.allLiveAnnotNames.insert(h.PdfAnnotName());
-            payload.highlightsToAdd.push_back(h);
-        }
-    }
-    for (const auto& [pageIdx, list] : m_freeTexts)
-    {
-        for (const auto& f : list)
-        {
-            payload.allLiveAnnotNames.insert(f.PdfAnnotName());
-            payload.freeTextsToAdd.push_back(f);
-        }
-    }
-    for (const auto& [pageIdx, list] : m_notes)
-    {
-        for (const auto& n : list)
-        {
-            payload.allLiveAnnotNames.insert(n.PdfAnnotName());
-            payload.stickyNotesToAdd.push_back(n);
-        }
-    }
-    for (const auto& [pageIdx, list] : m_shapes)
-    {
-        for (const auto& sh : list)
-        {
-            payload.allLiveAnnotNames.insert(sh.PdfAnnotName());
-            payload.shapesToAdd.push_back(sh);
-        }
-    }
-
-    return payload;
+    AnnotationSavePayload p{};
+    p.undoIndexAtSnapshot = m_undoStack.size();
+    CollectSaveItems(m_pages, p.strokesToAdd, p.allLiveAnnotNames, nullptr);
+    CollectSaveItems(m_highlights, p.highlightsToAdd, p.allLiveAnnotNames, nullptr);
+    CollectSaveItems(m_freeTexts, p.freeTextsToAdd, p.allLiveAnnotNames, nullptr);
+    CollectSaveItems(m_notes, p.stickyNotesToAdd, p.allLiveAnnotNames, nullptr);
+    CollectSaveItems(m_shapes, p.shapesToAdd, p.allLiveAnnotNames, nullptr);
+    return p;
 }
 
-void AnnotationStore::MarkSaved(const AnnotationSavePayload& committedPayload)
+void AnnotationStore::MarkSaved(const AnnotationSavePayload& committed)
 {
     std::lock_guard lock(m_mutex);
-    m_committedPdfNames = committedPayload.allLiveAnnotNames;
-    m_savedUndoIndex = committedPayload.undoIndexAtSnapshot;
+    m_committedPdfNames = committed.allLiveAnnotNames;
+    m_savedUndoIndex = committed.undoIndexAtSnapshot;
+}
+
+// --- Internal helpers ---
+
+void AnnotationStore::PushUndoLocked(UndoEntry&& e)
+{
+    InvalidateRedoAndSaveIndexLocked();
+    m_undoStack.push_back(std::move(e));
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void AnnotationStore::FlushEraseGestureLocked()
+{
+    if (!m_inEraseGesture) return;
+    UndoEntry e{};
+    for (auto& [_, s] : m_eraseTouchedOriginals) e.removedStrokes.push_back(std::move(s));
+    for (auto& [_, h] : m_eraseTouchedHighlights) e.removedHighlights.push_back(std::move(h));
+    for (auto& [_, sh] : m_eraseTouchedShapes) e.removedShapes.push_back(std::move(sh));
+    for (const auto& [_, vec] : m_pages)
+        for (const auto& s : vec)
+            if (m_eraseCreatedIds.contains(s.id)) e.addedStrokes.push_back(s);
+    ClearEraseScratchLocked();
+    if (!e.removedStrokes.empty() || !e.addedStrokes.empty() ||
+        !e.removedHighlights.empty() || !e.removedShapes.empty())
+        PushUndoLocked(std::move(e));
+}
+
+void AnnotationStore::ClearEraseScratchLocked()
+{
+    m_inEraseGesture = false;
+    m_eraseTouchedOriginals.clear();
+    m_eraseTouchedHighlights.clear();
+    m_eraseTouchedShapes.clear();
+    m_eraseCreatedIds.clear();
+}
+
+void AnnotationStore::InvalidateRedoAndSaveIndexLocked()
+{
+    m_redoStack.clear();
+    if (m_savedUndoIndex.has_value() && *m_savedUndoIndex > m_undoStack.size()) m_savedUndoIndex.reset();
+}
+
+void AnnotationStore::UpdateTotalCountLocked() noexcept
+{
+    m_totalCount.store(
+        CountMapItems(m_pages) + CountMapItems(m_highlights) + CountMapItems(m_freeTexts) +
+        CountMapItems(m_notes) + CountMapItems(m_shapes), std::memory_order_release);
 }
 
 } // namespace brink

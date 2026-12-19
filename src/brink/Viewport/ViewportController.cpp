@@ -1,6 +1,9 @@
 #include "pch.h"
 #include "ViewportController.h"
 
+#include <winrt/Microsoft.UI.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Hosting.h>
+
 namespace brink
 {
 
@@ -8,106 +11,52 @@ namespace comp = winrt::Microsoft::UI::Composition;
 namespace interactions = winrt::Microsoft::UI::Composition::Interactions;
 using winrt::Windows::Foundation::Numerics::float3;
 
-struct ViewportController::TrackerOwner
-    : winrt::implements<TrackerOwner, interactions::IInteractionTrackerOwner>
+struct ViewportController::TrackerOwner : winrt::implements<TrackerOwner, interactions::IInteractionTrackerOwner>
 {
-    explicit TrackerOwner(ViewportController* owner) : m_owner(owner) {}
+    explicit TrackerOwner(ViewportController* o) : m_o(o) {}
+    void Detach() noexcept { m_o = nullptr; }
 
-    void Detach() noexcept { m_owner = nullptr; }
-
-    void CustomAnimationStateEntered(
-        interactions::InteractionTracker const&,
-        interactions::InteractionTrackerCustomAnimationStateEnteredArgs const&)
-    {
-        if (m_owner)
-        {
-            m_owner->HandleStateEntered(true, false);
-        }
-    }
-
-    void IdleStateEntered(
-        interactions::InteractionTracker const&,
-        interactions::InteractionTrackerIdleStateEnteredArgs const&)
-    {
-        if (m_owner)
-        {
-            m_owner->HandleStateEntered(false, true);
-        }
-    }
-
-    void InertiaStateEntered(
-        interactions::InteractionTracker const&,
-        interactions::InteractionTrackerInertiaStateEnteredArgs const& args)
-    {
-        if (m_owner)
-        {
-            m_owner->HandleInertiaEntered(
-                args.PositionVelocityInPixelsPerSecond(),
-                args.NaturalRestingPosition());
-        }
-    }
-
-    void InteractingStateEntered(
-        interactions::InteractionTracker const&,
-        interactions::InteractionTrackerInteractingStateEnteredArgs const&)
-    {
-        if (m_owner)
-        {
-            m_owner->HandleInteractingEntered();
-        }
-    }
-
-    void RequestIgnored(
-        interactions::InteractionTracker const&,
-        interactions::InteractionTrackerRequestIgnoredArgs const&)
-    {
-    }
-
-    void ValuesChanged(
-        interactions::InteractionTracker const&,
-        interactions::InteractionTrackerValuesChangedArgs const& args)
-    {
-        if (m_owner)
-        {
-            m_owner->HandleValuesChanged(args.Position(), args.Scale());
-        }
-    }
+    void ValuesChanged(interactions::InteractionTracker const&, interactions::InteractionTrackerValuesChangedArgs const& a)
+    { if (m_o) m_o->HandleValuesChanged(a.Position(), a.Scale()); }
+    void InteractingStateEntered(interactions::InteractionTracker const&, interactions::InteractionTrackerInteractingStateEnteredArgs const&)
+    { if (m_o) m_o->HandleInteractingEntered(); }
+    void InertiaStateEntered(interactions::InteractionTracker const&, interactions::InteractionTrackerInertiaStateEnteredArgs const& a)
+    { if (m_o) m_o->HandleInertiaEntered(a.PositionVelocityInPixelsPerSecond(), a.NaturalRestingPosition()); }
+    void IdleStateEntered(interactions::InteractionTracker const&, interactions::InteractionTrackerIdleStateEnteredArgs const&)
+    { if (m_o) m_o->HandleStateEntered(false, true); }
+    void CustomAnimationStateEntered(interactions::InteractionTracker const&, interactions::InteractionTrackerCustomAnimationStateEnteredArgs const&)
+    { if (m_o) m_o->HandleStateEntered(true, false); }
+    void RequestIgnored(interactions::InteractionTracker const&, interactions::InteractionTrackerRequestIgnoredArgs const&) {}
 
 private:
-    ViewportController* m_owner = nullptr;
+    ViewportController* m_o = nullptr;
 };
 
 ViewportController::ViewportController() = default;
+ViewportController::~ViewportController() { Shutdown(); }
 
-ViewportController::~ViewportController()
+void ViewportController::Shutdown()
 {
-    if (m_owner)
-    {
-        m_owner->Detach();
-    }
+    if (m_owner) { m_owner->Detach(); m_owner = nullptr; }
+    if (m_tracker) { try { m_tracker.InteractionSources().RemoveAll(); } catch (...) {} m_tracker = nullptr; }
+    m_source = nullptr; m_boundsProps = nullptr; m_compositor = nullptr;
+    m_onChanged = nullptr; m_onDiscreteStep = nullptr;
 }
 
-void ViewportController::Initialize(
-    winrt::Microsoft::UI::Xaml::UIElement const& hostElement,
-    ChangedCallback onChanged)
+void ViewportController::Initialize(winrt::Microsoft::UI::Xaml::UIElement const& host, ChangedCallback onChanged)
 {
+    Shutdown();
     m_onChanged = std::move(onChanged);
 
-    auto visual = winrt::Microsoft::UI::Xaml::Hosting::ElementCompositionPreview::GetElementVisual(hostElement);
+    auto visual = winrt::Microsoft::UI::Xaml::Hosting::ElementCompositionPreview::GetElementVisual(host);
     m_compositor = visual.Compositor();
-
     m_owner = winrt::make_self<TrackerOwner>(this);
     m_tracker = interactions::InteractionTracker::CreateWithOwner(m_compositor, *m_owner);
     m_tracker.MinScale(kMinZoom);
     m_tracker.MaxScale(kMaxZoom);
-
-    // Fluid legacy-Edge-like inertia decay (0..1; closer to 1 stops faster, lower glides longer).
-    m_tracker.PositionInertiaDecayRate(float3{ 0.92f, 0.92f, 0.92f });
+    m_tracker.PositionInertiaDecayRate(winrt::Windows::Foundation::Numerics::float3{ 0.92f, 0.92f, 0.92f });
     m_tracker.ScaleInertiaDecayRate(0.96f);
 
-    // Bind MinPosition and MaxPosition on the compositor thread directly to tracker.Scale so
-    // pinch-to-zoom focal point math and horizontal centering stay 100% locked at 120Hz with
-    // zero UI-thread lag.
     m_boundsProps = m_compositor.CreatePropertySet();
     m_boundsProps.InsertScalar(L"contentW", 0.0f);
     m_boundsProps.InsertScalar(L"contentH", 0.0f);
@@ -115,22 +64,26 @@ void ViewportController::Initialize(
     m_boundsProps.InsertScalar(L"viewH", 1.0f);
     m_boundsProps.InsertScalar(L"scrollGain", 1.0f);
 
-    auto minPosExpr = m_compositor.CreateExpressionAnimation(
-        L"Vector3(Min(0.0, (props.contentW * tracker.Scale - props.viewW) * 0.5), 0.0, 0.0)");
-    minPosExpr.SetReferenceParameter(L"props", m_boundsProps);
-    minPosExpr.SetReferenceParameter(L"tracker", m_tracker);
-    m_tracker.StartAnimation(L"MinPosition", minPosExpr);
+    // Clamp tracker.Scale inside bounds expressions so rubber-band overscale past 19%/600%
+    // never shifts horizontal/vertical centering off-center!
+    auto startExpr = [&](const wchar_t* prop, const wchar_t* expr) {
+        auto anim = m_compositor.CreateExpressionAnimation(expr);
+        anim.SetReferenceParameter(L"props", m_boundsProps);
+        anim.SetReferenceParameter(L"tracker", m_tracker);
+        m_tracker.StartAnimation(prop, anim);
+    };
+    startExpr(L"MinPosition",
+        L"Vector3(Min(0.0, (props.contentW * Clamp(tracker.Scale, 0.25, 8.0) - props.viewW) * 0.5), "
+        L"Min(0.0, (props.contentH * Clamp(tracker.Scale, 0.25, 8.0) - props.viewH) * 0.5), 0.0)");
+    startExpr(L"MaxPosition",
+        L"Vector3((props.contentW * Clamp(tracker.Scale, 0.25, 8.0) < props.viewW) ? "
+        L"((props.contentW * Clamp(tracker.Scale, 0.25, 8.0) - props.viewW) * 0.5) : "
+        L"(props.contentW * Clamp(tracker.Scale, 0.25, 8.0) - props.viewW), "
+        L"(props.contentH * Clamp(tracker.Scale, 0.25, 8.0) < props.viewH) ? "
+        L"((props.contentH * Clamp(tracker.Scale, 0.25, 8.0) - props.viewH) * 0.5) : "
+        L"(props.contentH * Clamp(tracker.Scale, 0.25, 8.0) - props.viewH), 0.0)");
 
-    auto maxPosExpr = m_compositor.CreateExpressionAnimation(
-        L"Vector3((props.contentW * tracker.Scale < props.viewW) ? "
-        L"((props.contentW * tracker.Scale - props.viewW) * 0.5) : "
-        L"(props.contentW * tracker.Scale - props.viewW), "
-        L"Max(0.0, props.contentH * tracker.Scale - props.viewH), 0.0)");
-    maxPosExpr.SetReferenceParameter(L"props", m_boundsProps);
-    maxPosExpr.SetReferenceParameter(L"tracker", m_tracker);
-    m_tracker.StartAnimation(L"MaxPosition", maxPosExpr);
-
-    m_tracker.TryUpdateScale(m_state.zoom, float3{ 0.0f, 0.0f, 0.0f });
+    m_tracker.TryUpdateScale(m_state.zoom, { 0.0f, 0.0f, 0.0f });
 
     m_source = interactions::VisualInteractionSource::Create(visual);
     m_source.PositionXSourceMode(interactions::InteractionSourceMode::EnabledWithInertia);
@@ -138,147 +91,121 @@ void ViewportController::Initialize(
     m_source.ScaleSourceMode(interactions::InteractionSourceMode::EnabledWithInertia);
     m_source.PositionXChainingMode(interactions::InteractionChainingMode::Never);
     m_source.PositionYChainingMode(interactions::InteractionChainingMode::Never);
-    // CapableTouchpadOnly routes touchscreen & Precision Touchpad to InteractionTracker while
-    // letting discrete mouse wheel hit OnPointerWheelChanged for velocity-accelerated scrolling.
-    m_source.ManipulationRedirectionMode(
-        interactions::VisualInteractionSourceRedirectionMode::CapableTouchpadOnly);
-    m_source.IsPositionXRailsEnabled(false);
-    m_source.IsPositionYRailsEnabled(false);
+    m_source.ManipulationRedirectionMode(interactions::VisualInteractionSourceRedirectionMode::CapableTouchpadOnly);
+    // Enable rails so straight vertical swipes glide cleanly down with zero left/right jiggle!
+    m_source.IsPositionXRailsEnabled(true);
+    m_source.IsPositionYRailsEnabled(true);
 
-    // Compositor-native "gas pedal" multiplier on DeltaPosition.Y:
-    // Amplifies both drag and native inertia velocity directly inside VisualInteractionSource
-    // WITHOUT calling TryUpdatePositionWithAdditionalVelocity, so Precision Touchpad 2-finger
-    // rest-to-stop and touchscreen tap-to-stop work 100% instantly and natively!
-    // Automatically drops to 1.0x when overscrolling past document edges.
-    auto gainMod = interactions::CompositionConditionalValue::Create(m_compositor);
-    auto gainCond = m_compositor.CreateExpressionAnimation(
-        L"tracker.Position.Y >= 0.0 && tracker.Position.Y <= tracker.MaxPosition.Y && props.scrollGain > 1.0");
-    gainCond.SetReferenceParameter(L"tracker", m_tracker);
-    gainCond.SetReferenceParameter(L"props", m_boundsProps);
-    gainMod.Condition(gainCond);
-
-    auto gainVal = m_compositor.CreateExpressionAnimation(L"source.DeltaPosition.Y * props.scrollGain");
-    gainVal.SetReferenceParameter(L"source", m_source);
-    gainVal.SetReferenceParameter(L"props", m_boundsProps);
-    gainMod.Value(gainVal);
-
-    std::vector<interactions::CompositionConditionalValue> yModifiers;
-    yModifiers.push_back(gainMod);
-    m_source.ConfigureDeltaPositionYModifiers(yModifiers);
+    // Compositor-native X-lock: when page fits horizontally, zero DeltaPosition.X on compositor thread
+    // (eliminates horizontal rubber-band wobble during vertical scrolling at 120Hz).
+    auto makeMod = [&](const wchar_t* condExpr, const wchar_t* valExpr) {
+        auto m = interactions::CompositionConditionalValue::Create(m_compositor);
+        auto c = m_compositor.CreateExpressionAnimation(condExpr);
+        c.SetReferenceParameter(L"tracker", m_tracker);
+        c.SetReferenceParameter(L"props", m_boundsProps);
+        auto v = m_compositor.CreateExpressionAnimation(valExpr);
+        v.SetReferenceParameter(L"source", m_source);
+        v.SetReferenceParameter(L"props", m_boundsProps);
+        m.Condition(c); m.Value(v);
+        return m;
+    };
+    m_source.ConfigureDeltaPositionXModifiers({
+        makeMod(L"props.contentW * Clamp(tracker.Scale, 0.25, 8.0) <= props.viewW + 1.0", L"0.0")
+    });
+    m_source.ConfigureDeltaPositionYModifiers({
+        makeMod(L"tracker.Position.Y >= 0.0 && tracker.Position.Y <= tracker.MaxPosition.Y && props.scrollGain > 1.0",
+                L"source.DeltaPosition.Y * props.scrollGain")
+    });
 
     m_tracker.InteractionSources().Add(m_source);
     UpdateBounds();
 }
 
-void ViewportController::SetContentSize(float contentWidthPt, float contentHeightPt)
+void ViewportController::SetContentSize(float w, float h)
 {
-    m_contentWidthPt = std::max(0.0f, contentWidthPt);
-    m_contentHeightPt = std::max(0.0f, contentHeightPt);
+    m_contentWidthPt = std::max(0.0f, w);
+    m_contentHeightPt = std::max(0.0f, h);
     UpdateBounds();
 }
 
-void ViewportController::SetViewportSize(float widthDip, float heightDip, float dpiScale)
+void ViewportController::SetViewportSize(float w, float h, float dpiScale)
 {
-    m_state.viewportWidthDip = std::max(0.0f, widthDip);
-    m_state.viewportHeightDip = std::max(0.0f, heightDip);
+    m_state.viewportWidthDip = std::max(0.0f, w);
+    m_state.viewportHeightDip = std::max(0.0f, h);
     m_state.dpiScale = std::max(0.5f, dpiScale);
     UpdateBounds();
-
     if (m_tracker && !m_state.isInteracting && m_contentWidthPt > 0.0f)
     {
-        const float clampedX = ClampScrollX(m_state.scrollX, m_state.zoom);
-        const float clampedY = ClampScrollY(m_state.scrollY, m_state.zoom);
-        m_state.scrollX = clampedX;
-        m_state.scrollY = clampedY;
-        m_tracker.TryUpdatePosition(float3{ clampedX, clampedY, 0.0f });
+        const float cx = ClampScrollX(m_state.scrollX, m_state.zoom);
+        const float cy = ClampScrollY(m_state.scrollY, m_state.zoom);
+        if (std::abs(cx - m_state.scrollX) > 0.5f || std::abs(cy - m_state.scrollY) > 0.5f)
+        {
+            m_state.scrollX = cx; m_state.scrollY = cy;
+            m_tracker.TryUpdatePosition({ cx, cy, 0.0f });
+        }
     }
+}
+
+void ViewportController::SetDiscretePageMode(bool enabled, DiscreteStepCallback onStep)
+{
+    m_discreteMode = enabled;
+    m_onDiscreteStep = std::move(onStep);
+    m_discreteWheelAccum = 0;
 }
 
 void ViewportController::UpdateBounds()
 {
-    if (!m_boundsProps)
-    {
-        return;
-    }
-
+    if (!m_boundsProps) return;
     m_boundsProps.InsertScalar(L"contentW", m_contentWidthPt);
     m_boundsProps.InsertScalar(L"contentH", m_contentHeightPt);
     m_boundsProps.InsertScalar(L"viewW", std::max(1.0f, m_state.viewportWidthDip));
     m_boundsProps.InsertScalar(L"viewH", std::max(1.0f, m_state.viewportHeightDip));
 }
 
+void ViewportController::AnimatePositionTo(float x, float y, int durationMs)
+{
+    if (!m_tracker || !m_compositor) return;
+    auto anim = m_compositor.CreateVector3KeyFrameAnimation();
+    auto easing = m_compositor.CreateCubicBezierEasingFunction({ 0.22f, 1.0f }, { 0.36f, 1.0f });
+    anim.InsertKeyFrame(1.0f, { x, y, 0.0f }, easing);
+    anim.Duration(std::chrono::milliseconds(durationMs));
+    m_tracker.TryUpdatePositionWithAnimation(anim);
+}
+
 void ViewportController::SetScrollGain(float gain, bool smooth)
 {
     gain = std::clamp(gain, 1.0f, 18.0f);
-    if (std::abs(gain - m_scrollGain) <= 0.01f)
-    {
-        return;
-    }
-
+    if (std::abs(gain - m_scrollGain) <= 0.01f) return;
     m_scrollGain = gain;
-    if (!m_boundsProps)
-    {
-        return;
-    }
-
+    if (!m_boundsProps) return;
     if (smooth && m_compositor)
     {
-        // Smooth ease-out interpolation on the compositor eliminates discrete "gear shift" feel.
         auto anim = m_compositor.CreateScalarKeyFrameAnimation();
-        auto easing = m_compositor.CreateCubicBezierEasingFunction({ 0.22f, 1.0f }, { 0.36f, 1.0f });
-        anim.InsertKeyFrame(1.0f, m_scrollGain, easing);
+        anim.InsertKeyFrame(1.0f, m_scrollGain, m_compositor.CreateCubicBezierEasingFunction({ 0.22f, 1.0f }, { 0.36f, 1.0f }));
         anim.Duration(std::chrono::milliseconds(180));
         m_boundsProps.StartAnimation(L"scrollGain", anim);
     }
-    else
-    {
-        m_boundsProps.StopAnimation(L"scrollGain");
-        m_boundsProps.InsertScalar(L"scrollGain", m_scrollGain);
-    }
+    else { m_boundsProps.StopAnimation(L"scrollGain"); m_boundsProps.InsertScalar(L"scrollGain", m_scrollGain); }
 }
 
-float ViewportController::MinScrollX(float zoom) const noexcept
+void ViewportController::ResetMomentum()
 {
-    const float scaledW = m_contentWidthPt * zoom;
-    if (scaledW < m_state.viewportWidthDip)
-    {
-        return (scaledW - m_state.viewportWidthDip) * 0.5f;
-    }
-    return 0.0f;
+    m_scrollEnergy = 0.0f; m_lastFlingSign = 0; m_wheelEnergy = 0.0f; m_lastWheelSign = 0;
+    m_inActiveTouchDrag = false; m_curveArmedThisSwipe = false; m_wheelAnimating = false;
+    SetScrollGain(1.0f, false);
 }
 
-float ViewportController::MaxScrollX(float zoom) const noexcept
-{
-    const float scaledW = m_contentWidthPt * zoom;
-    if (scaledW < m_state.viewportWidthDip)
-    {
-        return (scaledW - m_state.viewportWidthDip) * 0.5f;
-    }
-    return scaledW - m_state.viewportWidthDip;
-}
-
-float ViewportController::ClampScrollX(float x, float zoom) const noexcept
-{
-    return std::clamp(x, MinScrollX(zoom), MaxScrollX(zoom));
-}
-
-float ViewportController::ClampScrollY(float y, float zoom) const noexcept
-{
-    const float maxY = std::max(0.0f, m_contentHeightPt * zoom - m_state.viewportHeightDip);
-    return std::clamp(y, 0.0f, maxY);
-}
+float ViewportController::MinScrollX(float z) const noexcept { float w = m_contentWidthPt * z; return w < m_state.viewportWidthDip ? (w - m_state.viewportWidthDip) * 0.5f : 0.0f; }
+float ViewportController::MaxScrollX(float z) const noexcept { float w = m_contentWidthPt * z; return w < m_state.viewportWidthDip ? (w - m_state.viewportWidthDip) * 0.5f : (w - m_state.viewportWidthDip); }
+float ViewportController::MinScrollY(float z) const noexcept { float h = m_contentHeightPt * z; return h < m_state.viewportHeightDip ? (h - m_state.viewportHeightDip) * 0.5f : 0.0f; }
+float ViewportController::MaxScrollY(float z) const noexcept { float h = m_contentHeightPt * z; return h < m_state.viewportHeightDip ? (h - m_state.viewportHeightDip) * 0.5f : (h - m_state.viewportHeightDip); }
+float ViewportController::ClampScrollX(float x, float z) const noexcept { return std::clamp(x, MinScrollX(z), MaxScrollX(z)); }
+float ViewportController::ClampScrollY(float y, float z) const noexcept { return std::clamp(y, MinScrollY(z), MaxScrollY(z)); }
 
 float ViewportController::DocumentAccelFactor() const noexcept
 {
-    const float viewH = std::max(1.0f, m_state.viewportHeightDip);
-    const float screens = (m_contentHeightPt * m_state.zoom) / viewH;
-    // Normal/short documents (<= 20 screens) stay strictly 1.0x with zero acceleration.
-    // Long documents ramp smoothly along a log curve up to 1.0 at ~500 screens.
-    if (screens <= 20.0f)
-    {
-        return 0.0f;
-    }
-    return std::clamp(std::log2(screens / 20.0f) / 4.7f, 0.0f, 1.0f);
+    const float screens = (m_contentHeightPt * m_state.zoom) / std::max(1.0f, m_state.viewportHeightDip);
+    return (screens <= 20.0f) ? 0.0f : std::clamp(std::log2(screens / 20.0f) / 4.7f, 0.0f, 1.0f);
 }
 
 void ViewportController::SetZoomAndScroll(float zoom, float scrollX, float scrollY, bool animate)
@@ -286,159 +213,73 @@ void ViewportController::SetZoomAndScroll(float zoom, float scrollX, float scrol
     zoom = std::clamp(zoom, kMinZoom, kMaxZoom);
     m_state.zoom = zoom;
     UpdateBounds();
-
-    const float clampedX = ClampScrollX(scrollX, zoom);
-    const float clampedY = ClampScrollY(scrollY, zoom);
-
-    m_state.scrollX = clampedX;
-    m_state.scrollY = clampedY;
+    const float cx = ClampScrollX(scrollX, zoom), cy = ClampScrollY(scrollY, zoom);
+    m_state.scrollX = cx; m_state.scrollY = cy;
     m_wheelAnimating = false;
-
-    if (!m_tracker)
-    {
-        return;
-    }
-
-    m_tracker.TryUpdateScale(zoom, float3{ m_state.viewportWidthDip * 0.5f, m_state.viewportHeightDip * 0.5f, 0.0f });
-    if (animate)
-    {
-        auto anim = m_compositor.CreateVector3KeyFrameAnimation();
-        auto easing = m_compositor.CreateCubicBezierEasingFunction({ 0.22f, 1.0f }, { 0.36f, 1.0f });
-        anim.InsertKeyFrame(1.0f, float3{ clampedX, clampedY, 0.0f }, easing);
-        anim.Duration(std::chrono::milliseconds(160));
-        m_tracker.TryUpdatePositionWithAnimation(anim);
-    }
-    else
-    {
-        m_tracker.TryUpdatePosition(float3{ clampedX, clampedY, 0.0f });
-    }
+    if (!m_tracker) return;
+    m_tracker.TryUpdateScale(zoom, { m_state.viewportWidthDip * 0.5f, m_state.viewportHeightDip * 0.5f, 0.0f });
+    if (animate) AnimatePositionTo(cx, cy, 160);
+    else m_tracker.TryUpdatePosition({ cx, cy, 0.0f });
 }
 
-void ViewportController::ZoomAroundPoint(float newZoom, float focalXDip, float focalYDip)
+void ViewportController::ZoomAroundPoint(float newZoom, float focalX, float focalY)
 {
     const float oldZoom = std::max(0.05f, m_state.zoom);
     newZoom = std::clamp(newZoom, kMinZoom, kMaxZoom);
-    if (std::abs(newZoom - oldZoom) < 0.0005f)
-    {
-        return;
-    }
+    if (std::abs(newZoom - oldZoom) < 0.0005f) return; // Already at min/max limit: never shift off-center!
 
-    // Preserve document point under focal point F: P' = (s' / s) * (P + F) - F
-    // Because centering is encoded directly in [MinScrollX, MaxScrollX], this matches
-    // InteractionTracker's exact coordinate space with zero offset drift.
     const float ratio = newZoom / oldZoom;
-    const float newScrollX = ClampScrollX(ratio * (m_state.scrollX + focalXDip) - focalXDip, newZoom);
-    const float newScrollY = ClampScrollY(ratio * (m_state.scrollY + focalYDip) - focalYDip, newZoom);
-
-    m_state.zoom = newZoom;
-    m_state.scrollX = newScrollX;
-    m_state.scrollY = newScrollY;
+    const float nx = ClampScrollX(ratio * (m_state.scrollX + focalX) - focalX, newZoom);
+    const float ny = ClampScrollY(ratio * (m_state.scrollY + focalY) - focalY, newZoom);
+    m_state.zoom = newZoom; m_state.scrollX = nx; m_state.scrollY = ny;
     m_wheelAnimating = false;
-
     if (m_tracker)
     {
-        m_tracker.TryUpdateScale(newZoom, float3{ focalXDip, focalYDip, 0.0f });
-        m_tracker.TryUpdatePosition(float3{ newScrollX, newScrollY, 0.0f });
+        m_tracker.TryUpdateScale(newZoom, { focalX, focalY, 0.0f });
+        m_tracker.TryUpdatePosition({ nx, ny, 0.0f });
     }
-
-    if (m_onChanged)
-    {
-        m_onChanged(m_state, true);
-    }
+    if (m_onChanged) m_onChanged(m_state, true);
 }
 
-void ViewportController::ScrollBy(float deltaXDip, float deltaYDip, bool animate)
+void ViewportController::ScrollBy(float dx, float dy, bool animate)
 {
-    if (!m_tracker)
-    {
-        return;
-    }
-
-    const float baseY = m_wheelAnimating ? m_pendingWheelTargetY : m_state.scrollY;
-    const float targetX = ClampScrollX(m_state.scrollX + deltaXDip, m_state.zoom);
-    const float targetY = ClampScrollY(baseY + deltaYDip, m_state.zoom);
-
-    if (animate)
-    {
-        m_pendingWheelTargetY = targetY;
-        m_wheelAnimating = true;
-
-        auto anim = m_compositor.CreateVector3KeyFrameAnimation();
-        auto easing = m_compositor.CreateCubicBezierEasingFunction({ 0.16f, 1.0f }, { 0.30f, 1.0f });
-        anim.InsertKeyFrame(1.0f, float3{ targetX, targetY, 0.0f }, easing);
-        anim.Duration(std::chrono::milliseconds(220));
-        m_tracker.TryUpdatePositionWithAnimation(anim);
-    }
-    else
-    {
-        m_wheelAnimating = false;
-        m_tracker.TryUpdatePosition(float3{ targetX, targetY, 0.0f });
-    }
+    if (!m_tracker) return;
+    const float nx = ClampScrollX(m_state.scrollX + dx, m_state.zoom);
+    const float ny = ClampScrollY(m_state.scrollY + dy, m_state.zoom);
+    if (animate) AnimatePositionTo(nx, ny, 140);
+    else m_tracker.TryUpdatePosition({ nx, ny, 0.0f });
 }
 
-void ViewportController::ScrollToY(float targetYDip, bool animate)
+void ViewportController::ScrollToY(float targetY, bool animate)
 {
-    if (!m_tracker)
-    {
-        return;
-    }
-
-    const float clampedY = ClampScrollY(targetYDip, m_state.zoom);
+    if (!m_tracker) return;
+    const float cx = ClampScrollX(m_state.scrollX, m_state.zoom);
+    const float cy = ClampScrollY(targetY, m_state.zoom);
     m_wheelAnimating = false;
-
-    if (animate)
-    {
-        auto anim = m_compositor.CreateVector3KeyFrameAnimation();
-        auto easing = m_compositor.CreateCubicBezierEasingFunction({ 0.22f, 1.0f }, { 0.36f, 1.0f });
-        anim.InsertKeyFrame(1.0f, float3{ m_state.scrollX, clampedY, 0.0f }, easing);
-        anim.Duration(std::chrono::milliseconds(180));
-        m_tracker.TryUpdatePositionWithAnimation(anim);
-    }
+    if (animate) AnimatePositionTo(cx, cy, 180);
     else
     {
-        m_tracker.TryUpdatePosition(float3{ m_state.scrollX, clampedY, 0.0f });
+        m_state.scrollX = cx; m_state.scrollY = cy;
+        m_tracker.TryUpdatePosition({ cx, cy, 0.0f });
+        if (m_onChanged) m_onChanged(m_state, true);
     }
 }
 
 void ViewportController::CancelInertia()
 {
-    if (!m_tracker)
-    {
-        return;
-    }
-    m_wheelAnimating = false;
-    m_scrollEnergy = 0.0f;
-    m_lastFlingSign = 0;
-    m_state.isFastScrolling = false;
-    SetScrollGain(1.0f, false);
-    m_tracker.TryUpdatePosition(m_tracker.Position());
+    if (!m_tracker) return;
+    ResetMomentum();
+    m_tracker.TryUpdatePosition({ ClampScrollX(m_state.scrollX, m_state.zoom), ClampScrollY(m_state.scrollY, m_state.zoom), 0.0f });
 }
 
 void ViewportController::OnPointerPressed(winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args)
 {
-    if (!m_source)
+    if (!m_source) return;
+    const auto dev = args.Pointer().PointerDeviceType();
+    if (dev == winrt::Microsoft::UI::Input::PointerDeviceType::Touch ||
+        dev == winrt::Microsoft::UI::Input::PointerDeviceType::Touchpad)
     {
-        return;
-    }
-
-    const auto deviceType = args.Pointer().PointerDeviceType();
-
-    // Automatic palm rejection foundation:
-    // Touch routes directly to InteractionTracker (pan/zoom + chained fast-swipe acceleration;
-    // resting a finger cancels inertia natively). Pen/Mouse cancel inertia immediately.
-    if (deviceType == winrt::Microsoft::UI::Input::PointerDeviceType::Touch)
-    {
-        try
-        {
-            m_source.TryRedirectForManipulation(args.GetCurrentPoint(nullptr));
-        }
-        catch (...)
-        {
-        }
-    }
-    else
-    {
-        CancelInertia();
+        try { m_source.TryRedirectForManipulation(args.GetCurrentPoint(nullptr)); } catch (...) {}
     }
 }
 
@@ -446,205 +287,190 @@ void ViewportController::OnPointerWheelChanged(
     winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args,
     winrt::Microsoft::UI::Xaml::UIElement const& relativeTo)
 {
-    auto point = args.GetCurrentPoint(relativeTo);
-    auto props = point.Properties();
-    const int32_t delta = props.MouseWheelDelta();
-    if (delta == 0)
-    {
-        return;
-    }
+    if (!m_tracker) return;
+    const auto pt = args.GetCurrentPoint(relativeTo);
+    const auto props = pt.Properties();
+    const int delta = props.MouseWheelDelta();
+    if (delta == 0) return;
 
-    const auto modifiers = args.KeyModifiers();
-    const bool ctrlDown = (modifiers & winrt::Windows::System::VirtualKeyModifiers::Control) !=
-                          winrt::Windows::System::VirtualKeyModifiers::None;
-    const bool shiftDown = (modifiers & winrt::Windows::System::VirtualKeyModifiers::Shift) !=
-                           winrt::Windows::System::VirtualKeyModifiers::None;
+    const auto mods = args.KeyModifiers();
+    const bool ctrlDown = (mods & winrt::Windows::System::VirtualKeyModifiers::Control) == winrt::Windows::System::VirtualKeyModifiers::Control;
+    const bool shiftDown = (mods & winrt::Windows::System::VirtualKeyModifiers::Shift) == winrt::Windows::System::VirtualKeyModifiers::Shift;
 
     if (ctrlDown)
     {
         const float factor = std::pow(1.12f, static_cast<float>(delta) / 120.0f);
-        const auto pos = point.Position();
-        ZoomAroundPoint(m_state.zoom * factor, pos.X, pos.Y);
+        ZoomAroundPoint(m_state.zoom * factor, pt.Position().X, pt.Position().Y);
+        args.Handled(true);
+        return;
     }
-    else if (m_tracker)
+
+    if (props.IsHorizontalMouseWheel() || shiftDown)
     {
-        // Velocity-based wheel scrolling with rapid-flick acceleration and native
-        // InteractionTracker overscroll rubber-band bounce at document edges.
-        const auto now = std::chrono::steady_clock::now();
-        const int sign = (delta > 0) ? 1 : -1;
-        const auto elapsedMs = (m_lastWheelSign != 0)
-            ? std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastWheelTime).count()
-            : 1000LL;
+        const float dx = -(static_cast<float>(delta) / 120.0f) * 96.0f;
+        ScrollBy(dx, 0.0f, true);
+        args.Handled(true);
+        return;
+    }
 
-        if (sign != m_lastWheelSign)
+    // Discrete page/spread stepping in SinglePageFit & TwoPageSpread:
+    // accumulate wheel deltas continuously with zero lockout so fast wheel spinning flips pages rapidly!
+    if (m_discreteMode && m_onDiscreteStep)
+    {
+        const float scaledH = m_contentHeightPt * m_state.zoom;
+        const bool fitsVertically = (scaledH <= m_state.viewportHeightDip + 4.0f);
+        const bool atTop = (m_state.scrollY <= MinScrollY(m_state.zoom) + 2.0f);
+        const bool atBot = (m_state.scrollY >= MaxScrollY(m_state.zoom) - 2.0f);
+        if (fitsVertically || (delta > 0 && atTop) || (delta < 0 && atBot))
         {
-            // Instant reversal engages brakes cleanly without fighting old momentum.
-            CancelInertia();
-            m_wheelEnergy = 0.0f;
-        }
-        else if (elapsedMs <= 260)
-        {
-            // Smooth continuous energy buildup on rapid wheel spinning.
-            m_wheelEnergy = std::min(1.0f, m_wheelEnergy + 0.14f);
-        }
-        else
-        {
-            const float dtSec = static_cast<float>(elapsedMs) / 1000.0f;
-            m_wheelEnergy *= std::exp(-2.8f * dtSec);
-        }
-
-        m_lastWheelTime = now;
-        m_lastWheelSign = sign;
-
-        const float notches = static_cast<float>(delta) / 120.0f;
-        const float docFactor = DocumentAccelFactor();
-        // Quadratic curve: single notches and short docs stay 1.0x calm & exact;
-        // rapid wheel spinning on long PDFs smoothly accelerates up to ~12x.
-        const float e = m_wheelEnergy;
-        const float maxWheelGain = 1.0f + 11.0f * docFactor;
-        const float accel = 1.0f + (maxWheelGain - 1.0f) * (e * e);
-        const float maxY = std::max(0.0f, m_contentHeightPt * m_state.zoom - m_state.viewportHeightDip);
-        const float maxImpulse = std::max(6000.0f, maxY * 0.45f);
-        const float velocity = std::clamp(-notches * 380.0f * accel, -maxImpulse, maxImpulse);
-        m_state.isFastScrolling = (std::abs(velocity) > 3500.0f);
-
-        m_wheelAnimating = false;
-        if (shiftDown || props.IsHorizontalMouseWheel())
-        {
-            m_tracker.TryUpdatePositionWithAdditionalVelocity(float3{ velocity, 0.0f, 0.0f });
-        }
-        else
-        {
-            m_tracker.TryUpdatePositionWithAdditionalVelocity(float3{ 0.0f, velocity, 0.0f });
+            const auto now = std::chrono::steady_clock::now();
+            const float gapMs = std::chrono::duration<float, std::milli>(now - m_lastDiscreteStepTime).count();
+            if (gapMs > 300.0f || (m_discreteWheelAccum != 0 && ((m_discreteWheelAccum > 0) != (delta > 0))))
+                m_discreteWheelAccum = 0;
+            m_discreteWheelAccum += delta;
+            while (std::abs(m_discreteWheelAccum) >= 120)
+            {
+                const int dir = (m_discreteWheelAccum < 0) ? 1 : -1;
+                m_discreteWheelAccum += (dir > 0) ? 120 : -120;
+                m_lastDiscreteStepTime = now;
+                m_onDiscreteStep(dir);
+            }
+            args.Handled(true);
+            return;
         }
     }
 
+    const auto now = std::chrono::steady_clock::now();
+    const int sign = (delta < 0) ? 1 : -1;
+    const float dt = (m_lastWheelSign != 0) ? std::chrono::duration<float>(now - m_lastWheelTime).count() : 999.0f;
+    m_lastWheelTime = now;
+
+    if (sign != m_lastWheelSign || dt > 0.35f) { m_wheelEnergy = 0.0f; m_lastWheelSign = sign; }
+    else
+    {
+        const float docA = DocumentAccelFactor();
+        const float rate = std::clamp(0.14f / std::max(dt, 0.012f), 0.35f, 3.0f);
+        m_wheelEnergy = std::min(1.0f, m_wheelEnergy * std::exp(-dt * 2.2f) + 0.10f * rate * docA);
+    }
+
+    const float mult = 1.0f + 13.0f * (m_wheelEnergy * m_wheelEnergy * m_wheelEnergy);
+    const float step = -(static_cast<float>(delta) / 120.0f) * 110.0f * mult;
+    const float baseY = m_wheelAnimating ? m_pendingWheelTargetY : m_state.scrollY;
+    m_pendingWheelTargetY = ClampScrollY(baseY + step, m_state.zoom);
+    m_wheelAnimating = true;
+    AnimatePositionTo(ClampScrollX(m_state.scrollX, m_state.zoom), m_pendingWheelTargetY, 130);
     args.Handled(true);
 }
 
-void ViewportController::HandleValuesChanged(float3 position, float scale)
+void ViewportController::HandleValuesChanged(float3 pos, float scale)
 {
-    const auto now = std::chrono::steady_clock::now();
-    const float prevY = m_state.scrollY;
-    const float dtSec = (m_lastValueTime.time_since_epoch().count() > 0)
-        ? std::clamp(std::chrono::duration<float>(now - m_lastValueTime).count(), 0.002f, 0.25f)
-        : 0.016f;
-    m_lastValueTime = now;
+    const float clampedScale = std::clamp(scale, kMinZoom, kMaxZoom);
+    const bool overScaled = (scale < kMinZoom - 0.001f || scale > kMaxZoom + 0.001f);
+    if (overScaled) m_scaleClampedThisGesture = true;
 
-    const float instantSpeedDipPerSec = std::abs(position.y - prevY) / dtSec;
-    m_state.zoom = std::clamp(scale, kMinZoom, kMaxZoom);
-    m_state.scrollX = position.x;
-    m_state.scrollY = position.y;
-
-    // Distinguish calm page-to-page reading from fast flings so TileRenderer keeps
-    // adjacent pages 100% razor-sharp during slow/normal scrolling.
-    m_state.isFastScrolling = (m_scrollGain > 1.45f) || (instantSpeedDipPerSec > 3200.0f);
-
-    // Smooth continuous curve during active touch/touchpad drag:
-    // - Small/gentle scrolls stay at 1.0x.
-    // - Only sustained fast flicks in the same direction build continuous momentum energy
-    //   along a smooth ease-out curve (max ~15x on 500-page PDFs, 1.0x on docs <= 20 screens).
-    if (m_inActiveTouchDrag && !m_curveArmedThisSwipe && m_lastFlingSign != 0 && m_scrollEnergy > 0.02f)
+    m_state.zoom = clampedScale;
+    const bool fitsX = (m_contentWidthPt * clampedScale <= m_state.viewportWidthDip + 1.0f);
+    if (fitsX || overScaled)
     {
-        const float dy = position.y - m_interactStartY;
-        if (std::abs(dy) >= 4.0f)
-        {
-            const int dragSign = (dy > 0.0f) ? 1 : -1;
-            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                now - m_lastFlingTime).count();
-
-            if (dragSign == m_lastFlingSign && elapsedMs <= 1050)
-            {
-                const float docFactor = DocumentAccelFactor();
-                if (docFactor > 0.0f)
-                {
-                    // Decay energy smoothly over time between swipes, then apply gentle quadratic curve.
-                    const float sinceSec = static_cast<float>(elapsedMs) / 1000.0f;
-                    m_scrollEnergy *= std::exp(-0.75f * sinceSec);
-                    const float maxGain = 1.0f + 14.0f * docFactor; // Up to ~15x on 500-page PDF
-                    const float targetGain = 1.0f + (maxGain - 1.0f) * (m_scrollEnergy * m_scrollEnergy);
-                    SetScrollGain(targetGain, true);
-                }
-            }
-            else
-            {
-                m_scrollEnergy = 0.0f;
-                m_lastFlingSign = 0;
-                SetScrollGain(1.0f, false);
-            }
-            m_curveArmedThisSwipe = true;
-        }
-    }
-    else if (m_inActiveTouchDrag && m_scrollGain > 1.01f)
-    {
-        // Reversing mid-stroke drops immediately to 1.0x for exact control.
-        const float stepDy = position.y - prevY;
-        if (m_lastFlingSign != 0 && ((stepDy > 5.0f && m_lastFlingSign < 0) || (stepDy < -5.0f && m_lastFlingSign > 0)))
-        {
-            m_scrollEnergy = 0.0f;
-            m_lastFlingSign = 0;
-            SetScrollGain(1.0f, false);
-        }
-    }
-
-    if (m_onChanged)
-    {
-        m_onChanged(m_state, false);
-    }
-}
-
-void ViewportController::HandleInertiaEntered(float3 velocityPxPerSec, float3 /*naturalRestingPos*/)
-{
-    m_state.isInteracting = true;
-    m_inActiveTouchDrag = false;
-
-    // Normalize out current scrollGain to measure the user's true physical finger flick speed.
-    const float rawVy = velocityPxPerSec.y / std::max(1.0f, m_scrollGain);
-    const float absRawVy = std::abs(rawVy);
-    const auto now = std::chrono::steady_clock::now();
-
-    // Small/gentle scrolls (< 750 DIP/s physical finger speed) never build acceleration energy,
-    // so browsing slowly on a 500-page PDF stays 1.0x calm and surgical.
-    if (absRawVy >= 750.0f)
-    {
-        const int sign = (rawVy > 0.0f) ? 1 : -1;
-        const auto elapsedMs = (m_lastFlingSign != 0)
-            ? std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastFlingTime).count()
-            : 10000LL;
-
-        if (sign == m_lastFlingSign && elapsedMs <= 1050)
-        {
-            const float sinceSec = static_cast<float>(elapsedMs) / 1000.0f;
-            m_scrollEnergy *= std::exp(-0.65f * sinceSec);
-        }
-        else
-        {
-            m_scrollEnergy = 0.0f;
-        }
-
-        // Gradual continuous energy gain proportional to physical flick speed.
-        const float energyStep = std::clamp((absRawVy - 750.0f) / 3600.0f, 0.14f, 0.28f);
-        m_scrollEnergy = std::min(1.0f, m_scrollEnergy + energyStep);
-        m_lastFlingSign = sign;
-        m_lastFlingTime = now;
+        m_state.scrollX = ClampScrollX(pos.x, clampedScale);
+        m_state.scrollY = overScaled ? ClampScrollY(pos.y, clampedScale) : pos.y;
     }
     else
     {
-        // Gentle release or finger rest: bleed off energy cleanly back to 1.0x.
-        m_scrollEnergy = 0.0f;
-        m_lastFlingSign = 0;
-        SetScrollGain(1.0f, false);
+        m_state.scrollX = pos.x;
+        m_state.scrollY = pos.y;
     }
+
+    if (m_inActiveTouchDrag)
+    {
+        const float disp = pos.y - m_interactStartY;
+        const int sign = (disp > 0.0f) ? 1 : ((disp < 0.0f) ? -1 : 0);
+        if (sign != 0 && std::abs(disp) > 6.0f && !m_curveArmedThisSwipe)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            const float gap = (m_lastFlingSign != 0) ? std::chrono::duration<float>(now - m_lastFlingTime).count() : 999.0f;
+            if (sign == m_lastFlingSign && gap < 0.60f && m_scrollEnergy > 0.05f)
+            {
+                const float decayed = m_scrollEnergy * std::exp(-gap * 1.15f);
+                const float g = 1.0f + 12.0f * (decayed * decayed * decayed);
+                if (g > 1.04f) { SetScrollGain(g, true); m_curveArmedThisSwipe = true; }
+            }
+            else if (sign != m_lastFlingSign) { m_scrollEnergy = 0.0f; SetScrollGain(1.0f, false); }
+        }
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (m_state.isInteracting && m_lastValueTime.time_since_epoch().count() > 0)
+    {
+        const float dt = std::chrono::duration<float>(now - m_lastValueTime).count();
+        if (dt > 0.001f && dt < 0.25f)
+            m_state.isFastScrolling = (std::abs(m_state.scrollY - m_interactStartY) / dt > 2200.0f);
+    }
+    m_lastValueTime = now;
+    if (m_onChanged) m_onChanged(m_state, false);
 }
 
 void ViewportController::HandleInteractingEntered()
 {
     m_state.isInteracting = true;
+    m_state.isFastScrolling = false;
+    m_wheelAnimating = false;
     m_inActiveTouchDrag = true;
     m_curveArmedThisSwipe = false;
+    m_scaleClampedThisGesture = false;
     m_interactStartY = m_state.scrollY;
-    // Start at 1.0x until direction confirms continuation so resting fingers or reversing never jumps.
-    SetScrollGain(1.0f, false);
+    if (m_lastFlingSign != 0 && std::chrono::duration<float>(std::chrono::steady_clock::now() - m_lastFlingTime).count() > 0.65f)
+        ResetMomentum();
+    m_inActiveTouchDrag = true;
+    if (m_onChanged) m_onChanged(m_state, false);
+}
+
+void ViewportController::HandleInertiaEntered(float3 vel, float3 naturalResting)
+{
+    m_state.isInteracting = true;
+    m_inActiveTouchDrag = false;
+    m_curveArmedThisSwipe = false;
+    const float absVy = std::abs(vel.y);
+    m_state.isFastScrolling = (absVy > 2200.0f);
+
+    // Discrete swipe-to-turn-page in SinglePageFit / TwoPageSpread when page fits vertically.
+    if (m_discreteMode && m_onDiscreteStep && m_contentHeightPt * m_state.zoom <= m_state.viewportHeightDip + 4.0f)
+    {
+        const float delta = naturalResting.y - m_interactStartY;
+        if (std::abs(delta) > 36.0f || absVy > 450.0f)
+        {
+            const int dir = ((vel.y != 0.0f ? vel.y : delta) > 0.0f) ? 1 : -1;
+            const auto now = std::chrono::steady_clock::now();
+            if (std::chrono::duration<float, std::milli>(now - m_lastDiscreteStepTime).count() > 80.0f)
+            {
+                m_lastDiscreteStepTime = now;
+                CancelInertia();
+                m_onDiscreteStep(dir);
+                return;
+            }
+        }
+    }
+
+    if (m_wheelAnimating || absVy < 250.0f) { ResetMomentum(); if (m_onChanged) m_onChanged(m_state, false); return; }
+
+    const auto now = std::chrono::steady_clock::now();
+    const int sign = (vel.y > 0.0f) ? 1 : -1;
+    const float dt = (m_lastFlingSign != 0) ? std::chrono::duration<float>(now - m_lastFlingTime).count() : 999.0f;
+    m_lastFlingTime = now;
+
+    if (sign != m_lastFlingSign || dt > 0.75f)
+    {
+        m_lastFlingSign = sign; m_scrollEnergy = 0.0f; SetScrollGain(1.0f, false);
+    }
+    else
+    {
+        const float docA = DocumentAccelFactor();
+        const float cadence = std::clamp(0.45f / std::max(dt, 0.08f), 0.5f, 2.2f);
+        const float velB = std::clamp(absVy / 2200.0f, 0.35f, 1.5f);
+        m_scrollEnergy = std::min(1.0f, m_scrollEnergy * std::exp(-dt * 1.15f) + 0.24f * cadence * velB * docA);
+        SetScrollGain(1.0f + 12.0f * (m_scrollEnergy * m_scrollEnergy * m_scrollEnergy), true);
+    }
+    if (m_onChanged) m_onChanged(m_state, false);
 }
 
 void ViewportController::HandleStateEntered(bool interacting, bool settled)
@@ -652,18 +478,24 @@ void ViewportController::HandleStateEntered(bool interacting, bool settled)
     m_state.isInteracting = interacting;
     if (settled)
     {
+        m_state.isFastScrolling = false;
         m_wheelAnimating = false;
         m_inActiveTouchDrag = false;
         m_curveArmedThisSwipe = false;
-        m_scrollEnergy = 0.0f;
-        m_lastFlingSign = 0;
-        m_state.isFastScrolling = false;
-        SetScrollGain(1.0f, false);
+        // Re-sync tracker position if rubber-band overscale or X-drift occurred.
+        const float cx = ClampScrollX(m_state.scrollX, m_state.zoom);
+        const float cy = ClampScrollY(m_state.scrollY, m_state.zoom);
+        if (m_tracker && (m_scaleClampedThisGesture || std::abs(cx - m_state.scrollX) > 0.5f || std::abs(cy - m_state.scrollY) > 0.5f))
+        {
+            m_scaleClampedThisGesture = false;
+            m_state.scrollX = cx; m_state.scrollY = cy;
+            m_tracker.TryUpdateScale(m_state.zoom, { m_state.viewportWidthDip * 0.5f, m_state.viewportHeightDip * 0.5f, 0.0f });
+            m_tracker.TryUpdatePosition({ cx, cy, 0.0f });
+        }
+        if (m_lastFlingSign == 0 || std::chrono::duration<float>(std::chrono::steady_clock::now() - m_lastFlingTime).count() > 0.65f)
+            ResetMomentum();
     }
-    if (m_onChanged && settled)
-    {
-        m_onChanged(m_state, true);
-    }
+    if (m_onChanged) m_onChanged(m_state, settled);
 }
 
 } // namespace brink

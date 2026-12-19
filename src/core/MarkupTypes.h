@@ -116,7 +116,7 @@ struct FreeTextAnnot
     }
 };
 
-// Vector shape annotation (Rectangle / RoundedRect / Ellipse / Line / Arrow).
+// Vector shape annotation (Rectangle / RoundedRect / Ellipse / Triangle / Line / Arrow).
 struct ShapeAnnot
 {
     uint64_t id = 0;
@@ -128,6 +128,9 @@ struct ShapeAnnot
     float y1 = 0.0f;
     InkColor strokeColor{ 0.11f, 0.36f, 1.00f, 1.0f };
     float strokeWidthPt = 2.0f;
+    bool hasFill = false;
+    InkColor fillColor{ 0.11f, 0.36f, 1.00f, 0.22f };
+    bool hasStroke = true;
 
     PdfRect Bounds() const noexcept
     {
@@ -207,11 +210,19 @@ struct TextLineInfo
     PdfRect bbox{};
 };
 
+struct PageLink
+{
+    PdfRect rect{};
+    std::string uri;        // External URI (https://, mailto:, app://, etc.)
+    int32_t destPage = -1;  // Internal 0-based page target if uri is empty
+};
+
 struct PageTextData
 {
     uint32_t pageIndex = 0;
     std::vector<TextCharInfo> chars;
     std::vector<TextLineInfo> lines;
+    std::vector<PageLink> links;
 
     bool Empty() const noexcept { return chars.empty(); }
 };

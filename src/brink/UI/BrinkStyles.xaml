@@ -1,0 +1,79 @@
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Unified transparent white-foreground toolbar buttons for Plum Markup & Slate-Teal Read Aloud modes -->
+    <Style x:Key="ModeToolbarToggleButtonStyle" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Foreground" Value="#FFFFFF" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Padding" Value="6,4" />
+    </Style>
+
+    <Style x:Key="ModeToolbarButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Foreground" Value="#FFFFFF" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Padding" Value="6,4" />
+    </Style>
+
+    <!-- Native Fluent 2 normal action button (white fill, colored text for Markup Done / Read Aloud Close) -->
+    <Style x:Key="ModeActionButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Padding" Value="14,5" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="BorderThickness" Value="0" />
+    </Style>
+
+    <!-- Borderless Fluent 2 transparent TextBox for inline /FreeText editing -->
+    <Style x:Key="TransparentInlineTextBoxStyle" TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="4,3" />
+        <Setter Property="MinHeight" Value="24" />
+        <Setter Property="MinWidth" Value="48" />
+    </Style>
+
+    <!-- Tight ListViewItem container for Contents (TOC) & Search panels -->
+    <Style x:Key="CompactListItemStyle" TargetType="ListViewItem">
+        <Setter Property="MinHeight" Value="26" />
+        <Setter Property="Padding" Value="6,2" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+
+    <!-- Virtualized Sidebar Page Thumbnail DataTemplate -->
+    <DataTemplate x:Key="SidebarThumbTemplate">
+        <StackPanel Spacing="3" Padding="4" HorizontalAlignment="Center">
+            <Border Width="100" Height="130" CornerRadius="4" Background="#FFFFFF"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <Image Stretch="Uniform" />
+            </Border>
+            <TextBlock FontSize="11" HorizontalAlignment="Center" Opacity="0.8" />
+        </StackPanel>
+    </DataTemplate>
+
+    <!-- Virtualized Organize Pages Card DataTemplate -->
+    <DataTemplate x:Key="OrganizerCardTemplate">
+        <StackPanel Spacing="4" Padding="6" HorizontalAlignment="Center">
+            <Border Width="140" Height="174" CornerRadius="6" Background="#FFFFFF"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <Image Stretch="Uniform" />
+            </Border>
+            <TextBlock FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" Opacity="0.85" />
+            <StackPanel Orientation="Horizontal" Spacing="2" HorizontalAlignment="Center">
+                <Button Tag="rot" Width="28" Height="24" Padding="0" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Rotate 90° clockwise">
+                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7AD;" FontSize="12" />
+                </Button>
+                <Button Tag="dup" Width="28" Height="24" Padding="0" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Duplicate page">
+                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8C8;" FontSize="12" />
+                </Button>
+                <Button Tag="del" Width="28" Height="24" Padding="0" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Delete page">
+                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE74D;" FontSize="12" />
+                </Button>
+            </StackPanel>
+        </StackPanel>
+    </DataTemplate>
+</ResourceDictionary>

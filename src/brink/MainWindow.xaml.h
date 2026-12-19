@@ -1,583 +1,398 @@
 #pragma once
 
 #include "MainWindow.g.h"
+#include "AppStateStore.h"
 #include "DocumentSession.h"
+#include "DocumentWorker.h"
 #include "Graphics\GraphicsDevice.h"
 #include "Graphics\TileRenderer.h"
 #include "Ink\InkInputController.h"
 #include "Viewport\ViewportController.h"
-#include "AppStateStore.h"
 
-#include <atomic>
+#include <winrt/Microsoft.UI.Dispatching.h>
+#include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Media.Playback.h>
+#include <winrt/Windows.Media.SpeechSynthesis.h>
+
+#include <commctrl.h>
+#include <deque>
 #include <memory>
-#include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace winrt::brink::implementation
 {
-    struct MainWindow : MainWindowT<MainWindow>
-    {
-        MainWindow();
-        ~MainWindow();
 
-        void OpenFile(const std::wstring& filePath);
-        void OpenFileInNewTab(const std::wstring& filePath);
+enum class BarMode : uint8_t { Reading = 0, Markup = 1, ReadAloud = 2 };
 
-        // TabView events
-        void OnTabSelectionChanged(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const& args);
-        void OnAddTabClicked(
-            winrt::Microsoft::UI::Xaml::Controls::TabView const& sender,
-            winrt::Windows::Foundation::IInspectable const& args);
-        void OnTabCloseRequested(
-            winrt::Microsoft::UI::Xaml::Controls::TabView const& sender,
-            winrt::Microsoft::UI::Xaml::Controls::TabViewTabCloseRequestedEventArgs const& args);
-        void OnTabDroppedOutside(
-            winrt::Microsoft::UI::Xaml::Controls::TabView const& sender,
-            winrt::Microsoft::UI::Xaml::Controls::TabViewTabDroppedOutsideEventArgs const& args);
-        void OnTabTearOutWindowRequested(
-            winrt::Microsoft::UI::Xaml::Controls::TabView const& sender,
-            winrt::Microsoft::UI::Xaml::Controls::TabViewTabTearOutWindowRequestedEventArgs const& args);
-        void OnTabTearOutRequested(
-            winrt::Microsoft::UI::Xaml::Controls::TabView const& sender,
-            winrt::Microsoft::UI::Xaml::Controls::TabViewTabTearOutRequestedEventArgs const& args);
+struct MainWindow : MainWindowT<MainWindow>
+{
+    MainWindow();
+    ~MainWindow();
 
-        // Canvas events
-        void OnCanvasLoaded(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnCanvasSizeChanged(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const& args);
-        void OnCanvasCompositionScaleChanged(
-            winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel const& sender,
-            winrt::Windows::Foundation::IInspectable const& args);
-        void OnCanvasPointerPressed(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args);
-        void OnCanvasPointerMoved(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args);
-        void OnCanvasPointerReleased(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args);
-        void OnCanvasPointerCaptureLost(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args);
-        void OnCanvasPointerWheelChanged(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args);
+    void OpenFile(std::wstring const& filePath);
+    void OpenFileInNewTab(std::wstring const& filePath);
+    bool HasOpenDocumentInActiveTab() const;
+    void AdoptSession(std::shared_ptr<::brink::DocumentSession> session);
 
-        // Toolbar commands
-        void OnSidebarToggleClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnSidebarToggleChanged(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnOpenClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnSaveClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnSearchButtonClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnOrganizePagesClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnShareClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnSaveAsClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnPrintClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnDocumentPropertiesClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnThemeOptionClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnDarkPaperToggled(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+    // XAML event handlers
+    void OnCanvasLoaded(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnCanvasSizeChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const&);
+    void OnCanvasCompositionScaleChanged(winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel const&, winrt::Windows::Foundation::IInspectable const&);
+    void OnCanvasPointerPressed(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+    void OnCanvasPointerMoved(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+    void OnCanvasPointerReleased(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+    void OnCanvasPointerCaptureLost(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+    void OnCanvasPointerWheelChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+    void OnCanvasRightTapped(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::RightTappedRoutedEventArgs const&);
 
-        // Mode-swapping Command Bar events
-        void OnPageJumpKeyDown(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& args);
-        void OnPageJumpLostFocus(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnZoomOutClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnZoomInClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnZoomPresetClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnRotateCurrentPageCwClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnEnterMarkupModeClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnExitMarkupModeClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnEnterReadAloudClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnExitReadAloudClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+    void OnOpenClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnSaveClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnSaveAsClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnPrintClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnShareClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnDocumentPropertiesClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
 
-        // Markup flyouts & tools
-        void OnOpenPenFlyoutClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnOpenHighlighterFlyoutClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnSelectWholeEraserClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnSelectPrecisionEraserClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnOpenShapesFlyoutClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+    void OnToolSelected(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnTouchDrawToggled(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnUndoClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnRedoClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnSelectWholeEraserClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnSelectPrecisionEraserClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnClearPageInkClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnClearAllInkClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
 
-        // Read Aloud controls
-        void OnReadAloudPrevClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnReadAloudPlayPauseClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnReadAloudNextClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnOpenVoiceOptionsClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+    void OnEnterMarkupModeClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnExitMarkupModeClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnEnterReadAloudClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnExitReadAloudClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnReadAloudPlayPauseClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnReadAloudPrevClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnReadAloudNextClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnOpenVoiceOptionsClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnOpenPenFlyoutClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnOpenHighlighterFlyoutClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnOpenShapesFlyoutClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnRotateCurrentPageCwClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
 
-        // Context menus
-        void OnTitleBarRightTapped(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Input::RightTappedRoutedEventArgs const& args);
-        void OnCanvasRightTapped(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Input::RightTappedRoutedEventArgs const& args);
-        void OnToolSelected(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnTouchDrawToggled(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnUndoClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnRedoClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+    void OnZoomOutClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnZoomInClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnZoomPresetClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnThemeOptionClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnDarkPaperToggled(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnSearchButtonClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnPageJumpKeyDown(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const&);
+    void OnPageJumpLostFocus(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnTitleBarRightTapped(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::RightTappedRoutedEventArgs const&);
+    void OnToolbarRightTapped(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::RightTappedRoutedEventArgs const&);
 
-        // Layout menu
-        void OnLayoutContinuousClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnLayoutSinglePageClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnLayoutTwoPageClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnCoverOffsetToggled(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnFitWidthClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnFitPageClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnFullScreenClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+    void OnSidebarToggleChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnLayoutContinuousClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnLayoutSinglePageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnLayoutTwoPageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnCoverOffsetToggled(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnFitWidthClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnFitPageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnFullScreenClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnOrganizePagesClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnOcrPageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnToggleSplitViewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnRootSizeChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const&);
+    void OnSplitterPointerEntered(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+    void OnSplitterPointerExited(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+    void OnSplitSplitterPressed(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+    void OnSplitSplitterMoved(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
+    void OnSplitSplitterReleased(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
 
-        // Lazy Sidebar events
-        void OnSidebarTabClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnSidebarCloseClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnOutlineItemClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Controls::ItemClickEventArgs const& args);
-        void OnThumbnailItemClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Controls::ItemClickEventArgs const& args);
-        void OnThumbnailContainerChanging(
-            winrt::Microsoft::UI::Xaml::Controls::ListViewBase const& sender,
-            winrt::Microsoft::UI::Xaml::Controls::ContainerContentChangingEventArgs const& args);
-        void OnSearchBoxKeyDown(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& args);
-        void OnSearchTextChanged(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Controls::TextChangedEventArgs const& args);
-        void OnSearchPrevClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnSearchNextClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnSearchResultSelected(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const& args);
-        void OnAnnotationItemClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Controls::ItemClickEventArgs const& args);
+    void OnTabSelectionChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
+    void OnAddTabClicked(winrt::Microsoft::UI::Xaml::Controls::TabView const&, winrt::Windows::Foundation::IInspectable const&);
+    void OnTabCloseRequested(winrt::Microsoft::UI::Xaml::Controls::TabView const&, winrt::Microsoft::UI::Xaml::Controls::TabViewTabCloseRequestedEventArgs const&);
+    void OnTabDroppedOutside(winrt::Microsoft::UI::Xaml::Controls::TabView const&, winrt::Microsoft::UI::Xaml::Controls::TabViewTabDroppedOutsideEventArgs const&);
 
-        // Deferred inline /FreeText and /Text popup events
-        void OnFreeTextKeyDown(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& args);
-        void OnFreeTextCommitClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnFreeTextDeleteClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnStickyNoteSaveClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnStickyNoteDeleteClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnStickyNoteCloseClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+    void OnRootDragOver(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::DragEventArgs const&);
+    void OnRootDrop(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::DragEventArgs const&);
+    void OnRootKeyDown(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const&);
 
-        // Root drag/drop & keyboard
-        void OnRootDragOver(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::DragEventArgs const& args);
-        void OnRootDrop(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::DragEventArgs const& args);
-        void OnRootKeyDown(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& args);
+    // Public helpers used by split implementation TUs
+    HWND GetHwnd() const noexcept;
+    bool IsDarkEffectiveTheme();
+    winrt::Microsoft::UI::Xaml::ElementTheme EffectiveElementTheme() const;
+    void ApplyThemeToElement(winrt::Microsoft::UI::Xaml::FrameworkElement const& fe) const;
+    void ApplyThemeToFlyout(winrt::Microsoft::UI::Xaml::Controls::Primitives::FlyoutBase const& f) const;
 
-    private:
-        // Session helpers
-        ::brink::DocumentSession* CreateSession(const std::wstring& title);
-        ::brink::DocumentSession* ActiveSession() noexcept;
-        const ::brink::DocumentSession* ActiveSession() const noexcept;
-        ::brink::DocumentSession* FindSession(uint64_t sessionId) noexcept;
-        ::brink::DocumentSession* FindSessionByTab(winrt::Microsoft::UI::Xaml::Controls::TabViewItem const& tab) noexcept;
-        void AttachWorkerCallbacks(::brink::DocumentSession& session);
-        void SwitchToSession(uint64_t sessionId);
-        void SaveCurrentSessionViewport();
-        void UpdateTabHeader(::brink::DocumentSession& session);
-        void RequestCloseSession(uint64_t sessionId);
-        winrt::fire_and_forget ConfirmCloseDirtySessionAsync(uint64_t sessionId);
-        void FinalizeCloseSession(uint64_t sessionId);
-        void TearOutSessionToNewWindow(uint64_t sessionId);
+private:
+    static LRESULT CALLBACK TitleBarSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR subId, DWORD_PTR refData);
 
-        // UI & rendering
-        void ConfigureTitleBar();
-        void ApplyWindowGeometryFromState();
-        void CaptureWindowGeometryToState();
-        void PersistState();
-        void PopulateRecentFilesUi();
-        void UpdateCanvasSize();
-        void RequestRender();
-        void RenderFrame();
-        void UpdateStatusText();
-        void SelectTool(::brink::InkTool tool);
-        void RefreshToolbarUi();
-        void RefreshStylePreview();
-        void RefreshUndoDirtyUi();
-        void SetLayoutMode(::brink::ReadingLayoutMode mode, bool coverOffset);
-        void ToggleFullScreen();
-        void JumpToPage(uint32_t pageIndex, float destYPt = 0.0f, bool animate = true);
+    // Core & Window lifecycle (MainWindow.xaml.cpp)
+    void ConfigureTitleBar();
+    void ApplyPersistedWindowGeometry();
+    void CaptureAndSaveAppState();
+    void SaveActiveSessionReadingState();
+    void UpdateCanvasSize();
+    void RequestRender();
+    void RenderFrame();
+    void UpdateStatusText();
+    void HandleDiscretePageStep(int delta);
+    void ShutdownAllResources();
 
-        // Lazy sidebar helpers (x:Load="False")
-        bool EnsureSidebarLoaded();
-        void OpenSidebar(::brink::SidebarTab tab);
-        void CloseSidebar();
-        void SwitchSidebarTab(::brink::SidebarTab tab);
-        void RefreshOutlineList();
-        void RefreshThumbnailsGrid();
-        void RefreshSearchResultsList();
-        void RefreshAnnotationsList();
-        void NavigateSearch(int delta);
-        void ApplyThumbnailPixels(uint32_t pageIndex, const ::brink::PixelBuffer& pixels);
+    // Tabs & Sessions (UI/MainWindow_Tabs.cpp)
+    std::shared_ptr<::brink::DocumentSession> CreateSession(bool select);
+    void EnsureSessionWorker(const std::shared_ptr<::brink::DocumentSession>& s);
+    std::shared_ptr<::brink::DocumentSession> ActiveSession() const;
+    std::shared_ptr<::brink::DocumentSession> FindSession(uint64_t sid) const;
+    std::shared_ptr<::brink::DocumentSession> FindSessionByTab(winrt::Microsoft::UI::Xaml::Controls::TabViewItem const& tab) const;
+    void AttachWorkerCallbacks(const std::shared_ptr<::brink::DocumentSession>& s);
+    void SwitchToSession(uint64_t sessionId);
+    void OpenFileInSession(const std::shared_ptr<::brink::DocumentSession>& s, std::wstring const& path);
+    void UpdateTabHeader(const std::shared_ptr<::brink::DocumentSession>& s);
+    bool IsSessionDirty(const std::shared_ptr<::brink::DocumentSession>& s) const;
+    void RequestCloseSession(uint64_t sessionId);
+    void FinalizeCloseSession(uint64_t sessionId);
+    void ReopenClosedTab();
+    void TearOutSessionToNewWindow(uint64_t sessionId);
+    void PopulateRecentFilesUi(bool force = false);
+    void RefreshVerticalTabsList();
+    winrt::Windows::Foundation::IAsyncAction ConfirmCloseDirtySessionAsync(uint64_t sessionId);
 
-        // Text selection & smart highlight helpers
-        void EnsureTextExtracted(uint32_t pageIndex);
-        bool UpdateSelectionFromDrag(uint32_t pageIndex, float ax, float ay, float bx, float by, bool smartHighlightPreview);
-        bool SelectWordOrLineAt(uint32_t pageIndex, float xPt, float yPt, bool wholeLine);
-        void CopySelectionToClipboard();
-        void HighlightCurrentSelection();
+    // Chrome, Theme, Modes, Share, Print, Save, Dialogs (UI/MainWindow_Chrome.cpp)
+    void SetBarMode(BarMode mode);
+    void ApplyThemeAndChromeColors();
+    void SyncTabThemeAndColors();
+    void ApplyVerticalTabsMode(bool enabled, bool openSidebar = true);
+    void UpdateResponsiveToolbar(double widthDip);
+    void ApplyDarkPaperState();
+    void SetLayoutMode(::brink::ReadingLayoutMode mode);
+    void ToggleFullScreen();
+    void JumpToPage(uint32_t pageIndex, bool centerInView = false, bool animate = true);
+    void RefreshToolbarUi();
+    void ShowTitleBarContextMenu(winrt::Windows::Foundation::Point pt);
+    void ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, bool hasSelection);
+    void TriggerSaveActiveSession(bool saveAsCopy);
+    void TriggerPrintActiveFile();
+    void TriggerShareActiveFile();
+    winrt::Windows::Foundation::IAsyncAction ShowSignatureSaveDialogAsync(uint64_t sid, std::wstring defaultName);
+    winrt::Windows::Foundation::IAsyncAction ShowSaveAsPickerAsync(uint64_t sid, std::wstring defaultName, bool saveAsCopy);
+    winrt::Windows::Foundation::IAsyncAction PickAndOpenFileAsync();
+    winrt::Windows::Foundation::IAsyncAction ShowDocumentPropertiesDialogAsync(uint64_t sid);
 
-        // Deferred inline editors (x:Load="False")
-        void OpenFreeTextEditor(uint32_t pageIndex, uint64_t existingId, float clickXPt, float clickYPt);
-        void CommitFreeTextEditor();
-        void HideFreeTextEditor();
-        void OpenStickyNotePopup(uint32_t pageIndex, uint64_t existingId, float clickXPt, float clickYPt);
-        void HideStickyNotePopup();
+    // Input, Selection & Shortcuts (UI/MainWindow_Input.cpp)
+    void RequestVisiblePageText(uint32_t pageIndex);
+    void UpdateTextSelectionRange(uint32_t pageIndex, uint32_t c0, uint32_t c1);
+    void CopySelectionToClipboard(bool plainText = false);
+    void ClearTextSelection();
+    void CommitSmartHighlightFromSelection();
+    void SetCanvasCursor(bool handCursor);
 
-        // Saving
-        void TriggerSave(bool forceSaveAsCopy);
-        void BeginSaveToPath(::brink::DocumentSession& session, const std::wstring& targetPath, bool saveAsCopy);
-        winrt::fire_and_forget OpenFilePickerAsync();
-        winrt::fire_and_forget SaveCopyPickerAsync();
-        winrt::fire_and_forget ShowSignatureSaveDialogAsync(uint64_t sessionId);
+    // Deferred Sidebar (UI/MainWindow_Sidebar.cpp)
+    void EnsureSidebarLoaded();
+    void SetSidebarVisible(bool visible, ::brink::SidebarTab tab);
+    void UpdateSidebarTabVisuals();
+    void RefreshSidebarForActiveSession();
+    void PopulateOutlineList();
+    void PopulateThumbnailsList();
+    void PopulateAnnotationsList();
+    void RefreshSearchResultsUi();
+    void JumpToSearchMatch(int32_t index);
+    void ScheduleVisibleThumbnails();
+    void TriggerSearchFromInput();
 
-        winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{ nullptr };
-        std::unique_ptr<::brink::GraphicsDevice> m_graphics;
-        std::unique_ptr<::brink::TileRenderer> m_renderer;
-        std::unique_ptr<::brink::ViewportController> m_viewport;
-        std::unique_ptr<::brink::InkInputController> m_inkInput;
+    // Deferred Organize Pages (UI/MainWindow_Organizer.cpp)
+    void OpenPageOrganizer();
+    void ClosePageOrganizer();
+    void RefreshPageOrganizerGrid();
+    void ApplyIncrementalOrganizerOp(const ::brink::PageOpResult& res);
+    void RequestOrganizerThumbnail(uint32_t pageIndex);
+    void UpdateOrganizerActionButtons();
+    std::vector<uint32_t> GetSelectedOrganizerPages() const;
+    void DispatchPageOp(::brink::PageOpRequest req);
+    winrt::Windows::Foundation::IAsyncAction PickMergePdfAsync();
+    winrt::Windows::Foundation::IAsyncAction PickExtractPdfAsync(std::vector<uint32_t> pages);
 
-        std::vector<std::unique_ptr<::brink::DocumentSession>> m_sessions;
-        uint64_t m_nextSessionId = 1;
-        uint64_t m_activeSessionId = 0;
-        bool m_suppressTabSelectionEvent = false;
+    // Deferred Inline Overlays: FreeText, StickyNote, AcroForms (UI/MainWindow_Overlays.cpp)
+    void OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, uint64_t existingId);
+    void CommitFreeTextEditor(bool saveChanges);
+    void OpenStickyNotePopup(uint32_t pageIndex, float xPt, float yPt, uint64_t existingId);
+    void CloseStickyNotePopup(bool saveChanges);
+    void RepositionActiveInlineOverlay();
+    void CloseAllInlineOverlays(bool commit);
+    void RequestVisiblePageFormFields();
+    void TryHandleFormFieldClick(uint32_t pageIndex, float xPt, float yPt);
+    void OpenFormFieldEditor(const ::brink::FormFieldInfo& field);
+    void CloseFormFieldEditor(bool commit);
+    void SelectShapeForEdit(uint64_t shapeId);
+    void ClearShapeSelection();
+    void ShowSelectedShapeToolbar();
 
-        ::brink::PersistedAppState m_appState{};
-        std::wstring m_statePath;
-        ::brink::InkToolSettings m_toolSettings{};
-        bool m_isFullScreen = false;
+    // Windows.Media.Ocr Snipping-Tool-style Text Actions overlay (UI/MainWindow_Overlays.cpp)
+    winrt::Windows::Foundation::IAsyncAction RunOcrOnCurrentPageAsync();
+    void CloseOcrOverlay();
 
-        // Sidebar state (materialized strictly on demand into SidebarHost)
-        bool m_sidebarLoaded = false;
-        bool m_sidebarOpen = false;
-        ::brink::SidebarTab m_activeSidebarTab = ::brink::SidebarTab::Outline;
-        uint64_t m_lastAnnotationsSidebarRev = 0;
-        std::vector<::brink::OutlineItem> m_displayedOutline;
-        std::vector<::brink::MarkupSummary> m_displayedMarkups;
-        std::unordered_map<uint32_t, winrt::Microsoft::UI::Xaml::Controls::Image> m_thumbnailImages;
+    // Deferred Split-Screen Dual-Pane view (UI/MainWindow_Split.cpp)
+    void OpenSplitView(std::wstring const& filePath = {}, uint32_t initialPage = 0);
+    void CloseSplitView();
+    void LoadSplitDocument(std::wstring const& filePath, uint32_t initialPage = 0);
+    void UpdateSplitCanvasSize();
+    void RequestSplitRender();
+    void RenderSplitFrame();
+    void ShutdownSplitView();
 
-        // Lazy sidebar UI controls
-        winrt::Microsoft::UI::Xaml::Controls::Border m_sidebarPanel{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_sideTabsBtn{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_sideOutlineBtn{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_sideThumbsBtn{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_sideSearchBtn{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_sideMarksBtn{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Grid m_tabsPanel{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::StackPanel m_verticalTabsList{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Grid m_outlinePanel{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_outlineEmptyText{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::ListView m_outlineListView{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::GridView m_thumbnailsGridView{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Grid m_searchPanel{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::TextBox m_searchInputBox{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_searchMatchCaseBtn{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_searchStatusText{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::ListView m_searchResultsListView{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Grid m_annotationsPanel{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_annotationsEmptyText{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::ListView m_annotationsListView{ nullptr };
+    // Snipping-Tool-style Flyouts (UI/MainWindow_Flyouts.cpp)
+    void ShowInkFlyout(bool isHighlighter, winrt::Microsoft::UI::Xaml::FrameworkElement const& anchor);
+    void ShowShapesFlyout(winrt::Microsoft::UI::Xaml::FrameworkElement const& anchor);
 
-        // Lazy inline editor controls (FreeText transparent + micro format strip)
-        winrt::Microsoft::UI::Xaml::Controls::Grid m_freeTextWrapper{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Border m_freeTextBorder{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::TextBox m_freeTextInputBox{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Border m_stickyPopupBorder{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::TextBox m_stickyNoteInputBox{ nullptr };
-        ::brink::FreeTextAnnot m_freeTextStyle{};
-        bool m_freeTextDraggingMove = false;
-        float m_freeTextMoveStartX = 0.0f;
-        float m_freeTextMoveStartY = 0.0f;
-        ::brink::PdfRect m_freeTextMoveOrigRect{};
+    // Read Aloud (UI/MainWindow_ReadAloud.cpp)
+    struct ReadSentence { uint32_t pageIndex = 0; std::string text; std::vector<::brink::TextQuad> quads; };
+    void StartReadAloud(uint32_t startPage, uint32_t startCharIdx = 0);
+    void StopReadAloudSpeech();
+    void BuildReadAloudSentencesForPage(uint32_t pageIndex);
+    void SpeakCurrentReadAloudSentence();
+    void AdvanceReadAloudSentence(int delta);
+    winrt::Windows::Foundation::IAsyncAction SpeakSentenceAsync(uint64_t token, std::string text);
 
-        // Milestone 5: Command bar mode & chrome tint state
-        enum class BarMode : uint8_t { Reading = 0, Markup = 1, ReadAloud = 2 };
-        BarMode m_barMode = BarMode::Reading;
-        bool m_verticalTabs = false;
-        std::vector<std::wstring> m_closedTabPaths;
-        void SetBarMode(BarMode mode);
-        void AnimateElementEntrance(winrt::Microsoft::UI::Xaml::UIElement const& el, float fromX, float fromY, int durationMs);
-        void RefreshDocumentActionStates();
-        void ApplyThemeAndChromeColors();
-        void ApplyVerticalTabsMode(bool enabled, bool openPanel = true);
-        void RefreshVerticalTabsList();
-        void CommitPageJump();
-        void TriggerShareActiveFile();
-        void TriggerPrintActiveFile();
-        winrt::fire_and_forget ShowDocumentPropertiesDialogAsync();
-        void ShowInkFlyout(bool isHighlighter, winrt::Microsoft::UI::Xaml::FrameworkElement const& anchor);
-        void ShowShapesFlyout(winrt::Microsoft::UI::Xaml::FrameworkElement const& anchor);
-        void ReopenLastClosedTab();
+    // Core subsystems
+    winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{ nullptr };
+    std::unique_ptr<::brink::GraphicsDevice> m_graphics;
+    std::unique_ptr<::brink::TileRenderer> m_renderer;
+    std::unique_ptr<::brink::ViewportController> m_viewport;
+    std::unique_ptr<::brink::InkInputController> m_inkInput;
 
-        // Shape drag preview state
-        bool m_shapeDragActive = false;
-        uint32_t m_shapeDragPointerId = 0;
-        ::brink::ShapeAnnot m_shapeDragCurrent{};
+    // App state & sessions
+    std::wstring m_statePath;
+    ::brink::PersistedAppState m_appState{};
+    ::brink::InkToolSettings m_toolSettings{};
+    std::vector<std::shared_ptr<::brink::DocumentSession>> m_sessions;
+    std::deque<std::wstring> m_closedTabPaths;
+    uint64_t m_nextSessionId = 1, m_activeSessionId = 0;
 
-        // Middle-mouse pan state
-        bool m_midPanActive = false;
-        uint32_t m_midPanPointerId = 0;
-        float m_midPanLastX = 0.0f;
-        float m_midPanLastY = 0.0f;
+    // Modes & chrome flags
+    BarMode m_barMode = BarMode::Reading;
+    bool m_canvasReady = false, m_renderScheduled = false, m_syncingControls = false;
+    bool m_sidebarOpen = false, m_fullScreen = false, m_verticalTabs = false, m_organizerOpen = false;
+    bool m_subclassInstalled = false, m_isClosed = false;
+    ::brink::SidebarTab m_sidebarTab = ::brink::SidebarTab::Outline;
+    ::brink::AppThemeMode m_themeMode = ::brink::AppThemeMode::System;
+    bool m_darkPaperInDarkMode = false;
+    winrt::Microsoft::UI::Xaml::Controls::Primitives::FlyoutBase m_activeToolFlyout{ nullptr };
+    std::wstring m_lastRecentSignature;
 
-        // Read Aloud state (WinRT SpeechSynthesizer + MediaPlayer, 0% CPU when idle)
-        struct ReadAloudSentence
-        {
-            uint32_t pageIndex = 0;
-            std::wstring text;
-            std::vector<::brink::TextQuad> quads;
-        };
-        bool m_readAloudPlaying = false;
-        bool m_readAloudPaused = false;
-        uint32_t m_readAloudPage = 0;
-        size_t m_readAloudIndex = 0;
-        double m_readAloudRate = 1.0;
-        std::wstring m_readAloudVoiceId;
-        std::vector<ReadAloudSentence> m_readAloudSentences;
-        winrt::Windows::Media::Playback::MediaPlayer m_mediaPlayer{ nullptr };
-        winrt::Windows::Media::SpeechSynthesis::SpeechSynthesizer m_synthesizer{ nullptr };
-        winrt::event_token m_mediaEndedToken{};
-        uint64_t m_readAloudGeneration = 0;
-        void BuildReadAloudSentences(uint32_t pageIndex, const ::brink::PageTextData& data, uint32_t startChar = 0);
-        winrt::fire_and_forget SpeakCurrentSentenceAsync(uint64_t gen);
-        void StopReadAloudSpeech();
-        void StartReadAloudFrom(uint32_t pageIndex, uint32_t startChar = 0);
+    // Input drag states
+    bool m_middlePanning = false;
+    double m_middleLastX = 0, m_middleLastY = 0;
+    bool m_selectingText = false, m_selDragStarted = false, m_smartHighlighting = false;
+    double m_selPressX = 0, m_selPressY = 0;
+    uint64_t m_lastClickMs = 0;
+    int m_clickStreak = 0;
+    double m_lastClickX = 0, m_lastClickY = 0;
+    uint32_t m_selPage = 0, m_selAnchorChar = 0;
+    std::vector<::brink::TextQuad> m_previewHlQuads;
+    std::string m_previewHlText;
+    bool m_drawingShape = false;
+    ::brink::ShapeAnnot m_dragShape{};
 
-        // Accessor shims matching existing code paths
-        winrt::Microsoft::UI::Xaml::Controls::Border SidebarPanel() const { return m_sidebarPanel; }
-        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton SideOutlineBtn() const { return m_sideOutlineBtn; }
-        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton SideThumbsBtn() const { return m_sideThumbsBtn; }
-        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton SideSearchBtn() const { return m_sideSearchBtn; }
-        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton SideMarksBtn() const { return m_sideMarksBtn; }
-        winrt::Microsoft::UI::Xaml::Controls::Grid OutlinePanel() const { return m_outlinePanel; }
-        winrt::Microsoft::UI::Xaml::Controls::TextBlock OutlineEmptyText() const { return m_outlineEmptyText; }
-        winrt::Microsoft::UI::Xaml::Controls::ListView OutlineListView() const { return m_outlineListView; }
-        winrt::Microsoft::UI::Xaml::Controls::GridView ThumbnailsGridView() const { return m_thumbnailsGridView; }
-        winrt::Microsoft::UI::Xaml::Controls::Grid SearchPanel() const { return m_searchPanel; }
-        winrt::Microsoft::UI::Xaml::Controls::TextBox SearchInputBox() const { return m_searchInputBox; }
-        winrt::Microsoft::UI::Xaml::Controls::TextBlock SearchStatusText() const { return m_searchStatusText; }
-        winrt::Microsoft::UI::Xaml::Controls::ListView SearchResultsListView() const { return m_searchResultsListView; }
-        winrt::Microsoft::UI::Xaml::Controls::Grid AnnotationsPanel() const { return m_annotationsPanel; }
-        winrt::Microsoft::UI::Xaml::Controls::TextBlock AnnotationsEmptyText() const { return m_annotationsEmptyText; }
-        winrt::Microsoft::UI::Xaml::Controls::ListView AnnotationsListView() const { return m_annotationsListView; }
-        winrt::Microsoft::UI::Xaml::Controls::Border FreeTextEditorBorder() const { return m_freeTextBorder; }
-        winrt::Microsoft::UI::Xaml::Controls::TextBox FreeTextInputBox() const { return m_freeTextInputBox; }
-        winrt::Microsoft::UI::Xaml::Controls::Border StickyNotePopupBorder() const { return m_stickyPopupBorder; }
-        winrt::Microsoft::UI::Xaml::Controls::TextBox StickyNoteInputBox() const { return m_stickyNoteInputBox; }
+    // Selected shape move/resize/reconfigure state
+    uint64_t m_selectedShapeId = 0;
+    ::brink::ShapeAnnot m_selectedShapeSnapshot{};
+    int m_shapeDragHandle = -1; // -1=none, 0=move body, 1..8=box handles, 10=p0, 11=p1
+    float m_shapeDragStartXPt = 0, m_shapeDragStartYPt = 0;
+    ::brink::ShapeAnnot m_shapeDragOrig{};
+    winrt::Microsoft::UI::Xaml::Controls::Border m_shapeMiniBar{ nullptr };
+    bool m_cursorIsHand = false, m_cursorIsSizeWE = false;
 
-        // Pointer drag state for text selection / smart highlight
-        bool m_textDragActive = false;
-        bool m_textDragIsSmartHighlight = false;
-        uint32_t m_textDragPointerId = 0;
-        uint32_t m_textDragPage = 0;
-        float m_textDragStartXPt = 0.0f;
-        float m_textDragStartYPt = 0.0f;
-        ::brink::TextSelectionSpan m_smartHighlightPending{};
-        std::chrono::steady_clock::time_point m_lastClickTime{};
-        float m_lastClickX = 0.0f;
-        float m_lastClickY = 0.0f;
-        int m_clickStreak = 0;
+    // Resizable sidebar & split-screen splitter drag state
+    double m_sidebarWidth = 296.0;
+    bool m_resizingSidebar = false;
+    double m_sidebarResizeStartX = 0.0, m_sidebarResizeStartW = 296.0;
+    bool m_ocrActive = false;
+    bool m_splitOpen = false, m_splitCanvasReady = false, m_splitRenderScheduled = false, m_splitSyncScroll = false;
+    bool m_resizingSplit = false;
+    double m_splitRatio = 0.5, m_splitDragStartX = 0.0, m_splitDragStartRatio = 0.5;
+    std::wstring m_splitFilePath;
+    uint64_t m_splitDocId = 0;
+    std::unique_ptr<::brink::DocumentWorker> m_splitWorker;
+    std::unique_ptr<::brink::GraphicsDevice> m_splitGraphics;
+    std::unique_ptr<::brink::TileRenderer> m_splitRenderer;
+    std::unique_ptr<::brink::ViewportController> m_splitViewport;
+    winrt::Microsoft::UI::Xaml::Controls::Grid m_splitRoot{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel m_splitCanvas{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::TextBlock m_splitTitleText{ nullptr }, m_splitPageText{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_splitSyncBtn{ nullptr };
 
-        // Inline /FreeText editing state
-        bool m_freeTextLoaded = false;
-        bool m_freeTextEditing = false;
-        bool m_freeTextIsNew = false;
-        uint64_t m_freeTextId = 0;
-        uint32_t m_freeTextPage = 0;
-        ::brink::PdfRect m_freeTextRect{};
+    // Inline overlay state
+    bool m_editingFreeText = false;
+    uint32_t m_ftPage = 0;
+    uint64_t m_ftExistingId = 0;
+    ::brink::PdfRect m_ftRect{};
+    ::brink::InkColor m_ftTextColor{ 0.10f, 0.10f, 0.12f, 1.0f };
+    bool m_ftBold = false, m_ftItalic = false, m_ftMoving = false;
+    float m_ftFontSizePt = 12.0f;
+    double m_ftMoveStartX = 0, m_ftMoveStartY = 0;
+    ::brink::PdfRect m_ftMoveStartRect{};
+    winrt::Microsoft::UI::Xaml::Controls::TextBox m_ftTextBox{ nullptr };
+    winrt::Microsoft::UI::Xaml::FrameworkElement m_ftContainer{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::Border m_ftMiniBar{ nullptr };
 
-        // Inline /Text sticky note popup state
-        bool m_stickyPopupLoaded = false;
-        bool m_stickyPopupOpen = false;
-        bool m_stickyIsNew = false;
-        uint64_t m_stickyId = 0;
-        uint32_t m_stickyPage = 0;
-        float m_stickyXPt = 0.0f;
-        float m_stickyYPt = 0.0f;
+    bool m_editingNote = false;
+    uint32_t m_notePage = 0;
+    uint64_t m_noteExistingId = 0;
+    float m_noteXPt = 0, m_noteYPt = 0;
+    winrt::Microsoft::UI::Xaml::Controls::TextBox m_noteTextBox{ nullptr };
+    winrt::Microsoft::UI::Xaml::FrameworkElement m_noteContainer{ nullptr };
 
-        // Milestone 4: Deferred Page Organizer overlay (materialized strictly on demand into PageOrganizerHost)
-        void OpenPageOrganizer();
-        void ClosePageOrganizer();
-        void RefreshPageOrganizerGrid();
-        std::vector<uint32_t> GetOrganizerSelectedPages() const;
-        void OnOrganizerRotateSelected(int deltaCW);
-        void OnOrganizerDeleteSelected();
-        void OnOrganizerMoveSelected(int delta);
-        void OnOrganizerDragCompleted();
-        winrt::fire_and_forget OnOrganizerMergePickerAsync();
-        winrt::fire_and_forget OnOrganizerExtractPickerAsync();
+    bool m_editingForm = false;
+    ::brink::FormFieldInfo m_activeFormField{};
+    winrt::Microsoft::UI::Xaml::FrameworkElement m_formContainer{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::TextBox m_formTextBox{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::PasswordBox m_formPassBox{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::ComboBox m_formComboBox{ nullptr };
 
-        bool m_organizerOpen = false;
-        winrt::Microsoft::UI::Xaml::Controls::Grid m_organizerRoot{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_organizerCountText{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_organizerSelText{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_organizerSignedText{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::GridView m_organizerGrid{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Button m_orgMoveLeftBtn{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Button m_orgMoveRightBtn{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Button m_orgRotCcwBtn{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Button m_orgRotCwBtn{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Button m_orgDeleteBtn{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::Button m_orgExtractBtn{ nullptr };
-        std::unordered_map<uint32_t, winrt::Microsoft::UI::Xaml::Controls::Image> m_organizerImages;
-        std::unordered_map<uint64_t, winrt::brink::MainWindow> m_pendingTearOutWindows;
-        winrt::Microsoft::UI::Xaml::Controls::Flyout m_activeToolFlyout{ nullptr };
-        winrt::event_token m_shareDataRequestedToken{};
-        void UpdateOrganizerActionButtons();
+    // Deferred Sidebar handles
+    bool m_sidebarLoaded = false;
+    winrt::Microsoft::UI::Xaml::Controls::Border m_sidebarPanel{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::Button m_tabBtnTabs{ nullptr }, m_tabBtnOutline{ nullptr }, m_tabBtnThumbs{ nullptr }, m_tabBtnSearch{ nullptr }, m_tabBtnNotes{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::Border m_tabIndTabs{ nullptr }, m_tabIndOutline{ nullptr }, m_tabIndThumbs{ nullptr }, m_tabIndSearch{ nullptr }, m_tabIndNotes{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::Grid m_verticalTabsContainer{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::Grid m_outlineHost{ nullptr }, m_notesHost{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::StackPanel m_verticalTabsList{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::ListView m_outlineListView{ nullptr }, m_searchResultsList{ nullptr }, m_annotationsListView{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::GridView m_thumbnailsGrid{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::Grid m_searchPanel{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::TextBox m_searchInputBox{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_searchCaseToggle{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::TextBlock m_outlineEmptyText{ nullptr }, m_searchStatusText{ nullptr }, m_annotationsEmptyText{ nullptr };
+    std::unordered_map<uint32_t, winrt::Microsoft::UI::Xaml::Controls::Image> m_thumbnailImages;
+    std::unordered_map<uint32_t, winrt::Microsoft::UI::Xaml::Media::Imaging::SoftwareBitmapSource> m_thumbSources;
 
-        // Milestone 4: Lazy AcroForm inspection & floating inline editor
-        void EnsureFormFieldsForVisiblePages();
-        bool TryHitTestEditableFormField(uint32_t pageIndex, float xPt, float yPt, ::brink::FormFieldInfo& outField) const;
-        void OpenFormFieldEditor(const ::brink::FormFieldInfo& field);
-        void CommitFormFieldEditor();
-        void HideFormFieldEditor();
-        bool IsSessionDirty(const ::brink::DocumentSession& s) const noexcept;
+    // Deferred Organizer handles
+    bool m_organizerLoaded = false, m_organizerReordering = false;
+    winrt::Microsoft::UI::Xaml::Controls::Grid m_organizerPanel{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::GridView m_organizerGrid{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::TextBlock m_organizerStatusText{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::Button m_orgMoveLeftBtn{ nullptr }, m_orgMoveRightBtn{ nullptr },
+        m_orgRotCcwBtn{ nullptr }, m_orgRotCwBtn{ nullptr }, m_orgDuplicateBtn{ nullptr }, m_orgDeleteBtn{ nullptr }, m_orgExtractBtn{ nullptr };
+    std::unordered_map<uint32_t, winrt::Microsoft::UI::Xaml::Controls::Image> m_organizerImages;
+    std::vector<uint32_t> m_organizerDragOrderBefore;
 
-        bool m_formEditorActive = false;
-        bool m_formEditorSyncing = false;
-        uint32_t m_formEditorPage = 0;
-        uint32_t m_formEditorWidget = 0;
-        ::brink::FormFieldKind m_formEditorKind = ::brink::FormFieldKind::Unknown;
-        bool m_formEditorIsPassword = false;
-        std::vector<std::string> m_formEditorExportOptions;
-        winrt::Microsoft::UI::Xaml::Controls::Border m_formEditorBorder{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::TextBox m_formTextBox{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::PasswordBox m_formPasswordBox{ nullptr };
-        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_formComboBox{ nullptr };
+    // Read Aloud & Share state
+    bool m_readAloudPlaying = false;
+    uint32_t m_readAloudPage = 0;
+    size_t m_readAloudSentenceIdx = 0;
+    uint64_t m_readAloudSpeakToken = 0;
+    double m_readAloudRate = 1.0;
+    std::wstring m_readAloudVoiceId;
+    std::vector<ReadSentence> m_readAloudSentences;
+    winrt::Windows::Media::SpeechSynthesis::SpeechSynthesizer m_synthesizer{ nullptr };
+    winrt::Windows::Media::Playback::MediaPlayer m_mediaPlayer{ nullptr };
+    winrt::event_token m_mediaEndedToken{};
+    winrt::event_token m_shareDataRequestedToken{};
+    winrt::Windows::ApplicationModel::DataTransfer::DataTransferManager m_shareManager{ nullptr };
+};
 
-        std::atomic<bool> m_renderScheduled{ false };
-        bool m_canvasReady = false;
-        bool m_syncingControls = false;
-        std::wstring m_pendingOpenPath;
-
-        // Cached status values to avoid redundant XAML TextBlock layout passes at 120Hz.
-        uint32_t m_lastStatusPage = 0;
-        uint32_t m_lastStatusTotal = 0;
-        int m_lastStatusZoomPct = -1;
-        int m_lastStatusCacheTenthsMb = -1;
-        std::wstring m_lastStatusSuffix;
-    };
-}
+} // namespace winrt::brink::implementation
 
 namespace winrt::brink::factory_implementation
 {
-    struct MainWindow : MainWindowT<MainWindow, implementation::MainWindow>
-    {
-    };
+    struct MainWindow : MainWindowT<MainWindow, implementation::MainWindow> {};
 }

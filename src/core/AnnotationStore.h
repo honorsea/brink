@@ -16,7 +16,6 @@
 namespace brink
 {
 
-// Delta sent to MuPdfEngine when saving incremental updates to a PDF.
 struct AnnotationSavePayload
 {
     std::unordered_set<std::string> annotNamesToDelete;
@@ -29,69 +28,58 @@ struct AnnotationSavePayload
     size_t undoIndexAtSnapshot = 0;
 };
 
-// Thread-safe per-document markup store with Undo/Redo stack, whole-stroke & precision
-// erasing gestures, text highlights, text boxes, sticky notes, and exact multi-save diff tracking.
 class AnnotationStore
 {
 public:
     AnnotationStore() = default;
 
     void Clear();
-
     uint64_t AllocateStrokeId() noexcept;
 
-    // Ink strokes
+    // Ink strokes + ClearInk (undoable) + Auto-Shape replacement (undoable)
     uint64_t AddStroke(InkStroke stroke);
+    size_t ClearInk(std::optional<uint32_t> pageIndex = std::nullopt);
+    uint64_t ReplaceStrokeWithShape(uint64_t strokeId, ShapeAnnot shape);
+    std::vector<InkStroke> GetPageStrokes(uint32_t pageIndex) const;
+    std::vector<InkStroke> GetAllStrokesSnapshot() const;
 
-    // Smart text-snapping /Highlight annotations
+    // Smart text /Highlight
     uint64_t AddHighlight(HighlightAnnot highlight);
     bool RemoveHighlight(uint64_t id);
     std::vector<HighlightAnnot> GetPageHighlights(uint32_t pageIndex) const;
-    std::vector<HighlightAnnot> GetAllHighlightsSnapshot() const;
-    bool PageHasHighlights(uint32_t pageIndex) const;
 
-    // /FreeText text box annotations
+    // /FreeText
     uint64_t AddFreeText(FreeTextAnnot ft);
-    bool UpdateFreeText(uint64_t id, const std::string& newText, const PdfRect& newRect);
     bool UpdateFreeTextFull(uint64_t id, const FreeTextAnnot& updated);
     bool RemoveFreeText(uint64_t id);
     std::vector<FreeTextAnnot> GetPageFreeTexts(uint32_t pageIndex) const;
-    std::vector<FreeTextAnnot> GetAllFreeTextsSnapshot() const;
     bool TryGetFreeText(uint64_t id, FreeTextAnnot& out) const;
     std::optional<uint64_t> HitTestFreeText(uint32_t pageIndex, float xPt, float yPt, float pad = 2.0f) const;
 
-    // /Text sticky note pin annotations
+    // /Text sticky note
     uint64_t AddStickyNote(StickyNoteAnnot note);
     bool UpdateStickyNote(uint64_t id, const std::string& newText);
     bool RemoveStickyNote(uint64_t id);
     std::vector<StickyNoteAnnot> GetPageStickyNotes(uint32_t pageIndex) const;
-    std::vector<StickyNoteAnnot> GetAllStickyNotesSnapshot() const;
     bool TryGetStickyNote(uint64_t id, StickyNoteAnnot& out) const;
     std::optional<uint64_t> HitTestStickyNote(uint32_t pageIndex, float xPt, float yPt, float pad = 4.0f) const;
 
-    // Vector Shape annotations (Rectangle / RoundedRect / Ellipse / Line / Arrow)
+    // Vector Shapes
     uint64_t AddShape(ShapeAnnot shape);
+    uint64_t UpdateShapeFull(uint64_t id, const ShapeAnnot& updated);
     bool RemoveShape(uint64_t id);
     std::vector<ShapeAnnot> GetPageShapes(uint32_t pageIndex) const;
-    std::vector<ShapeAnnot> GetAllShapesSnapshot() const;
+    bool TryGetShape(uint64_t id, ShapeAnnot& out) const;
     std::optional<uint64_t> HitTestShape(uint32_t pageIndex, float xPt, float yPt, float pad = 6.0f) const;
 
-    // Unified delete by MarkupKind + id (for Annotations sidebar list).
+    // Unified sidebar summary & removal
     bool RemoveMarkup(MarkupKind kind, uint64_t id);
     std::vector<MarkupSummary> GetAllMarkupSummaries() const;
 
-    // Erase gesture lifecycle (batches an entire pointer drag into a single Undo entry).
+    // Gesture-batched erasing
     void BeginEraseGesture();
-    bool ApplyWholeStrokeErase(
-        uint32_t pageIndex,
-        float ax, float ay,
-        float bx, float by,
-        float eraserRadiusPt);
-    bool ApplyPrecisionErase(
-        uint32_t pageIndex,
-        float ax, float ay,
-        float bx, float by,
-        float eraserRadiusPt);
+    bool ApplyWholeStrokeErase(uint32_t pageIndex, float ax, float ay, float bx, float by, float eraserRadiusPt);
+    bool ApplyPrecisionErase(uint32_t pageIndex, float ax, float ay, float bx, float by, float eraserRadiusPt);
     bool EndEraseGesture();
 
     bool CanUndo() const;
@@ -105,45 +93,50 @@ public:
     size_t TotalMarkupCount() const;
     uint64_t Revision() const noexcept { return m_revision.load(std::memory_order_acquire); }
 
-    // Copy strokes for a given page (fast snapshot for rendering).
-    std::vector<InkStroke> GetPageStrokes(uint32_t pageIndex) const;
-    bool PageHasStrokes(uint32_t pageIndex) const;
-
-    // Snapshot all current strokes (for Save a Copy, which includes all live strokes).
-    std::vector<InkStroke> GetAllStrokesSnapshot() const;
-
-    // Structural page edits (called in lockstep with MuPdfEngine page ops).
-    // `newToOld` maps each new page index to its old page index (or kInvalidPageIndex for newly merged pages).
     void RemapPages(const std::vector<uint32_t>& newToOld);
     void RotatePageAnnotations(uint32_t pageIndex, int deltaDegreesCW, float oldWidthPt, float oldHeightPt);
 
-    // Build delta relative to the last committed save on this file.
     AnnotationSavePayload BuildSavePayload() const;
-    // Build full live snapshot payload (for Save a Copy).
     AnnotationSavePayload BuildFullCopyPayload() const;
     void MarkSaved(const AnnotationSavePayload& committedPayload);
 
 private:
+    template <typename T>
+    using PageMap = std::unordered_map<uint32_t, std::vector<T>>;
+
     struct UndoEntry
     {
-        std::vector<InkStroke> removedStrokes;
-        std::vector<InkStroke> addedStrokes;
-        std::vector<HighlightAnnot> removedHighlights;
-        std::vector<HighlightAnnot> addedHighlights;
-        std::vector<FreeTextAnnot> removedFreeTexts;
-        std::vector<FreeTextAnnot> addedFreeTexts;
-        std::vector<StickyNoteAnnot> removedNotes;
-        std::vector<StickyNoteAnnot> addedNotes;
-        std::vector<ShapeAnnot> removedShapes;
-        std::vector<ShapeAnnot> addedShapes;
+        std::vector<InkStroke> removedStrokes, addedStrokes;
+        std::vector<HighlightAnnot> removedHighlights, addedHighlights;
+        std::vector<FreeTextAnnot> removedFreeTexts, addedFreeTexts;
+        std::vector<StickyNoteAnnot> removedNotes, addedNotes;
+        std::vector<ShapeAnnot> removedShapes, addedShapes;
     };
 
-    void RemoveStrokeByIdLocked(uint32_t pageIndex, uint64_t strokeId);
-    void RemoveHighlightByIdLocked(uint32_t pageIndex, uint64_t id);
-    void RemoveFreeTextByIdLocked(uint32_t pageIndex, uint64_t id);
-    void RemoveNoteByIdLocked(uint32_t pageIndex, uint64_t id);
-    void RemoveShapeByIdLocked(uint32_t pageIndex, uint64_t id);
-    void InsertStrokeLocked(const InkStroke& stroke);
+    template <typename T> uint64_t AddItem(PageMap<T>& map, std::vector<T> UndoEntry::*addedField, T item);
+    template <typename T> bool RemoveItemById(PageMap<T>& map, std::vector<T> UndoEntry::*removedField, uint64_t id);
+    template <typename T> void EraseByIdLocked(PageMap<T>& map, uint32_t pageIndex, uint64_t id);
+    template <typename T> std::vector<T> GetPageItems(const PageMap<T>& map, uint32_t pageIndex) const;
+    template <typename T> bool TryGetItem(const PageMap<T>& map, uint64_t id, T& out) const;
+    template <typename T, typename Pred>
+    std::optional<uint64_t> HitTestItem(const PageMap<T>& map, uint32_t pageIndex, Pred&& pred) const;
+    template <typename T>
+    void RemapMapLocked(PageMap<T>& map, const std::unordered_map<uint32_t, uint32_t>& oldToNew,
+                        std::unordered_set<std::string>& dropped);
+    template <typename T>
+    static void CollectSaveItems(const PageMap<T>& map, std::vector<T>& outAdd,
+                                 std::unordered_set<std::string>& allLive,
+                                 const std::unordered_set<std::string>* committed);
+    template <typename T, typename Pred>
+    bool EraseMatchingLocked(PageMap<T>& map, uint32_t pageIndex, Pred&& pred,
+                             std::unordered_map<uint64_t, T>& touched,
+                             std::vector<T>& standaloneRemoved,
+                             const std::unordered_set<uint64_t>* skipIfCreated = nullptr);
+
+    void ApplyUndoEntryLocked(const UndoEntry& e, bool isRedo);
+    void PushUndoLocked(UndoEntry&& e);
+    void FlushEraseGestureLocked();
+    void ClearEraseScratchLocked();
     void InvalidateRedoAndSaveIndexLocked();
     void UpdateTotalCountLocked() noexcept;
 
@@ -152,20 +145,17 @@ private:
     std::atomic<uint64_t> m_revision{ 1 };
     std::atomic<size_t> m_totalCount{ 0 };
 
-    std::unordered_map<uint32_t, std::vector<InkStroke>> m_pages;
-    std::unordered_map<uint32_t, std::vector<HighlightAnnot>> m_highlights;
-    std::unordered_map<uint32_t, std::vector<FreeTextAnnot>> m_freeTexts;
-    std::unordered_map<uint32_t, std::vector<StickyNoteAnnot>> m_notes;
-    std::unordered_map<uint32_t, std::vector<ShapeAnnot>> m_shapes;
+    PageMap<InkStroke> m_pages;
+    PageMap<HighlightAnnot> m_highlights;
+    PageMap<FreeTextAnnot> m_freeTexts;
+    PageMap<StickyNoteAnnot> m_notes;
+    PageMap<ShapeAnnot> m_shapes;
 
     std::vector<UndoEntry> m_undoStack;
     std::vector<UndoEntry> m_redoStack;
-
-    // Tracks which undo stack depth matches the on-disk file, and which /NM annot names are on disk.
     std::optional<size_t> m_savedUndoIndex{ 0 };
     std::unordered_set<std::string> m_committedPdfNames;
 
-    // Active erase gesture scratch state (batched into one UndoEntry on EndEraseGesture).
     bool m_inEraseGesture = false;
     std::unordered_map<uint64_t, InkStroke> m_eraseTouchedOriginals;
     std::unordered_map<uint64_t, HighlightAnnot> m_eraseTouchedHighlights;
