@@ -689,6 +689,9 @@ void TileRenderer::SyncDeviceGeneration(GraphicsDevice& gfx)
         m_selectionBrush = nullptr;
         m_searchBrush = nullptr;
         m_searchActiveBrush = nullptr;
+        m_formFillBrush = nullptr;
+        m_formBorderBrush = nullptr;
+        m_readAloudBrush = nullptr;
         m_inkStyle = nullptr;
         ReleaseHighlighterScratch();
 
@@ -737,6 +740,12 @@ void TileRenderer::OnTileReady(GraphicsDevice& gfx, TileResult&& result)
 
     SyncDeviceGeneration(gfx);
     m_tilePending.erase(result.key);
+
+    // Discard stale off-scale tiles before uploading to GPU VRAM.
+    if (m_activeScaleBucket > 0 && result.key.scaleBucket != m_activeScaleBucket)
+    {
+        return;
+    }
 
     auto bitmap = UploadBitmap(gfx, result.pixels);
     if (!bitmap) return;
@@ -1023,7 +1032,42 @@ bool TileRenderer::EnsureDirectWrite()
         reinterpret_cast<IUnknown**>(m_dwriteFactory.put())));
 }
 
-bool TileRenderer::EnsureHighlighterScratch(GraphicsDevice& gfx)
+IDWriteTextFormat* TileRenderer::GetOrCreateTextFormat(float fontSizePt, bool bold, bool italic)
+{
+    if (!EnsureDirectWrite()) return nullptr;
+    const float clamped = std::clamp(fontSizePt, 6.0f, 72.0f);
+    const uint32_t key = (static_cast<uint32_t>(std::lround(clamped * 4.0f)) << 2) |
+                         (bold ? 2u : 0u) | (italic ? 1u : 0u);
+    auto it = m_textFormatCache.find(key);
+    if (it != m_textFormatCache.end() && it->second)
+    {
+        return it->second.get();
+    }
+
+    winrt::com_ptr<IDWriteTextFormat> fmt;
+    if (FAILED(m_dwriteFactory->CreateTextFormat(
+            L"Segoe UI",
+            nullptr,
+            bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+            italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            clamped,
+            L"",
+            fmt.put())) || !fmt)
+    {
+        return nullptr;
+    }
+    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    if (m_textFormatCache.size() >= 32)
+    {
+        m_textFormatCache.clear();
+    }
+    IDWriteTextFormat* raw = fmt.get();
+    m_textFormatCache[key] = std::move(fmt);
+    return raw;
+}
+
+bool TileRenderer::EnsurePageScratch(GraphicsDevice& gfx)
 {
     ID2D1DeviceContext3* ctx = gfx.D2DContext();
     if (!ctx) return false;
@@ -1033,7 +1077,7 @@ bool TileRenderer::EnsureHighlighterScratch(GraphicsDevice& gfx)
     const float dpiScale = gfx.DpiScale();
     if (w == 0 || h == 0) return false;
 
-    if (m_hlPageScratch && m_hlInkScratch && m_multiplyBlendEffect &&
+    if (m_hlPageScratch &&
         m_hlScratchWidthPx == w && m_hlScratchHeightPx == h &&
         std::abs(m_hlScratchDpiScale - dpiScale) < 0.001f)
     {
@@ -1049,18 +1093,50 @@ bool TileRenderer::EnsureHighlighterScratch(GraphicsDevice& gfx)
         dpi,
         dpi);
 
-    if (FAILED(ctx->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &props, m_hlPageScratch.put())) ||
-        FAILED(ctx->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &props, m_hlInkScratch.put())) ||
-        FAILED(ctx->CreateEffect(CLSID_D2D1Blend, m_multiplyBlendEffect.put())))
+    if (FAILED(ctx->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &props, m_hlPageScratch.put())))
     {
         ReleaseHighlighterScratch();
         return false;
     }
 
-    m_multiplyBlendEffect->SetValue(D2D1_BLEND_PROP_MODE, D2D1_BLEND_MODE_MULTIPLY);
     m_hlScratchWidthPx = w;
     m_hlScratchHeightPx = h;
     m_hlScratchDpiScale = dpiScale;
+    return true;
+}
+
+bool TileRenderer::EnsureHighlighterScratch(GraphicsDevice& gfx)
+{
+    if (!EnsurePageScratch(gfx)) return false;
+    ID2D1DeviceContext3* ctx = gfx.D2DContext();
+    if (!ctx) return false;
+
+    if (m_hlInkScratch && m_multiplyBlendEffect)
+    {
+        return true;
+    }
+
+    const float dpi = 96.0f * m_hlScratchDpiScale;
+    D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        dpi,
+        dpi);
+
+    if (!m_hlInkScratch &&
+        FAILED(ctx->CreateBitmap(D2D1::SizeU(m_hlScratchWidthPx, m_hlScratchHeightPx), nullptr, 0, &props, m_hlInkScratch.put())))
+    {
+        m_hlInkScratch = nullptr;
+        return false;
+    }
+    if (!m_multiplyBlendEffect &&
+        FAILED(ctx->CreateEffect(CLSID_D2D1Blend, m_multiplyBlendEffect.put())))
+    {
+        m_multiplyBlendEffect = nullptr;
+        return false;
+    }
+
+    m_multiplyBlendEffect->SetValue(D2D1_BLEND_PROP_MODE, D2D1_BLEND_MODE_MULTIPLY);
     return true;
 }
 
@@ -1115,36 +1191,79 @@ void TileRenderer::DrawPageBase(
     const VisiblePageRenderInfo& info,
     const ViewportState& vp,
     float zoom,
-    float /*dpiScale*/)
+    float /*dpiScale*/,
+    bool drawShadow)
 {
     const PageLayout& page = m_pages[info.pageIndex];
 
-    const D2D1_RECT_F shadowRect = D2D1::RectF(
-        info.leftDip + 2.0f, info.topDip + 3.0f,
-        info.leftDip + info.widthDip + 2.0f, info.topDip + info.heightDip + 4.0f);
-    ctx->FillRectangle(shadowRect, m_shadowBrush.get());
-    ctx->FillRectangle(info.pageRect, m_paperBrush.get());
-
-    auto lowIt = m_lowResMap.find(info.pageIndex);
-    if (lowIt != m_lowResMap.end() && lowIt->second->bitmap)
+    if (drawShadow)
     {
-        m_lowResLru.splice(m_lowResLru.begin(), m_lowResLru, lowIt->second);
-        ctx->DrawBitmap(
-            lowIt->second->bitmap.get(),
-            info.pageRect,
-            1.0f,
-            D2D1_INTERPOLATION_MODE_LINEAR);
+        const D2D1_RECT_F shadowRect = D2D1::RectF(
+            info.leftDip + 2.0f, info.topDip + 3.0f,
+            info.leftDip + info.widthDip + 2.0f, info.topDip + info.heightDip + 4.0f);
+        ctx->FillRectangle(shadowRect, m_shadowBrush.get());
+    }
+
+    // Check if crisp tiles fully cover the visible portion of this page so we can skip
+    // redundant paper + low-res GPU fillrate when settled.
+    bool allVisibleTilesResident = false;
+    uint32_t pageWidthPx = 0, pageHeightPx = 0, numTilesX = 0, numTilesY = 0;
+    float pxToDip = 1.0f;
+    if (m_activeScaleBucket > 0 && m_lastRasterPixelScale > 0.0f)
+    {
+        const float tilePixelScale = m_lastRasterPixelScale;
+        pageWidthPx = std::max(1u, static_cast<uint32_t>(std::ceil(page.widthPt * tilePixelScale)));
+        pageHeightPx = std::max(1u, static_cast<uint32_t>(std::ceil(page.heightPt * tilePixelScale)));
+        numTilesX = (pageWidthPx + kTileSizePx - 1) / kTileSizePx;
+        numTilesY = (pageHeightPx + kTileSizePx - 1) / kTileSizePx;
+        pxToDip = zoom / tilePixelScale;
+
+        allVisibleTilesResident = true;
+        bool sawAnyVisibleTile = false;
+        for (uint32_t ty = 0; ty < numTilesY && allVisibleTilesResident; ++ty)
+        {
+            const float tileTopDip = info.topDip + (ty * kTileSizePx) * pxToDip;
+            if (tileTopDip > vp.viewportHeightDip) break;
+            const uint32_t tileHPx = std::min(kTileSizePx, pageHeightPx - ty * kTileSizePx);
+            if (tileTopDip + tileHPx * pxToDip < 0.0f) continue;
+
+            for (uint32_t tx = 0; tx < numTilesX; ++tx)
+            {
+                const float tileLeftDip = info.leftDip + (tx * kTileSizePx) * pxToDip;
+                if (tileLeftDip > vp.viewportWidthDip) break;
+                const uint32_t tileWPx = std::min(kTileSizePx, pageWidthPx - tx * kTileSizePx);
+                if (tileLeftDip + tileWPx * pxToDip < 0.0f) continue;
+
+                sawAnyVisibleTile = true;
+                TileKey key{ info.pageIndex, m_activeScaleBucket, static_cast<uint16_t>(tx), static_cast<uint16_t>(ty) };
+                auto tileIt = m_tileMap.find(key);
+                if (tileIt == m_tileMap.end() || !tileIt->second->bitmap)
+                {
+                    allVisibleTilesResident = false;
+                    break;
+                }
+            }
+        }
+        if (!sawAnyVisibleTile) allVisibleTilesResident = false;
+    }
+
+    if (!allVisibleTilesResident)
+    {
+        ctx->FillRectangle(info.pageRect, m_paperBrush.get());
+        auto lowIt = m_lowResMap.find(info.pageIndex);
+        if (lowIt != m_lowResMap.end() && lowIt->second->bitmap)
+        {
+            m_lowResLru.splice(m_lowResLru.begin(), m_lowResLru, lowIt->second);
+            ctx->DrawBitmap(
+                lowIt->second->bitmap.get(),
+                info.pageRect,
+                1.0f,
+                D2D1_INTERPOLATION_MODE_LINEAR);
+        }
     }
 
     if (m_activeScaleBucket > 0 && m_lastRasterPixelScale > 0.0f)
     {
-        const float tilePixelScale = m_lastRasterPixelScale;
-        const uint32_t pageWidthPx = std::max(1u, static_cast<uint32_t>(std::ceil(page.widthPt * tilePixelScale)));
-        const uint32_t pageHeightPx = std::max(1u, static_cast<uint32_t>(std::ceil(page.heightPt * tilePixelScale)));
-        const uint32_t numTilesX = (pageWidthPx + kTileSizePx - 1) / kTileSizePx;
-        const uint32_t numTilesY = (pageHeightPx + kTileSizePx - 1) / kTileSizePx;
-        const float pxToDip = zoom / tilePixelScale;
-
         for (uint32_t ty = 0; ty < numTilesY; ++ty)
         {
             const float tileTopDip = info.topDip + (ty * kTileSizePx) * pxToDip;
@@ -1276,7 +1395,8 @@ void TileRenderer::DrawSelectionAndSearch(
     auto searchIt = m_searchByPage.find(info.pageIndex);
     const bool hasSearch = (searchIt != m_searchByPage.end() && !searchIt->second.empty());
     const bool hasSel = m_selection.valid && m_selection.pageIndex == info.pageIndex && !m_selection.quads.empty();
-    if (!hasSearch && !hasSel) return;
+    const bool hasReadAloud = m_hasReadAloudHighlight && m_readAloudPage == info.pageIndex && !m_readAloudQuads.empty() && m_readAloudBrush;
+    if (!hasSearch && !hasSel && !hasReadAloud) return;
 
     ctx->PushAxisAlignedClip(info.pageRect, D2D1_ANTIALIAS_MODE_ALIASED);
     ctx->SetTransform(
@@ -1350,18 +1470,8 @@ void TileRenderer::DrawFreeTextsAndNotes(
             const std::wstring wtext = Utf8ToWideLocal(ft.text);
             if (!wtext.empty())
             {
-                winrt::com_ptr<IDWriteTextFormat> fmt;
-                if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
-                        L"Segoe UI",
-                        nullptr,
-                        ft.bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
-                        ft.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        std::clamp(ft.fontSizePt, 6.0f, 72.0f),
-                        L"",
-                        fmt.put())) && fmt)
+                if (IDWriteTextFormat* fmt = GetOrCreateTextFormat(ft.fontSizePt, ft.bold, ft.italic))
                 {
-                    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
                     const D2D1_RECT_F textRect = D2D1::RectF(
                         box.left + 4.0f, box.top + 3.0f,
                         std::max(box.left + 6.0f, box.right - 4.0f),
@@ -1370,7 +1480,7 @@ void TileRenderer::DrawFreeTextsAndNotes(
                     ctx->DrawText(
                         wtext.c_str(),
                         static_cast<UINT32>(wtext.size()),
-                        fmt.get(),
+                        fmt,
                         textRect,
                         m_inkBrush.get(),
                         D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -1444,6 +1554,9 @@ void TileRenderer::InvalidateAllPagesAndSetSizes(const std::vector<PageSize>& ne
     m_editingFreeTextId = 0;
     m_hasPreviewHighlight = false;
     m_previewHighlightQuads.clear();
+    m_hasPreviewShape = false;
+    m_hasReadAloudHighlight = false;
+    m_readAloudQuads.clear();
     RecomputeLayoutLocked();
 }
 
@@ -1551,7 +1664,8 @@ void TileRenderer::ClearReadAloudHighlight()
 
 bool TileRenderer::EnsureDarkPaperEffect(GraphicsDevice& gfx)
 {
-    if (!EnsureHighlighterScratch(gfx)) return false;
+    // Dark paper only needs 1 offscreen scratch surface (m_hlPageScratch), saving 50% VRAM vs 2!
+    if (!EnsurePageScratch(gfx)) return false;
     ID2D1DeviceContext3* ctx = gfx.D2DContext();
     if (!ctx) return false;
     if (!m_darkPaperEffect)
@@ -1695,7 +1809,7 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
                     info.leftDip + info.widthDip, info.topDip + info.heightDip);
                 info.exactPixelAligned = exactPixelAligned;
 
-                if (m_annotationStore)
+                if (m_annotationStore && m_annotationStore->HasAnyAnnotations())
                 {
                     info.dryStrokes = m_annotationStore->GetPageStrokes(p);
                     info.smartHighlights = m_annotationStore->GetPageHighlights(p);
@@ -1732,6 +1846,17 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
         const bool useDarkPaper = m_darkPaperEnabled && !visiblePages.empty() && EnsureDarkPaperEffect(gfx);
         const bool useMultiplyPath = anyVisibleHighlighter && EnsureHighlighterScratch(gfx);
 
+        // Automatically reclaim offscreen scratch VRAM when neither Dark Paper nor Multiply highlighters are needed.
+        if (!useDarkPaper && !useMultiplyPath && m_hlPageScratch)
+        {
+            ReleaseHighlighterScratch();
+        }
+        else if (useDarkPaper && !useMultiplyPath && m_hlInkScratch)
+        {
+            m_hlInkScratch = nullptr;
+            m_multiplyBlendEffect = nullptr;
+        }
+
         if (useMultiplyPath || useDarkPaper)
         {
             ctx->SetTarget(m_hlPageScratch.get());
@@ -1740,7 +1865,8 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
             ctx->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
             for (const auto& info : visiblePages)
             {
-                DrawPageBase(ctx, info, vp, zoom, dpiScale);
+                // Draw shadow directly on swap chain below so Dark Paper never inverts drop shadow into white halo!
+                DrawPageBase(ctx, info, vp, zoom, dpiScale, !useDarkPaper);
             }
             ctx->EndDraw();
 
@@ -1765,6 +1891,18 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
 
         ctx->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         ctx->SetTransform(D2D1::Matrix3x2F::Identity());
+
+        if (useDarkPaper)
+        {
+            // Render crisp dark drop shadows directly onto the swap chain underneath the inverted page surface.
+            for (const auto& info : visiblePages)
+            {
+                const D2D1_RECT_F shadowRect = D2D1::RectF(
+                    info.leftDip + 2.0f, info.topDip + 3.0f,
+                    info.leftDip + info.widthDip + 2.0f, info.topDip + info.heightDip + 4.0f);
+                ctx->FillRectangle(shadowRect, m_shadowBrush.get());
+            }
+        }
 
         if (useDarkPaper && useMultiplyPath)
         {

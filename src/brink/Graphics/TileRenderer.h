@@ -204,6 +204,8 @@ private:
     winrt::com_ptr<ID2D1Bitmap1> UploadBitmap(GraphicsDevice& gfx, const PixelBuffer& pixels);
     void EnsureBrushes(GraphicsDevice& gfx);
     bool EnsureDirectWrite();
+    IDWriteTextFormat* GetOrCreateTextFormat(float fontSizePt, bool bold, bool italic);
+    bool EnsurePageScratch(GraphicsDevice& gfx);
     bool EnsureHighlighterScratch(GraphicsDevice& gfx);
     void ReleaseHighlighterScratch();
 
@@ -220,7 +222,8 @@ private:
         const VisiblePageRenderInfo& info,
         const ViewportState& vp,
         float zoom,
-        float dpiScale);
+        float dpiScale,
+        bool drawShadow = true);
     void DrawStrokeList(
         ID2D1DeviceContext3* ctx,
         const VisiblePageRenderInfo& info,
@@ -332,8 +335,9 @@ private:
     winrt::com_ptr<ID2D1SolidColorBrush> m_readAloudBrush;
     winrt::com_ptr<ID2D1InkStyle> m_inkStyle;
 
-    // Lazily created DirectWrite factory (only if a visible page has /FreeText)
+    // Lazily created DirectWrite factory + cached text formats (only if a visible page has /FreeText)
     winrt::com_ptr<IDWriteFactory> m_dwriteFactory;
+    std::unordered_map<uint32_t, winrt::com_ptr<IDWriteTextFormat>> m_textFormatCache;
 
     // Lazily allocated offscreen scratch bitmaps + CLSID_D2D1Blend (D2D1_BLEND_MODE_MULTIPLY)
     winrt::com_ptr<ID2D1Bitmap1> m_hlPageScratch;

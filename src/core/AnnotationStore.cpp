@@ -22,6 +22,100 @@ bool SegmentHitsRect(float ax, float ay, float bx, float by, const PdfRect& r, f
            r.Contains((ax + bx) * 0.5f, (ay + by) * 0.5f, pad);
 }
 
+float DistSqPointToSeg(float px, float py, float ax, float ay, float bx, float by) noexcept
+{
+    const float abx = bx - ax;
+    const float aby = by - ay;
+    const float lenSq = abx * abx + aby * aby;
+    if (lenSq <= 1e-6f)
+    {
+        const float dx = px - ax, dy = py - ay;
+        return dx * dx + dy * dy;
+    }
+    const float t = std::clamp(((px - ax) * abx + (py - ay) * aby) / lenSq, 0.0f, 1.0f);
+    const float cx = ax + t * abx;
+    const float cy = ay + t * aby;
+    const float dx = px - cx, dy = py - cy;
+    return dx * dx + dy * dy;
+}
+
+bool SegmentsWithinRadius(
+    float ax, float ay, float bx, float by,
+    float cx, float cy, float dx, float dy,
+    float radius) noexcept
+{
+    const float rSq = radius * radius;
+    // Fast AABB rejection
+    if (std::max(ax, bx) + radius < std::min(cx, dx) ||
+        std::min(ax, bx) - radius > std::max(cx, dx) ||
+        std::max(ay, by) + radius < std::min(cy, dy) ||
+        std::min(ay, by) - radius > std::max(cy, dy))
+    {
+        return false;
+    }
+    // Check endpoint distances + midpoint + segment intersection
+    if (DistSqPointToSeg(ax, ay, cx, cy, dx, dy) <= rSq ||
+        DistSqPointToSeg(bx, by, cx, cy, dx, dy) <= rSq ||
+        DistSqPointToSeg(cx, cy, ax, ay, bx, by) <= rSq ||
+        DistSqPointToSeg(dx, dy, ax, ay, bx, by) <= rSq)
+    {
+        return true;
+    }
+    // Exact 2D proper segment intersection check (for fast crossing swipes)
+    auto cross = [](float x1, float y1, float x2, float y2) noexcept { return x1 * y2 - y1 * x2; };
+    const float d1 = cross(bx - ax, by - ay, cx - ax, cy - ay);
+    const float d2 = cross(bx - ax, by - ay, dx - ax, dy - ay);
+    const float d3 = cross(dx - cx, dy - cy, ax - cx, ay - cy);
+    const float d4 = cross(dx - cx, dy - cy, bx - cx, by - cy);
+    return ((d1 > 0.0f && d2 < 0.0f) || (d1 < 0.0f && d2 > 0.0f)) &&
+           ((d3 > 0.0f && d4 < 0.0f) || (d3 < 0.0f && d4 > 0.0f));
+}
+
+bool ShapeHitBySegment(const ShapeAnnot& sh, float ax, float ay, float bx, float by, float eraserRadiusPt) noexcept
+{
+    const float pad = eraserRadiusPt + sh.strokeWidthPt * 0.5f + 2.0f;
+    const PdfRect b = sh.Bounds();
+    // Fast AABB reject first
+    if (std::max(ax, bx) + pad < b.x0 || std::min(ax, bx) - pad > b.x1 ||
+        std::max(ay, by) + pad < b.y0 || std::min(ay, by) - pad > b.y1)
+    {
+        return false;
+    }
+    if (sh.kind == ShapeKind::Line || sh.kind == ShapeKind::Arrow)
+    {
+        return SegmentsWithinRadius(ax, ay, bx, by, sh.x0, sh.y0, sh.x1, sh.y1, pad);
+    }
+    if (sh.kind == ShapeKind::Ellipse)
+    {
+        const float cx = (b.x0 + b.x1) * 0.5f;
+        const float cy = (b.y0 + b.y1) * 0.5f;
+        const float rx = std::max(0.5f, b.Width() * 0.5f);
+        const float ry = std::max(0.5f, b.Height() * 0.5f);
+        // Sample 24-segment polygon around ellipse perimeter for accurate border-only hit-test
+        constexpr int kSegs = 24;
+        constexpr float kTwoPi = 6.2831853f;
+        float px = cx + rx, py = cy;
+        for (int i = 1; i <= kSegs; ++i)
+        {
+            const float ang = (kTwoPi * static_cast<float>(i)) / kSegs;
+            const float nx = cx + rx * std::cos(ang);
+            const float ny = cy + ry * std::sin(ang);
+            if (SegmentsWithinRadius(ax, ay, bx, by, px, py, nx, ny, pad))
+            {
+                return true;
+            }
+            px = nx;
+            py = ny;
+        }
+        return false;
+    }
+    // Rectangle / RoundedRect: test all 4 border edges
+    return SegmentsWithinRadius(ax, ay, bx, by, b.x0, b.y0, b.x1, b.y0, pad) ||
+           SegmentsWithinRadius(ax, ay, bx, by, b.x1, b.y0, b.x1, b.y1, pad) ||
+           SegmentsWithinRadius(ax, ay, bx, by, b.x1, b.y1, b.x0, b.y1, pad) ||
+           SegmentsWithinRadius(ax, ay, bx, by, b.x0, b.y1, b.x0, b.y0, pad);
+}
+
 bool HighlightHitBySegment(const HighlightAnnot& hl, float ax, float ay, float bx, float by, float pad) noexcept
 {
     if (!SegmentHitsRect(ax, ay, bx, by, hl.bounds, pad))
@@ -55,9 +149,22 @@ void AnnotationStore::Clear()
     m_inEraseGesture = false;
     m_eraseTouchedOriginals.clear();
     m_eraseTouchedHighlights.clear();
+    m_eraseTouchedShapes.clear();
     m_eraseCreatedIds.clear();
     m_nextId.store(1, std::memory_order_release);
+    m_totalCount.store(0, std::memory_order_release);
     m_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void AnnotationStore::UpdateTotalCountLocked() noexcept
+{
+    size_t count = 0;
+    for (const auto& [p, list] : m_pages) count += list.size();
+    for (const auto& [p, list] : m_highlights) count += list.size();
+    for (const auto& [p, list] : m_freeTexts) count += list.size();
+    for (const auto& [p, list] : m_notes) count += list.size();
+    for (const auto& [p, list] : m_shapes) count += list.size();
+    m_totalCount.store(count, std::memory_order_release);
 }
 
 uint64_t AnnotationStore::AllocateStrokeId() noexcept
@@ -96,6 +203,7 @@ uint64_t AnnotationStore::AddStroke(InkStroke stroke)
     entry.addedStrokes.push_back(std::move(stroke));
     m_undoStack.push_back(std::move(entry));
 
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
     return id;
 }
@@ -122,6 +230,7 @@ uint64_t AnnotationStore::AddHighlight(HighlightAnnot highlight)
     entry.addedHighlights.push_back(std::move(highlight));
     m_undoStack.push_back(std::move(entry));
 
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
     return id;
 }
@@ -145,6 +254,7 @@ bool AnnotationStore::RemoveHighlight(uint64_t id)
                 }
                 InvalidateRedoAndSaveIndexLocked();
                 m_undoStack.push_back(std::move(entry));
+                UpdateTotalCountLocked();
                 m_revision.fetch_add(1, std::memory_order_acq_rel);
                 return true;
             }
@@ -195,6 +305,7 @@ uint64_t AnnotationStore::AddFreeText(FreeTextAnnot ft)
     entry.addedFreeTexts.push_back(std::move(ft));
     m_undoStack.push_back(std::move(entry));
 
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
     return id;
 }
@@ -245,6 +356,24 @@ bool AnnotationStore::UpdateFreeTextFull(uint64_t id, const FreeTextAnnot& updat
         {
             if (ft.id == id)
             {
+                const bool unchanged =
+                    ft.text == updated.text &&
+                    std::abs(ft.rect.x0 - updated.rect.x0) < 0.01f &&
+                    std::abs(ft.rect.y0 - updated.rect.y0) < 0.01f &&
+                    std::abs(ft.rect.x1 - updated.rect.x1) < 0.01f &&
+                    std::abs(ft.rect.y1 - updated.rect.y1) < 0.01f &&
+                    std::abs(ft.textColor.r - updated.textColor.r) < 0.005f &&
+                    std::abs(ft.textColor.g - updated.textColor.g) < 0.005f &&
+                    std::abs(ft.textColor.b - updated.textColor.b) < 0.005f &&
+                    ft.hasBackground == updated.hasBackground &&
+                    ft.bold == updated.bold &&
+                    ft.italic == updated.italic &&
+                    std::abs(ft.fontSizePt - updated.fontSizePt) < 0.01f;
+                if (unchanged)
+                {
+                    return false;
+                }
+
                 UndoEntry entry{};
                 entry.removedFreeTexts.push_back(ft);
                 ft.text = updated.text;
@@ -255,9 +384,12 @@ bool AnnotationStore::UpdateFreeTextFull(uint64_t id, const FreeTextAnnot& updat
                 ft.bold = updated.bold;
                 ft.italic = updated.italic;
                 ft.fontSizePt = updated.fontSizePt;
+                // Allocate new ID so incremental PDF save deletes old /NM and writes updated /NM!
+                ft.id = AllocateStrokeId();
                 entry.addedFreeTexts.push_back(ft);
                 InvalidateRedoAndSaveIndexLocked();
                 m_undoStack.push_back(std::move(entry));
+                UpdateTotalCountLocked();
                 m_revision.fetch_add(1, std::memory_order_acq_rel);
                 return true;
             }
@@ -285,6 +417,7 @@ bool AnnotationStore::RemoveFreeText(uint64_t id)
                 }
                 InvalidateRedoAndSaveIndexLocked();
                 m_undoStack.push_back(std::move(entry));
+                UpdateTotalCountLocked();
                 m_revision.fetch_add(1, std::memory_order_acq_rel);
                 return true;
             }
@@ -361,6 +494,7 @@ uint64_t AnnotationStore::AddStickyNote(StickyNoteAnnot note)
     entry.addedNotes.push_back(std::move(note));
     m_undoStack.push_back(std::move(entry));
 
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
     return id;
 }
@@ -416,6 +550,7 @@ bool AnnotationStore::RemoveStickyNote(uint64_t id)
                 }
                 InvalidateRedoAndSaveIndexLocked();
                 m_undoStack.push_back(std::move(entry));
+                UpdateTotalCountLocked();
                 m_revision.fetch_add(1, std::memory_order_acq_rel);
                 return true;
             }
@@ -512,6 +647,7 @@ bool AnnotationStore::RemoveMarkup(MarkupKind kind, uint64_t id)
                 }
                 InvalidateRedoAndSaveIndexLocked();
                 m_undoStack.push_back(std::move(entry));
+                UpdateTotalCountLocked();
                 m_revision.fetch_add(1, std::memory_order_acq_rel);
                 return true;
             }
@@ -629,6 +765,7 @@ void AnnotationStore::BeginEraseGesture()
     m_inEraseGesture = true;
     m_eraseTouchedOriginals.clear();
     m_eraseTouchedHighlights.clear();
+    m_eraseTouchedShapes.clear();
     m_eraseCreatedIds.clear();
 }
 
@@ -739,7 +876,7 @@ bool AnnotationStore::ApplyWholeStrokeErase(
         }
     }
 
-    // 3. Check vector shapes (border hit for closed shapes, segment distance for lines/arrows)
+    // 3. Check vector shapes (exact border/segment hit for closed shapes & lines/arrows)
     auto shIt = m_shapes.find(pageIndex);
     if (shIt != m_shapes.end() && !shIt->second.empty())
     {
@@ -747,12 +884,17 @@ bool AnnotationStore::ApplyWholeStrokeErase(
         for (size_t i = 0; i < list.size(); )
         {
             const auto& sh = list[i];
-            const float pad = eraserRadiusPt + sh.strokeWidthPt * 0.5f + 2.0f;
-            const PdfRect b = sh.Bounds();
-            if (SegmentHitsRect(ax, ay, bx, by, b, pad))
+            if (ShapeHitBySegment(sh, ax, ay, bx, by, eraserRadiusPt))
             {
                 erasedAny = true;
-                standaloneEntry.removedShapes.push_back(sh);
+                if (m_inEraseGesture)
+                {
+                    m_eraseTouchedShapes.try_emplace(sh.id, sh);
+                }
+                else
+                {
+                    standaloneEntry.removedShapes.push_back(sh);
+                }
                 list.erase(list.begin() + static_cast<ptrdiff_t>(i));
                 continue;
             }
@@ -772,6 +914,7 @@ bool AnnotationStore::ApplyWholeStrokeErase(
         m_undoStack.push_back(std::move(standaloneEntry));
     }
 
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
@@ -873,6 +1016,7 @@ bool AnnotationStore::ApplyPrecisionErase(
         m_undoStack.push_back(std::move(standaloneEntry));
     }
 
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
@@ -886,7 +1030,7 @@ bool AnnotationStore::EndEraseGesture()
     }
     m_inEraseGesture = false;
 
-    if (m_eraseTouchedOriginals.empty() && m_eraseTouchedHighlights.empty())
+    if (m_eraseTouchedOriginals.empty() && m_eraseTouchedHighlights.empty() && m_eraseTouchedShapes.empty())
     {
         m_eraseCreatedIds.clear();
         return false;
@@ -902,6 +1046,11 @@ bool AnnotationStore::EndEraseGesture()
     for (auto& [id, hl] : m_eraseTouchedHighlights)
     {
         entry.removedHighlights.push_back(std::move(hl));
+    }
+    entry.removedShapes.reserve(m_eraseTouchedShapes.size());
+    for (auto& [id, sh] : m_eraseTouchedShapes)
+    {
+        entry.removedShapes.push_back(std::move(sh));
     }
 
     if (!m_eraseCreatedIds.empty())
@@ -920,10 +1069,12 @@ bool AnnotationStore::EndEraseGesture()
 
     m_eraseTouchedOriginals.clear();
     m_eraseTouchedHighlights.clear();
+    m_eraseTouchedShapes.clear();
     m_eraseCreatedIds.clear();
 
     InvalidateRedoAndSaveIndexLocked();
     m_undoStack.push_back(std::move(entry));
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
@@ -983,6 +1134,7 @@ uint64_t AnnotationStore::AddShape(ShapeAnnot shape)
     UndoEntry entry{};
     entry.addedShapes.push_back(std::move(shape));
     m_undoStack.push_back(std::move(entry));
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
     return id;
 }
@@ -1003,6 +1155,7 @@ bool AnnotationStore::RemoveShape(uint64_t id)
                 if (list.empty()) m_shapes.erase(it);
                 InvalidateRedoAndSaveIndexLocked();
                 m_undoStack.push_back(std::move(entry));
+                UpdateTotalCountLocked();
                 m_revision.fetch_add(1, std::memory_order_acq_rel);
                 return true;
             }
@@ -1083,6 +1236,7 @@ bool AnnotationStore::Undo()
     for (const auto& removed : entry.removedShapes) m_shapes[removed.pageIndex].push_back(removed);
 
     m_redoStack.push_back(std::move(entry));
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
@@ -1111,6 +1265,7 @@ bool AnnotationStore::Redo()
     for (const auto& added : entry.addedShapes) m_shapes[added.pageIndex].push_back(added);
 
     m_undoStack.push_back(std::move(entry));
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
@@ -1118,7 +1273,7 @@ bool AnnotationStore::Redo()
 bool AnnotationStore::IsDirty() const
 {
     std::lock_guard lock(m_mutex);
-    if (m_inEraseGesture && (!m_eraseTouchedOriginals.empty() || !m_eraseTouchedHighlights.empty()))
+    if (m_inEraseGesture && (!m_eraseTouchedOriginals.empty() || !m_eraseTouchedHighlights.empty() || !m_eraseTouchedShapes.empty()))
     {
         return true;
     }
@@ -1276,7 +1431,9 @@ void AnnotationStore::RemapPages(const std::vector<uint32_t>& newToOld)
     m_inEraseGesture = false;
     m_eraseTouchedOriginals.clear();
     m_eraseTouchedHighlights.clear();
+    m_eraseTouchedShapes.clear();
     m_eraseCreatedIds.clear();
+    UpdateTotalCountLocked();
     m_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 

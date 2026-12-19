@@ -1487,6 +1487,276 @@ int RunMilestone5Tests()
     return 1;
 }
 
+int RunMilestone6Bench(const std::filesystem::path& pdfPath)
+{
+    using clock = std::chrono::steady_clock;
+    const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+
+    // Metric A: 10-run Open() average on 500-page PDF
+    double openSumMs = 0.0;
+    constexpr int kOpenRuns = 10;
+    for (int r = 0; r < kOpenRuns; ++r)
+    {
+        brink::MuPdfEngine eng;
+        std::string err;
+        const auto t0 = clock::now();
+        if (!eng.Open(pdfPath.wstring(), err))
+        {
+            std::cerr << "Bench open failed: " << err << "\n";
+            return 1;
+        }
+        const auto t1 = clock::now();
+        openSumMs += ms(t0, t1);
+    }
+    const double openAvgMs = openSumMs / kOpenRuns;
+
+    brink::MuPdfEngine eng;
+    std::string err;
+    eng.Open(pdfPath.wstring(), err);
+    const uint32_t pageCount = eng.PageCount();
+
+    // Metric B: Full-document Search across all pages (non-matching rare term = worst-case full scan)
+    const double rssBeforeSearch = WorkingSetMB();
+    const auto ts0 = clock::now();
+    size_t totalHits = 0;
+    for (uint32_t p = 0; p < pageCount; ++p)
+    {
+        std::vector<brink::SearchMatch> hits;
+        eng.SearchPageText(p, "QuantumNonExistentTerm", hits, false);
+        totalHits += hits.size();
+    }
+    const auto ts1 = clock::now();
+    const double searchMissMs = ms(ts0, ts1);
+
+    // Search with matches on every page
+    const auto ts2 = clock::now();
+    for (uint32_t p = 0; p < pageCount; ++p)
+    {
+        std::vector<brink::SearchMatch> hits;
+        eng.SearchPageText(p, "MuPDF", hits, false);
+        totalHits += hits.size();
+    }
+    const auto ts3 = clock::now();
+    const double searchHitMs = ms(ts2, ts3);
+    const double rssAfterSearch = WorkingSetMB();
+
+    // Metric C: Tile Cold & Warm rendering (60 sampled pages)
+    brink::PixelBuffer pix{};
+    const uint32_t sampleCount = std::min(pageCount, 60u);
+    const uint32_t step = std::max(1u, pageCount / sampleCount);
+    const auto tc0 = clock::now();
+    for (uint32_t p = 0; p < pageCount; p += step)
+    {
+        eng.RenderTile(p, 2.0f, 0, 0, 512, 512, pix);
+    }
+    const auto tc1 = clock::now();
+    const auto tw0 = clock::now();
+    for (uint32_t p = 0; p < pageCount; p += step)
+    {
+        eng.RenderTile(p, 2.5f, 256, 256, 512, 512, pix);
+    }
+    const auto tw1 = clock::now();
+    const double coldTileMs = ms(tc0, tc1) / sampleCount;
+    const double warmTileMs = ms(tw0, tw1) / sampleCount;
+
+    // Metric D: 120Hz Render-loop AnnotationStore query cost (10,000 frames x 2 visible pages)
+    brink::AnnotationStore store;
+    size_t sink = 0;
+    const auto ta0 = clock::now();
+    for (int f = 0; f < 10000; ++f)
+    {
+        for (uint32_t p = 0; p < 2; ++p)
+        {
+            if (store.HasAnyAnnotations())
+            {
+                sink += store.GetPageStrokes(p).size();
+                sink += store.GetPageHighlights(p).size();
+                sink += store.GetPageFreeTexts(p).size();
+                sink += store.GetPageStickyNotes(p).size();
+                sink += store.GetPageShapes(p).size();
+            }
+        }
+    }
+    const auto ta1 = clock::now();
+    const double annotQueryMs = ms(ta0, ta1);
+
+    std::printf(
+        "[BENCH-M6] pages=%u | openAvg=%.2f ms | searchMiss=%.2f ms | searchHit=%.2f ms (hits=%zu) | searchRss=%.1f->%.1f MB | coldTile=%.3f ms | warmTile=%.3f ms | annotQuery10k=%.3f ms (sink=%zu)\n",
+        pageCount, openAvgMs, searchMissMs, searchHitMs, totalHits, rssBeforeSearch, rssAfterSearch, coldTileMs, warmTileMs, annotQueryMs, sink);
+    return 0;
+}
+
+bool TestMilestone6EdgeCases()
+{
+    namespace fs = std::filesystem;
+    std::cout << "[M6] TestMilestone6EdgeCases... ";
+    const fs::path dir = fs::temp_directory_path() / "brink_m6_tests";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    // 1. Regression: Shapes-ONLY save on a page with no highlights/freetext/notes!
+    {
+        const fs::path shapePdf = dir / "shapes_only.pdf";
+        CHECK_TRUE(GenerateSyntheticPdf(shapePdf, 1), "Generate shapes_only.pdf");
+        brink::MuPdfEngine eng;
+        std::string err;
+        CHECK_TRUE(eng.Open(shapePdf.wstring(), err), "Open shapes_only.pdf");
+        brink::PixelBuffer before{};
+        eng.RenderTile(0, 2.0f, 0, 0, 600, 600, before);
+
+        brink::AnnotationStore store;
+        brink::ShapeAnnot rect{};
+        rect.pageIndex = 0;
+        rect.kind = brink::ShapeKind::Rectangle;
+        rect.x0 = 100.0f; rect.y0 = 100.0f;
+        rect.x1 = 220.0f; rect.y1 = 200.0f;
+        rect.strokeColor = { 0.90f, 0.10f, 0.10f, 1.0f };
+        rect.strokeWidthPt = 4.0f;
+        store.AddShape(rect);
+
+        // Test border-only shape eraser: swiping through hollow interior MUST NOT erase it!
+        store.BeginEraseGesture();
+        CHECK_TRUE(!store.ApplyWholeStrokeErase(0, 150.0f, 140.0f, 170.0f, 160.0f, 6.0f),
+            "Hollow rectangle interior swipe should not erase border shape");
+        CHECK_TRUE(!store.EndEraseGesture(), "Interior miss should not create undo entry");
+        CHECK_TRUE(store.GetPageShapes(0).size() == 1, "Shape should still exist");
+
+        // Swiping across the top border MUST erase it AND be cleanly Undoable!
+        store.BeginEraseGesture();
+        CHECK_TRUE(store.ApplyWholeStrokeErase(0, 140.0f, 92.0f, 140.0f, 108.0f, 5.0f),
+            "Border swipe must erase rectangle");
+        CHECK_TRUE(store.EndEraseGesture(), "Shape erase gesture must commit undo entry");
+        CHECK_TRUE(store.GetPageShapes(0).empty(), "Shape should be erased");
+        CHECK_TRUE(store.Undo(), "Undo shape erase must succeed");
+        CHECK_TRUE(store.GetPageShapes(0).size() == 1, "Shape must be restored by Undo");
+
+        brink::SaveRequest req{};
+        req.payload = store.BuildSavePayload();
+        brink::SaveResult sres{};
+        CHECK_TRUE(eng.SaveWithAnnotations(req, sres) && sres.success, "Save shapes-only PDF failed: " + sres.error);
+        eng.Close();
+
+        brink::MuPdfEngine check;
+        CHECK_TRUE(check.Open(shapePdf.wstring(), err), "Reopen shapes_only.pdf");
+        brink::PixelBuffer after{};
+        check.RenderTile(0, 2.0f, 0, 0, 600, 600, after);
+        const auto px = SamplePixel(after, 320, 200); // top border at (160, 100) * 2
+        CHECK_TRUE(px.r > 180 && px.g < 70 && px.b < 70, "Shapes-only save must render red border after reload");
+    }
+
+    // 2. Regression: FreeText edit (UpdateFreeTextFull) + second incremental save!
+    {
+        const fs::path ftPdf = dir / "freetext_resave.pdf";
+        CHECK_TRUE(GenerateSyntheticPdf(ftPdf, 1), "Generate freetext_resave.pdf");
+        brink::MuPdfEngine eng;
+        std::string err;
+        CHECK_TRUE(eng.Open(ftPdf.wstring(), err), "Open freetext_resave.pdf");
+
+        brink::AnnotationStore store;
+        brink::FreeTextAnnot ft{};
+        ft.pageIndex = 0;
+        ft.rect = { 60.0f, 60.0f, 260.0f, 100.0f };
+        ft.text = "Initial";
+        ft.textColor = { 0.85f, 0.1f, 0.1f, 1.0f };
+        const uint64_t id1 = store.AddFreeText(ft);
+
+        brink::SaveRequest r1{};
+        r1.payload = store.BuildSavePayload();
+        brink::SaveResult sr1{};
+        CHECK_TRUE(eng.SaveWithAnnotations(r1, sr1) && sr1.success, "First FreeText save");
+        store.MarkSaved(r1.payload);
+
+        // Edit text + move box far down on page, then save AGAIN
+        ft.text = "Updated Bold Text";
+        ft.rect = { 60.0f, 400.0f, 320.0f, 450.0f };
+        ft.bold = true;
+        ft.fontSizePt = 18.0f;
+        CHECK_TRUE(store.UpdateFreeTextFull(id1, ft), "UpdateFreeTextFull must return true");
+        auto p2 = store.BuildSavePayload();
+        CHECK_TRUE(p2.annotNamesToDelete.size() == 1 && p2.freeTextsToAdd.size() == 1,
+            "Edited FreeText must allocate fresh ID for delete+add delta save");
+
+        brink::SaveRequest r2{};
+        r2.payload = std::move(p2);
+        brink::SaveResult sr2{};
+        CHECK_TRUE(eng.SaveWithAnnotations(r2, sr2) && sr2.success, "Second FreeText save");
+        eng.Close();
+    }
+
+    // 3. Corrupt / truncated PDF must fail cleanly without crashing
+    {
+        const fs::path corruptPdf = dir / "corrupt.pdf";
+        {
+            std::ofstream out(corruptPdf, std::ios::binary);
+            out << "%PDF-1.7\nGARBAGE_TRUNCATED_CONTENT_12345";
+        }
+        brink::MuPdfEngine eng;
+        std::string err;
+        CHECK_TRUE(!eng.Open(corruptPdf.wstring(), err), "Corrupt PDF should fail Open cleanly");
+        CHECK_TRUE(!eng.IsOpen() && eng.PageCount() == 0, "Engine should remain closed after failed open");
+    }
+
+    // 4. Zero-page valid PDF must open & close cleanly without crashing
+    {
+        const fs::path zeroPdf = dir / "zero_pages.pdf";
+        {
+            std::ofstream out(zeroPdf, std::ios::binary);
+            out << "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+                   "2 0 obj\n<< /Type /Pages /Count 0 /Kids [] >>\nendobj\n"
+                   "xref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n"
+                   "trailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n111\n%%EOF\n";
+        }
+        brink::MuPdfEngine eng;
+        std::string err;
+        const bool opened = eng.Open(zeroPdf.wstring(), err);
+        if (opened)
+        {
+            CHECK_TRUE(eng.PageCount() == 0, "Zero-page PDF should report 0 pages");
+            brink::PixelBuffer pb{};
+            CHECK_TRUE(!eng.RenderLowResPage(0, 256, pb), "RenderLowResPage(0) on 0-page PDF must return false");
+            std::vector<brink::SearchMatch> hits;
+            CHECK_TRUE(!eng.SearchPageText(0, "test", hits, false), "Search on 0-page PDF must return false");
+            eng.Close();
+        }
+    }
+
+    // 5. Prefilter search accuracy parity: multi-word, case-sensitive, case-insensitive, rare & common
+    {
+        const fs::path sPdf = dir / "search_parity.pdf";
+        CHECK_TRUE(GenerateSyntheticPdf(sPdf, 20), "Generate search_parity.pdf");
+        brink::MuPdfEngine eng;
+        std::string err;
+        CHECK_TRUE(eng.Open(sPdf.wstring(), err), "Open search_parity.pdf");
+        std::vector<brink::SearchMatch> m1, m2, m3, m4;
+        eng.SearchPageText(0, "quick brown fox", m1, false);
+        eng.SearchPageText(0, "QUICK BROWN", m2, true);
+        eng.SearchPageText(0, "Page 1 of 20", m3, true);
+        eng.SearchPageText(19, "Page 20 of 20", m4, true);
+        CHECK_TRUE(m1.size() == 36, "Expected 36 hits for 'quick brown fox' on page 0");
+        CHECK_TRUE(m2.empty(), "Expected 0 case-sensitive hits for 'QUICK BROWN'");
+        CHECK_TRUE(m3.size() == 1 && m4.size() == 1, "Expected exact title hits on page 0 and page 19");
+        eng.Close();
+    }
+
+    fs::remove_all(dir, ec);
+    std::cout << "PASS\n";
+    return true;
+}
+
+int RunMilestone6Tests()
+{
+    std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
+    if (TestMilestone6EdgeCases())
+    {
+        std::cout << "ALL MILESTONE 6 TESTS PASSED!\n";
+        return 0;
+    }
+    std::cerr << "ONE OR MORE MILESTONE 6 TESTS FAILED.\n";
+    return 1;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t* argv[])
@@ -1516,6 +1786,15 @@ int wmain(int argc, wchar_t* argv[])
     if (arg1 == L"--test-m5")
     {
         return RunMilestone5Tests();
+    }
+    if (arg1 == L"--test-m6")
+    {
+        return RunMilestone6Tests();
+    }
+    if (arg1 == L"--bench-m6")
+    {
+        std::filesystem::path p = (argc >= 3) ? std::filesystem::path(argv[2]) : std::filesystem::path(L"test_pdfs\\stress_500.pdf");
+        return RunMilestone6Bench(p);
     }
     if (arg1 == L"--generate")
     {

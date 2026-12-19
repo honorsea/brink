@@ -100,6 +100,7 @@ public:
     bool Redo();
 
     bool IsDirty() const;
+    bool HasAnyAnnotations() const noexcept { return m_totalCount.load(std::memory_order_acquire) > 0; }
     size_t TotalStrokeCount() const;
     size_t TotalMarkupCount() const;
     uint64_t Revision() const noexcept { return m_revision.load(std::memory_order_acquire); }
@@ -144,10 +145,12 @@ private:
     void RemoveShapeByIdLocked(uint32_t pageIndex, uint64_t id);
     void InsertStrokeLocked(const InkStroke& stroke);
     void InvalidateRedoAndSaveIndexLocked();
+    void UpdateTotalCountLocked() noexcept;
 
     mutable std::mutex m_mutex;
     std::atomic<uint64_t> m_nextId{ 1 };
     std::atomic<uint64_t> m_revision{ 1 };
+    std::atomic<size_t> m_totalCount{ 0 };
 
     std::unordered_map<uint32_t, std::vector<InkStroke>> m_pages;
     std::unordered_map<uint32_t, std::vector<HighlightAnnot>> m_highlights;
@@ -166,6 +169,7 @@ private:
     bool m_inEraseGesture = false;
     std::unordered_map<uint64_t, InkStroke> m_eraseTouchedOriginals;
     std::unordered_map<uint64_t, HighlightAnnot> m_eraseTouchedHighlights;
+    std::unordered_map<uint64_t, ShapeAnnot> m_eraseTouchedShapes;
     std::unordered_set<uint64_t> m_eraseCreatedIds;
 };
 

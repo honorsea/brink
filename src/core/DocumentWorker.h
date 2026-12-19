@@ -261,6 +261,8 @@ public:
         std::string valueUtf8,
         bool isToggle);
 
+    void RequestTrimCache(size_t maxBytes);
+
     void Shutdown();
 
 private:
@@ -277,7 +279,8 @@ private:
         PageOp,
         PageWidgets,
         SetWidgetValue,
-        DocProperties
+        DocProperties,
+        TrimCache
     };
 
     struct Job
@@ -317,6 +320,7 @@ private:
         std::string widgetValue;
         bool widgetIsToggle = false;
         PropertiesCallback propertiesCallback;
+        size_t trimMaxBytes = 0;
     };
 
     struct JobCompare
@@ -346,6 +350,7 @@ private:
     std::atomic<uint64_t> m_searchId{ 0 };
     std::atomic<uint32_t> m_visibleFirstPage{ 0 };
     std::atomic<uint32_t> m_visibleLastPage{ 0 };
+    uint64_t m_initialPage0RenderedDocId = 0;
 
     OpenCallback m_onOpen;
     LowResCallback m_onLowRes;

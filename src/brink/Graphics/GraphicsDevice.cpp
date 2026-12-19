@@ -186,15 +186,6 @@ bool GraphicsDevice::CreateDeviceResources()
     // Use pixel-aligned DIP coordinates scaled by DPI.
     m_d2dContext->SetUnitMode(D2D1_UNIT_MODE_DIPS);
 
-    hr = DWriteCreateFactory(
-        DWRITE_FACTORY_TYPE_SHARED,
-        __uuidof(IDWriteFactory),
-        reinterpret_cast<IUnknown**>(m_dwriteFactory.put()));
-    if (FAILED(hr))
-    {
-        return false;
-    }
-
     ++m_deviceGeneration;
     return true;
 }

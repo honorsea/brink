@@ -211,6 +211,185 @@ uint32_t AsciiLower(uint32_t cp) noexcept
     return (cp >= 'A' && cp <= 'Z') ? (cp + 32) : cp;
 }
 
+// Ultra-fast text prefilter device: streams Unicode codepoints directly from MuPDF text spans
+// without computing glyph quads, line clustering, or stext_page allocations. Aborts page parse
+// immediately via fz_cookie on first match; returns 0% false negatives by flagging ligatures.
+struct FastTextPrefilterDevice
+{
+    fz_device base;
+    const uint32_t* token;
+    size_t tokenLen;
+    bool matchCase;
+    fz_cookie* cookie;
+    bool matched;
+    std::vector<uint32_t>* ring; // sliding match state (small tail buffer)
+};
+
+void PrefilterFeedChar(FastTextPrefilterDevice* d, uint32_t cp)
+{
+    if (d->matched) return;
+    // Ligatures U+FB00..U+FB06 expand in stext; conservatively fall back to full stext page.
+    if (cp >= 0xFB00 && cp <= 0xFB06)
+    {
+        d->matched = true;
+        if (d->cookie) d->cookie->abort = 1;
+        return;
+    }
+    const uint32_t c = d->matchCase ? cp : AsciiLower(cp);
+    if (d->tokenLen == 1)
+    {
+        if (c == d->token[0])
+        {
+            d->matched = true;
+            if (d->cookie) d->cookie->abort = 1;
+        }
+        return;
+    }
+    auto& buf = *d->ring;
+    buf.push_back(c);
+    if (buf.size() >= d->tokenLen)
+    {
+        const size_t start = buf.size() - d->tokenLen;
+        if (std::memcmp(buf.data() + start, d->token, d->tokenLen * sizeof(uint32_t)) == 0)
+        {
+            d->matched = true;
+            if (d->cookie) d->cookie->abort = 1;
+            return;
+        }
+        // Compact periodically so memory stays O(tokenLen)
+        if (buf.size() > d->tokenLen * 8 + 64)
+        {
+            const size_t keep = d->tokenLen - 1;
+            std::memmove(buf.data(), buf.data() + (buf.size() - keep), keep * sizeof(uint32_t));
+            buf.resize(keep);
+        }
+    }
+}
+
+void PrefilterScanText(fz_context*, fz_device* dev, const fz_text* text)
+{
+    auto* d = reinterpret_cast<FastTextPrefilterDevice*>(dev);
+    if (d->matched || !text) return;
+    for (const fz_text_span* span = text->head; span != nullptr && !d->matched; span = span->next)
+    {
+        for (int i = 0; i < span->len && !d->matched; ++i)
+        {
+            const int ucs = span->items[i].ucs;
+            if (ucs > 0)
+            {
+                PrefilterFeedChar(d, static_cast<uint32_t>(ucs));
+            }
+        }
+    }
+}
+
+void PrefilterFillText(fz_context* ctx, fz_device* dev, const fz_text* text, fz_matrix, fz_colorspace*, const float*, float, fz_color_params)
+{
+    PrefilterScanText(ctx, dev, text);
+}
+
+void PrefilterStrokeText(fz_context* ctx, fz_device* dev, const fz_text* text, const fz_stroke_state*, fz_matrix, fz_colorspace*, const float*, float, fz_color_params)
+{
+    PrefilterScanText(ctx, dev, text);
+}
+
+void PrefilterClipText(fz_context* ctx, fz_device* dev, const fz_text* text, fz_matrix, fz_rect)
+{
+    PrefilterScanText(ctx, dev, text);
+}
+
+void PrefilterClipStrokeText(fz_context* ctx, fz_device* dev, const fz_text* text, const fz_stroke_state*, fz_matrix, fz_rect)
+{
+    PrefilterScanText(ctx, dev, text);
+}
+
+void PrefilterIgnoreText(fz_context* ctx, fz_device* dev, const fz_text* text, fz_matrix)
+{
+    PrefilterScanText(ctx, dev, text);
+}
+
+PageSize SanitizePageSize(float w, float h) noexcept
+{
+    if (!std::isfinite(w) || !std::isfinite(h)) return PageSize{};
+    return PageSize{
+        std::clamp(w, 1.0f, 32768.0f),
+        std::clamp(h, 1.0f, 32768.0f)
+    };
+}
+
+bool WalkPagesTreeFast(
+    fz_context* ctx,
+    pdf_obj* node,
+    bool hasMedia,
+    fz_rect inhMedia,
+    bool hasCrop,
+    fz_rect inhCrop,
+    int inhRotate,
+    int depth,
+    std::vector<PageSize>& outSizes,
+    std::vector<std::pair<float, float>>& outOrigins)
+{
+    if (!node || depth > 32) return false;
+    node = pdf_resolve_indirect(ctx, node);
+    if (!pdf_is_dict(ctx, node)) return false;
+
+    if (pdf_obj* mb = pdf_dict_get(ctx, node, PDF_NAME(MediaBox)))
+    {
+        inhMedia = pdf_to_rect(ctx, mb);
+        hasMedia = true;
+    }
+    if (pdf_obj* cb = pdf_dict_get(ctx, node, PDF_NAME(CropBox)))
+    {
+        inhCrop = pdf_to_rect(ctx, cb);
+        hasCrop = true;
+    }
+    if (pdf_obj* rot = pdf_dict_get(ctx, node, PDF_NAME(Rotate)))
+    {
+        inhRotate = pdf_to_int(ctx, rot);
+    }
+
+    pdf_obj* kids = pdf_dict_get(ctx, node, PDF_NAME(Kids));
+    if (kids && pdf_is_array(ctx, kids))
+    {
+        const int n = pdf_array_len(ctx, kids);
+        for (int i = 0; i < n; ++i)
+        {
+            if (!WalkPagesTreeFast(ctx, pdf_array_get(ctx, kids, i),
+                    hasMedia, inhMedia, hasCrop, inhCrop, inhRotate,
+                    depth + 1, outSizes, outOrigins))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Leaf /Page node
+    if (!hasMedia && !hasCrop) return false;
+    fz_rect box = hasMedia ? inhMedia : inhCrop;
+    if (hasCrop)
+    {
+        box = fz_intersect_rect(box, inhCrop);
+    }
+    if (fz_is_empty_rect(box) || fz_is_infinite_rect(box)) return false;
+
+    // Account for /UserUnit if present (rare)
+    float userUnit = 1.0f;
+    if (pdf_obj* uu = pdf_dict_get(ctx, node, PDF_NAME(UserUnit)))
+    {
+        const float v = pdf_to_real(ctx, uu);
+        if (v > 0.0f && std::isfinite(v)) userUnit = v;
+    }
+    const float wRaw = (box.x1 - box.x0) * userUnit;
+    const float hRaw = (box.y1 - box.y0) * userUnit;
+    const int normRot = ((inhRotate % 360) + 360) % 360;
+    const bool swapped = (normRot == 90 || normRot == 270);
+    const PageSize ps = SanitizePageSize(swapped ? hRaw : wRaw, swapped ? wRaw : hRaw);
+    outSizes.push_back(ps);
+    outOrigins.emplace_back(0.0f, 0.0f);
+    return true;
+}
+
 std::vector<uint32_t> DecodeUtf8Lower(const std::string& s)
 {
     std::vector<uint32_t> out;
@@ -518,41 +697,81 @@ bool MuPdfEngine::OpenInternal(const std::wstring& filePath, bool preserveSessio
         m_pageOrigins.clear();
         m_pageOrigins.reserve(static_cast<size_t>(count));
 
-        // Fast page bounds scan. For huge PDFs, MuPDF caches page tree refs cleanly.
-        for (int i = 0; i < count; ++i)
+        // Fast page bounds scan: single recursive /Pages tree DFS with inherited boxes/rotate
+        // (zero fz_load_page, zero per-page tree lookup or setjmp!). Falls back if tree is irregular.
+        pdf_document* pdfDoc = pdf_specifics(m_ctx, m_doc);
+        bool fastWalkOk = false;
+        if (pdfDoc && count > 0)
         {
-            PageSize ps{};
-            float ox = 0.0f;
-            float oy = 0.0f;
-            fz_page* page = nullptr;
-            fz_try(m_ctx)
+            pdf_obj* trailer = pdf_trailer(m_ctx, pdfDoc);
+            pdf_obj* root = trailer ? pdf_dict_get(m_ctx, trailer, PDF_NAME(Root)) : nullptr;
+            pdf_obj* pages = root ? pdf_dict_get(m_ctx, root, PDF_NAME(Pages)) : nullptr;
+            if (pages && WalkPagesTreeFast(m_ctx, pages, false, fz_empty_rect, false, fz_empty_rect, 0, 0, m_pageSizes, m_pageOrigins) &&
+                static_cast<int>(m_pageSizes.size()) == count)
             {
-                page = fz_load_page(m_ctx, m_doc, i);
-                fz_rect bounds = fz_bound_page(m_ctx, page);
-                ox = bounds.x0;
-                oy = bounds.y0;
-                ps.widthPt = std::max(1.0f, bounds.x1 - bounds.x0);
-                ps.heightPt = std::max(1.0f, bounds.y1 - bounds.y0);
+                fastWalkOk = true;
             }
-            fz_always(m_ctx)
+            else
             {
-                if (page)
-                {
-                    fz_drop_page(m_ctx, page);
-                }
+                m_pageSizes.clear();
+                m_pageOrigins.clear();
             }
-            fz_catch(m_ctx)
-            {
-                // Fallback to US Letter if an individual page dict is corrupt.
-                ps = PageSize{};
-                ox = 0.0f;
-                oy = 0.0f;
-            }
-            m_pageSizes.push_back(ps);
-            m_pageOrigins.emplace_back(ox, oy);
         }
 
-        pdf_document* pdfDoc = pdf_specifics(m_ctx, m_doc);
+        if (!fastWalkOk)
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                PageSize ps{};
+                float ox = 0.0f;
+                float oy = 0.0f;
+                fz_page* page = nullptr;
+                fz_try(m_ctx)
+                {
+                    fz_rect bounds{};
+                    if (pdfDoc)
+                    {
+                        pdf_obj* pageObj = pdf_lookup_page_obj(m_ctx, pdfDoc, i);
+                        if (pageObj)
+                        {
+                            fz_matrix pageCtm{};
+                            pdf_page_obj_transform(m_ctx, pageObj, &bounds, &pageCtm);
+                            bounds = fz_transform_rect(bounds, pageCtm);
+                        }
+                        else
+                        {
+                            page = fz_load_page(m_ctx, m_doc, i);
+                            bounds = fz_bound_page(m_ctx, page);
+                        }
+                    }
+                    else
+                    {
+                        page = fz_load_page(m_ctx, m_doc, i);
+                        bounds = fz_bound_page(m_ctx, page);
+                    }
+                    ox = std::isfinite(bounds.x0) ? bounds.x0 : 0.0f;
+                    oy = std::isfinite(bounds.y0) ? bounds.y0 : 0.0f;
+                    ps = SanitizePageSize(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+                }
+                fz_always(m_ctx)
+                {
+                    if (page)
+                    {
+                        fz_drop_page(m_ctx, page);
+                    }
+                }
+                fz_catch(m_ctx)
+                {
+                    // Fallback to US Letter if an individual page dict is corrupt.
+                    ps = PageSize{};
+                    ox = 0.0f;
+                    oy = 0.0f;
+                }
+                m_pageSizes.push_back(ps);
+                m_pageOrigins.emplace_back(ox, oy);
+            }
+        }
+
         m_hasDigitalSignatures = DetectDigitalSignatures(pdfDoc);
         m_filePath = filePath;
         ok = true;
@@ -731,6 +950,14 @@ bool MuPdfEngine::RenderTile(
         return false;
     }
 
+    // Zero-copy rasterization: allocate outPixels.bgra once and have MuPDF render directly into it.
+    outPixels.width = widthPx;
+    outPixels.height = heightPx;
+    outPixels.stride = widthPx * 4u;
+    const size_t totalBytes = static_cast<size_t>(outPixels.stride) * heightPx;
+    outPixels.bgra.resize(totalBytes);
+    std::memset(outPixels.bgra.data(), 0xFF, totalBytes);
+
     fz_pixmap* pix = nullptr;
     fz_device* dev = nullptr;
     bool ok = false;
@@ -744,22 +971,14 @@ bool MuPdfEngine::RenderTile(
             originYPx + static_cast<int>(heightPx)
         };
 
-        // Render directly into BGR + Alpha (BGRA8) with opaque white page background.
-        pix = fz_new_pixmap_with_bbox(m_ctx, fz_device_bgr(m_ctx), bbox, nullptr, 1);
-        fz_clear_pixmap_with_value(m_ctx, pix, 0xFF);
+        // Render directly into BGR + Alpha (BGRA8) buffer owned by outPixels (zero extra alloc/memcpy).
+        pix = fz_new_pixmap_with_bbox_and_data(m_ctx, fz_device_bgr(m_ctx), bbox, nullptr, 1, outPixels.bgra.data());
 
         fz_matrix ctm = fz_scale(scale, scale);
         dev = fz_new_draw_device(m_ctx, fz_identity, pix);
         fz_rect scissor = fz_rect_from_irect(bbox);
         fz_run_display_list(m_ctx, list, dev, ctm, scissor, nullptr);
         fz_close_device(m_ctx, dev);
-
-        outPixels.width = static_cast<uint32_t>(pix->w);
-        outPixels.height = static_cast<uint32_t>(pix->h);
-        outPixels.stride = static_cast<uint32_t>(pix->stride);
-        const size_t totalBytes = static_cast<size_t>(outPixels.stride) * outPixels.height;
-        outPixels.bgra.resize(totalBytes);
-        std::memcpy(outPixels.bgra.data(), pix->samples, totalBytes);
         ok = true;
     }
     fz_always(m_ctx)
@@ -819,6 +1038,13 @@ const PageTextData* MuPdfEngine::GetOrCreateTextPage(uint32_t pageIndex)
     PageTextData extracted{};
     extracted.pageIndex = pageIndex;
 
+    // Reuse cached display list when already parsed to avoid re-reading page content streams.
+    fz_display_list* cachedList = nullptr;
+    if (auto dlIt = m_lruMap.find(pageIndex); dlIt != m_lruMap.end())
+    {
+        cachedList = dlIt->second->list;
+    }
+
     fz_page* page = nullptr;
     fz_stext_page* stext = nullptr;
     fz_device* dev = nullptr;
@@ -826,18 +1052,29 @@ const PageTextData* MuPdfEngine::GetOrCreateTextPage(uint32_t pageIndex)
 
     fz_try(m_ctx)
     {
-        page = fz_load_page(m_ctx, m_doc, static_cast<int>(pageIndex));
-        fz_rect bounds = fz_bound_page(m_ctx, page);
-        const float ox = bounds.x0;
-        const float oy = bounds.y0;
-        fz_rect normBounds{ 0.0f, 0.0f, std::max(1.0f, bounds.x1 - ox), std::max(1.0f, bounds.y1 - oy) };
-        stext = fz_new_stext_page(m_ctx, normBounds);
-
         fz_stext_options opts{};
         opts.flags = FZ_STEXT_PRESERVE_WHITESPACE;
-        dev = fz_new_stext_device(m_ctx, stext, &opts);
-        fz_run_page(m_ctx, page, dev, fz_translate(-ox, -oy), nullptr);
-        fz_close_device(m_ctx, dev);
+        if (cachedList)
+        {
+            const PageSize& ps = m_pageSizes[pageIndex];
+            fz_rect normBounds{ 0.0f, 0.0f, std::max(1.0f, ps.widthPt), std::max(1.0f, ps.heightPt) };
+            stext = fz_new_stext_page(m_ctx, normBounds);
+            dev = fz_new_stext_device(m_ctx, stext, &opts);
+            fz_run_display_list(m_ctx, cachedList, dev, fz_identity, normBounds, nullptr);
+            fz_close_device(m_ctx, dev);
+        }
+        else
+        {
+            page = fz_load_page(m_ctx, m_doc, static_cast<int>(pageIndex));
+            fz_rect bounds = fz_bound_page(m_ctx, page);
+            const float ox = bounds.x0;
+            const float oy = bounds.y0;
+            fz_rect normBounds{ 0.0f, 0.0f, std::max(1.0f, bounds.x1 - ox), std::max(1.0f, bounds.y1 - oy) };
+            stext = fz_new_stext_page(m_ctx, normBounds);
+            dev = fz_new_stext_device(m_ctx, stext, &opts);
+            fz_run_page(m_ctx, page, dev, fz_translate(-ox, -oy), nullptr);
+            fz_close_device(m_ctx, dev);
+        }
         ok = true;
     }
     fz_always(m_ctx)
@@ -966,6 +1203,90 @@ bool MuPdfEngine::SearchPageText(
         return false;
     }
 
+    // Fast path: if page text is not already cached in LRU, run a zero-quad streaming prefilter
+    // over the page's text spans to skip non-matching pages without allocating fz_stext_page.
+    if (m_textLruMap.find(pageIndex) == m_textLruMap.end() && m_ctx && m_doc)
+    {
+        // Pick the longest contiguous non-whitespace token in needle as a 0%-false-negative filter.
+        size_t bestOff = 0, bestLen = 0;
+        size_t curOff = 0, curLen = 0;
+        for (size_t idx = 0; idx < needle.size(); ++idx)
+        {
+            const uint32_t cp = needle[idx];
+            if (cp > 32 && cp != 0xA0)
+            {
+                if (curLen == 0) curOff = idx;
+                ++curLen;
+                if (curLen > bestLen) { bestOff = curOff; bestLen = curLen; }
+            }
+            else
+            {
+                curLen = 0;
+            }
+        }
+
+        if (bestLen > 0)
+        {
+            std::vector<uint32_t> ring;
+            ring.reserve(bestLen * 8 + 64);
+            fz_cookie cookie{};
+            bool matched = false;
+            fz_display_list* cachedDl = nullptr;
+            if (auto dlIt = m_lruMap.find(pageIndex); dlIt != m_lruMap.end())
+            {
+                cachedDl = dlIt->second->list;
+            }
+
+            fz_page* page = nullptr;
+            fz_device* dev = nullptr;
+            fz_try(m_ctx)
+            {
+                auto* pre = reinterpret_cast<FastTextPrefilterDevice*>(
+                    fz_new_device_of_size(m_ctx, static_cast<int>(sizeof(FastTextPrefilterDevice))));
+                dev = &pre->base;
+                dev->hints = FZ_DONT_DECODE_IMAGES | FZ_NO_CACHE | FZ_NO_TILING;
+                dev->fill_text = PrefilterFillText;
+                dev->stroke_text = PrefilterStrokeText;
+                dev->clip_text = PrefilterClipText;
+                dev->clip_stroke_text = PrefilterClipStrokeText;
+                dev->ignore_text = PrefilterIgnoreText;
+                pre->token = needle.data() + bestOff;
+                pre->tokenLen = bestLen;
+                pre->matchCase = matchCase;
+                pre->cookie = &cookie;
+                pre->matched = false;
+                pre->ring = &ring;
+
+                if (cachedDl)
+                {
+                    fz_run_display_list(m_ctx, cachedDl, dev, fz_identity, fz_infinite_rect, &cookie);
+                }
+                else
+                {
+                    page = fz_load_page(m_ctx, m_doc, static_cast<int>(pageIndex));
+                    fz_run_page_contents(m_ctx, page, dev, fz_identity, &cookie);
+                }
+                fz_close_device(m_ctx, dev);
+                matched = pre->matched;
+            }
+            fz_always(m_ctx)
+            {
+                if (dev) fz_drop_device(m_ctx, dev);
+                if (page) fz_drop_page(m_ctx, page);
+            }
+            fz_catch(m_ctx)
+            {
+                // On any parse exception (or abort), fall through to standard stext path if matched.
+                matched = true;
+            }
+
+            if (!matched)
+            {
+                return true;
+            }
+        }
+    }
+
     const PageTextData* data = GetOrCreateTextPage(pageIndex);
     if (!data || data->chars.size() < needle.size())
     {
@@ -973,20 +1294,22 @@ bool MuPdfEngine::SearchPageText(
     }
 
     const size_t nChars = data->chars.size();
-    std::vector<uint32_t> hay;
-    hay.reserve(nChars);
-    for (const auto& c : data->chars)
-    {
-        hay.push_back(matchCase ? c.codepoint : AsciiLower(c.codepoint));
-    }
-
     const size_t nLen = needle.size();
+    const uint32_t firstNeedle = needle[0];
+    const auto* chars = data->chars.data();
     for (size_t i = 0; i + nLen <= nChars; )
     {
-        bool match = true;
-        for (size_t k = 0; k < nLen; ++k)
+        const uint32_t c0 = matchCase ? chars[i].codepoint : AsciiLower(chars[i].codepoint);
+        if (c0 != firstNeedle)
         {
-            if (hay[i + k] != needle[k])
+            ++i;
+            continue;
+        }
+        bool match = true;
+        for (size_t k = 1; k < nLen; ++k)
+        {
+            const uint32_t ck = matchCase ? chars[i + k].codepoint : AsciiLower(chars[i + k].codepoint);
+            if (ck != needle[k])
             {
                 match = false;
                 break;
@@ -1374,11 +1697,12 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
                     }
                 }
 
-                // Compute page coordinate transform once if we have Highlight, FreeText, or StickyNote.
+                // Compute page coordinate transform once if we have Highlight, FreeText, StickyNote, or Shapes.
                 const bool hasOtherAnnots =
                     highlightsByPage.find(pageIndex) != highlightsByPage.end() ||
                     freeTextsByPage.find(pageIndex) != freeTextsByPage.end() ||
-                    notesByPage.find(pageIndex) != notesByPage.end();
+                    notesByPage.find(pageIndex) != notesByPage.end() ||
+                    shapesByPage.find(pageIndex) != shapesByPage.end();
 
                 if (hasOtherAnnots)
                 {
@@ -1717,12 +2041,6 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
                     auto shIt = shapesByPage.find(pageIndex);
                     if (shIt != shapesByPage.end())
                     {
-                        fz_rect fitzBounds = pdf_bound_page(m_ctx, pdfPage, FZ_CROP_BOX);
-                        fz_rect pageBox{};
-                        fz_matrix pageCtm = fz_identity;
-                        pdf_page_transform(m_ctx, pdfPage, &pageBox, &pageCtm);
-                        const fz_matrix fitzToPdf = fz_invert_matrix(pageCtm);
-
                         for (const ShapeAnnot* shPtr : shIt->second)
                         {
                             const ShapeAnnot& sh = *shPtr;
@@ -2205,6 +2523,7 @@ void MuPdfEngine::RefreshPageMetrics()
     m_pageOrigins.clear();
     m_pageOrigins.reserve(static_cast<size_t>(count));
 
+    pdf_document* pdfDoc = pdf_specifics(m_ctx, m_doc);
     for (int i = 0; i < count; ++i)
     {
         PageSize ps{};
@@ -2213,12 +2532,30 @@ void MuPdfEngine::RefreshPageMetrics()
         fz_page* page = nullptr;
         fz_try(m_ctx)
         {
-            page = fz_load_page(m_ctx, m_doc, i);
-            fz_rect bounds = fz_bound_page(m_ctx, page);
-            ox = bounds.x0;
-            oy = bounds.y0;
-            ps.widthPt = std::max(1.0f, bounds.x1 - bounds.x0);
-            ps.heightPt = std::max(1.0f, bounds.y1 - bounds.y0);
+            fz_rect bounds{};
+            if (pdfDoc)
+            {
+                pdf_obj* pageObj = pdf_lookup_page_obj(m_ctx, pdfDoc, i);
+                if (pageObj)
+                {
+                    fz_matrix pageCtm{};
+                    pdf_page_obj_transform(m_ctx, pageObj, &bounds, &pageCtm);
+                    bounds = fz_transform_rect(bounds, pageCtm);
+                }
+                else
+                {
+                    page = fz_load_page(m_ctx, m_doc, i);
+                    bounds = fz_bound_page(m_ctx, page);
+                }
+            }
+            else
+            {
+                page = fz_load_page(m_ctx, m_doc, i);
+                bounds = fz_bound_page(m_ctx, page);
+            }
+            ox = std::isfinite(bounds.x0) ? bounds.x0 : 0.0f;
+            oy = std::isfinite(bounds.y0) ? bounds.y0 : 0.0f;
+            ps = SanitizePageSize(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
         }
         fz_always(m_ctx)
         {
@@ -2676,6 +3013,32 @@ bool MuPdfEngine::DuplicatePages(const std::vector<uint32_t>& pageIndices, std::
         {
             const int srcIdx = static_cast<int>(*it);
             pdf_graft_mapped_page(m_ctx, map, srcIdx + 1, pdfDoc, srcIdx);
+            // Rename copied brink /NM annotations on the duplicate page so m_hiddenAnnotNames
+            // does not suppress them while the original page's live annotations remain editable.
+            if (!m_hiddenAnnotNames.empty())
+            {
+                pdf_obj* dupPageObj = pdf_lookup_page_obj(m_ctx, pdfDoc, srcIdx + 1);
+                pdf_obj* annots = dupPageObj ? pdf_dict_get(m_ctx, dupPageObj, PDF_NAME(Annots)) : nullptr;
+                if (annots && pdf_is_array(m_ctx, annots))
+                {
+                    const int nAnn = pdf_array_len(m_ctx, annots);
+                    for (int ai = 0; ai < nAnn; ++ai)
+                    {
+                        pdf_obj* aObj = pdf_array_get(m_ctx, annots, ai);
+                        pdf_obj* nmObj = aObj ? pdf_dict_get(m_ctx, aObj, PDF_NAME(NM)) : nullptr;
+                        if (nmObj && pdf_is_string(m_ctx, nmObj))
+                        {
+                            const char* nm = pdf_to_text_string(m_ctx, nmObj);
+                            if (nm && std::strncmp(nm, "brink-", 6) == 0)
+                            {
+                                char renamed[96]{};
+                                std::snprintf(renamed, sizeof(renamed), "%s-dup%d-%d", nm, srcIdx + 1, ai);
+                                pdf_dict_put_text_string(m_ctx, aObj, PDF_NAME(NM), renamed);
+                            }
+                        }
+                    }
+                }
+            }
         }
         ok = true;
     }

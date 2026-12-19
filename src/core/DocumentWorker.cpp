@@ -347,6 +347,22 @@ void DocumentWorker::RequestSetWidgetValue(
     m_cv.notify_one();
 }
 
+void DocumentWorker::RequestTrimCache(size_t maxBytes)
+{
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop) return;
+        Job job{};
+        job.priority = RenderPriority::Search;
+        job.sequence = m_nextSequence++;
+        job.kind = JobKind::TrimCache;
+        job.docId = m_activeDocId.load(std::memory_order_acquire);
+        job.trimMaxBytes = maxBytes;
+        m_queue.push(std::move(job));
+    }
+    m_cv.notify_one();
+}
+
 void DocumentWorker::Shutdown()
 {
     {
@@ -430,8 +446,9 @@ void DocumentWorker::WorkerLoop()
                 LowResResult page1{};
                 page1.docId = job.docId;
                 page1.pageIndex = 0;
-                if (m_engine->RenderLowResPage(0, 512, page1.pixels) && onLowRes)
+                if (m_engine->RenderLowResPage(0, 384, page1.pixels) && onLowRes)
                 {
+                    m_initialPage0RenderedDocId = job.docId;
                     onLowRes(std::move(page1));
                 }
             }
@@ -447,6 +464,12 @@ void DocumentWorker::WorkerLoop()
         }
         else if (job.kind == JobKind::LowRes)
         {
+            // Avoid duplicate Page 0 low-res render immediately after Open() already pushed it.
+            if (job.pageIndex == 0 && m_initialPage0RenderedDocId == job.docId)
+            {
+                m_initialPage0RenderedDocId = 0;
+                continue;
+            }
             const uint32_t visFirst = m_visibleFirstPage.load(std::memory_order_acquire);
             const uint32_t visLast = m_visibleLastPage.load(std::memory_order_acquire);
             const uint32_t keepStart = (visFirst >= 3) ? (visFirst - 3) : 0;
@@ -686,6 +709,10 @@ void DocumentWorker::WorkerLoop()
             {
                 job.propertiesCallback(job.docId, std::move(props));
             }
+        }
+        else if (job.kind == JobKind::TrimCache)
+        {
+            m_engine->TrimDisplayListCache(job.trimMaxBytes);
         }
     }
 }

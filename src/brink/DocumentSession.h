@@ -42,6 +42,7 @@ struct DocumentSession
     bool hasDigitalSignatures = false;
     bool hasStructuralOrFormEdits = false;
     bool saveInProgress = false;
+    bool closeAfterSave = false;
     std::wstring transientStatusSuffix;
 
     std::unique_ptr<DocumentWorker> worker;

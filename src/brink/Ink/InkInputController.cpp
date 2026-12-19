@@ -566,10 +566,14 @@ bool InkInputController::HandleUiPointerPressed(
         settings = m_settings;
     }
 
-    if (!settings.drawWithTouchOrMouse ||
+    // Automatic palm rejection: Touch only draws when "Draw with finger" is explicitly enabled.
+    // Mouse draws directly whenever Pen/Freehand Highlighter/Eraser is the active markup tool.
+    const bool isTouch = (deviceType == winrt::Microsoft::UI::Input::PointerDeviceType::Touch);
+    if ((isTouch && !settings.drawWithTouchOrMouse) ||
         settings.activeTool == InkTool::Pan ||
         settings.activeTool == InkTool::TextBox ||
         settings.activeTool == InkTool::StickyNote ||
+        settings.activeTool == InkTool::Shape ||
         (settings.activeTool == InkTool::Highlighter &&
          settings.highlighterMode == HighlighterMode::SmartText))
     {

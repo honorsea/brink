@@ -181,18 +181,6 @@ namespace winrt::brink::implementation
         void OnToolSelected(
             winrt::Windows::Foundation::IInspectable const& sender,
             winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnColorSwatchClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnWidthPresetClicked(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnSmartHighlightToggled(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
-        void OnPressureToggled(
-            winrt::Windows::Foundation::IInspectable const& sender,
-            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
         void OnTouchDrawToggled(
             winrt::Windows::Foundation::IInspectable const& sender,
             winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
@@ -424,6 +412,8 @@ namespace winrt::brink::implementation
         bool m_verticalTabs = false;
         std::vector<std::wstring> m_closedTabPaths;
         void SetBarMode(BarMode mode);
+        void AnimateElementEntrance(winrt::Microsoft::UI::Xaml::UIElement const& el, float fromX, float fromY, int durationMs);
+        void RefreshDocumentActionStates();
         void ApplyThemeAndChromeColors();
         void ApplyVerticalTabsMode(bool enabled, bool openPanel = true);
         void RefreshVerticalTabsList();
@@ -539,8 +529,17 @@ namespace winrt::brink::implementation
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_organizerSelText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_organizerSignedText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::GridView m_organizerGrid{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_orgMoveLeftBtn{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_orgMoveRightBtn{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_orgRotCcwBtn{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_orgRotCwBtn{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_orgDeleteBtn{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Button m_orgExtractBtn{ nullptr };
         std::unordered_map<uint32_t, winrt::Microsoft::UI::Xaml::Controls::Image> m_organizerImages;
-        std::vector<uint32_t> m_organizerPageOrder; // Track order across GridView drag reorder
+        std::unordered_map<uint64_t, winrt::brink::MainWindow> m_pendingTearOutWindows;
+        winrt::Microsoft::UI::Xaml::Controls::Flyout m_activeToolFlyout{ nullptr };
+        winrt::event_token m_shareDataRequestedToken{};
+        void UpdateOrganizerActionButtons();
 
         // Milestone 4: Lazy AcroForm inspection & floating inline editor
         void EnsureFormFieldsForVisiblePages();

@@ -14,6 +14,29 @@
           DragOver="OnRootDragOver"
           Drop="OnRootDrop"
           KeyDown="OnRootKeyDown">
+        <Grid.Resources>
+            <Style x:Key="ModeToolbarToggleButtonStyle" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Foreground" Value="White" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="4" />
+            </Style>
+
+            <Style x:Key="ModeToolbarButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Foreground" Value="White" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="CornerRadius" Value="4" />
+            </Style>
+
+            <Style x:Key="ModePillButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Background" Value="White" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="CornerRadius" Value="14" />
+            </Style>
+        </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition x:Name="TitleBarRow" Height="38" />
             <RowDefinition x:Name="ToolbarRow" Height="42" />
@@ -60,6 +83,12 @@
             BorderThickness="0,0,0,1"
             Background="{ThemeResource LayerFillColorDefaultBrush}"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+            <Border.Resources>
+                <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
+                <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="Transparent" />
+                <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="Transparent" />
+                <SolidColorBrush x:Key="ToggleButtonBorderBrushDisabled" Color="Transparent" />
+            </Border.Resources>
             <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -168,9 +197,15 @@
                                     <MenuFlyoutItem Text="200%" Tag="2.0" Click="OnZoomPresetClicked" />
                                     <MenuFlyoutItem Text="300%" Tag="3.0" Click="OnZoomPresetClicked" />
                                     <MenuFlyoutSeparator />
-                                    <MenuFlyoutItem Text="Fit to width" Click="OnFitWidthClicked" />
-                                    <MenuFlyoutItem Text="Fit to page" Click="OnFitPageClicked" />
-                                    <MenuFlyoutItem Text="Actual size" Tag="1.0" Click="OnZoomPresetClicked" />
+                                    <MenuFlyoutItem Text="Fit to width" Click="OnFitWidthClicked">
+                                        <MenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE9A6;" /></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="Fit to page" Click="OnFitPageClicked">
+                                        <MenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE740;" /></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="Actual size" Tag="1.0" Click="OnZoomPresetClicked">
+                                        <MenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8A5;" /></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
                                 </MenuFlyout>
                             </Button.Flyout>
                         </Button>
@@ -198,18 +233,18 @@
                             <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8A9;" FontSize="14" />
                             <Button.Flyout>
                                 <MenuFlyout Placement="Bottom">
-                                    <MenuFlyoutItem x:Name="LayoutContinuousItem" Text="Continuous scroll" Click="OnLayoutContinuousClicked">
-                                        <MenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8FD;" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem x:Name="LayoutSingleItem" Text="Single page fit" Click="OnLayoutSinglePageClicked">
-                                        <MenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8A5;" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem x:Name="LayoutTwoPageItem" Text="Two page spread" Click="OnLayoutTwoPageClicked">
-                                        <MenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE736;" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
+                                    <ToggleMenuFlyoutItem x:Name="LayoutContinuousItem" Text="Continuous scroll" IsChecked="True" Click="OnLayoutContinuousClicked">
+                                        <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8FD;" /></ToggleMenuFlyoutItem.Icon>
+                                    </ToggleMenuFlyoutItem>
+                                    <ToggleMenuFlyoutItem x:Name="LayoutSingleItem" Text="Single page fit" Click="OnLayoutSinglePageClicked">
+                                        <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8A5;" /></ToggleMenuFlyoutItem.Icon>
+                                    </ToggleMenuFlyoutItem>
+                                    <ToggleMenuFlyoutItem x:Name="LayoutTwoPageItem" Text="Two page spread" Click="OnLayoutTwoPageClicked">
+                                        <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE736;" /></ToggleMenuFlyoutItem.Icon>
+                                    </ToggleMenuFlyoutItem>
                                     <ToggleMenuFlyoutItem x:Name="CoverOffsetItem" Text="Separate cover page" IsChecked="True" Click="OnCoverOffsetToggled" />
                                     <MenuFlyoutSeparator />
-                                    <MenuFlyoutItem Text="Fit to width (Ctrl+0)" Click="OnFitWidthClicked">
+                                    <MenuFlyoutItem Text="Fit to width" Click="OnFitWidthClicked">
                                         <MenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE9A6;" /></MenuFlyoutItem.Icon>
                                     </MenuFlyoutItem>
                                     <MenuFlyoutItem Text="Fit to page" Click="OnFitPageClicked">
@@ -349,34 +384,46 @@
                                         <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
                                         <StackPanel Spacing="2">
-                                            <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0" Padding="6,6" Click="OnOpenClicked">
-                                                <StackPanel Orientation="Horizontal" Spacing="10">
-                                                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8E5;" FontSize="13" />
-                                                    <TextBlock Text="Open PDF  (Ctrl+O)" FontSize="12" />
-                                                </StackPanel>
+                                            <Button x:Name="OptionsOpenBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="8,6" Click="OnOpenClicked">
+                                                <Grid>
+                                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8E5;" FontSize="13" />
+                                                        <TextBlock Text="Open PDF" FontSize="12" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="Ctrl+O" FontSize="11" Opacity="0.55" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                </Grid>
                                             </Button>
-                                            <Button x:Name="OptionsSaveBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0" Padding="6,6" Click="OnSaveClicked">
-                                                <StackPanel Orientation="Horizontal" Spacing="10">
-                                                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE74E;" FontSize="13" />
-                                                    <TextBlock Text="Save  (Ctrl+S)" FontSize="12" />
-                                                </StackPanel>
+                                            <Button x:Name="OptionsSaveBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="8,6" Click="OnSaveClicked">
+                                                <Grid>
+                                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE74E;" FontSize="13" />
+                                                        <TextBlock Text="Save" FontSize="12" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="Ctrl+S" FontSize="11" Opacity="0.55" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                </Grid>
                                             </Button>
-                                            <Button x:Name="OptionsSaveAsBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0" Padding="6,6" Click="OnSaveAsClicked">
-                                                <StackPanel Orientation="Horizontal" Spacing="10">
-                                                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE792;" FontSize="13" />
-                                                    <TextBlock Text="Save As…" FontSize="12" />
-                                                </StackPanel>
+                                            <Button x:Name="OptionsSaveAsBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="8,6" Click="OnSaveAsClicked">
+                                                <Grid>
+                                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE792;" FontSize="13" />
+                                                        <TextBlock Text="Save As…" FontSize="12" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="Ctrl+Shift+S" FontSize="11" Opacity="0.55" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                </Grid>
                                             </Button>
-                                            <Button x:Name="OptionsPrintBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0" Padding="6,6" Click="OnPrintClicked">
-                                                <StackPanel Orientation="Horizontal" Spacing="10">
-                                                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE749;" FontSize="13" />
-                                                    <TextBlock Text="Print  (Ctrl+P)" FontSize="12" />
-                                                </StackPanel>
+                                            <Button x:Name="OptionsPrintBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="8,6" Click="OnPrintClicked">
+                                                <Grid>
+                                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE749;" FontSize="13" />
+                                                        <TextBlock Text="Print" FontSize="12" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="Ctrl+P" FontSize="11" Opacity="0.55" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                                </Grid>
                                             </Button>
-                                            <Button x:Name="OptionsPropsBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0" Padding="6,6" Click="OnDocumentPropertiesClicked">
+                                            <Button x:Name="OptionsPropsBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="8,6" Click="OnDocumentPropertiesClicked">
                                                 <StackPanel Orientation="Horizontal" Spacing="10">
                                                     <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE946;" FontSize="13" />
-                                                    <TextBlock Text="Document properties" FontSize="12" />
+                                                    <TextBlock Text="Document properties" FontSize="12" VerticalAlignment="Center" />
                                                 </StackPanel>
                                             </Button>
                                         </StackPanel>
@@ -389,6 +436,34 @@
 
                 <!-- MODE B: Markup / Ink Mode (Unified Plum Surface) -->
                 <Grid x:Name="MarkupBarPanel" Grid.Column="1" VerticalAlignment="Center" Visibility="Collapsed">
+                    <Grid.Resources>
+                        <SolidColorBrush x:Key="ToggleButtonBackground" Color="Transparent" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="#24FFFFFF" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="#34FFFFFF" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#3CFFFFFF" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#4AFFFFFF" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#30FFFFFF" />
+                        <SolidColorBrush x:Key="ToggleButtonForeground" Color="White" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundPointerOver" Color="White" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundPressed" Color="White" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="White" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="White" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="White" />
+                        <SolidColorBrush x:Key="ToggleButtonBorderBrush" Color="Transparent" />
+                        <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="#28FFFFFF" />
+                        <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="#70FFFFFF" />
+                        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="#88FFFFFF" />
+                        <SolidColorBrush x:Key="ButtonBackground" Color="Transparent" />
+                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#24FFFFFF" />
+                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#34FFFFFF" />
+                        <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
+                        <SolidColorBrush x:Key="ButtonForeground" Color="White" />
+                        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White" />
+                        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="White" />
+                        <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#66FFFFFF" />
+                        <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
+                        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
+                    </Grid.Resources>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -397,10 +472,10 @@
                     <StackPanel Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="3">
                         <ToggleButton
                             x:Name="PanToolButton"
+                            Style="{StaticResource ModeToolbarToggleButtonStyle}"
                             Height="30"
                             Width="32"
                             Padding="0"
-                            Foreground="White"
                             ToolTipService.ToolTip="Select &amp; Pan (Esc)"
                             Click="OnToolSelected">
                             <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7C2;" FontSize="13" Foreground="White" />
@@ -410,6 +485,7 @@
                         <StackPanel Orientation="Horizontal" Spacing="0">
                             <ToggleButton
                                 x:Name="PenToolButton"
+                                Style="{StaticResource ModeToolbarToggleButtonStyle}"
                                 Height="30"
                                 Width="32"
                                 Padding="0"
@@ -417,20 +493,18 @@
                                 ToolTipService.ToolTip="Pen (P)"
                                 Click="OnToolSelected">
                                 <Canvas Width="18" Height="18">
-                                    <Path x:Name="PenNibFillPath" Fill="#1A1A1F" Stroke="White" StrokeThickness="1"
+                                    <Path x:Name="PenNibFillPath" Fill="#1A1A1F" Stroke="White" StrokeThickness="1.1"
                                           Data="M 6,2 L 12,2 L 14,10 L 9,17 L 4,10 Z" />
                                     <Line X1="9" Y1="17" X2="9" Y2="11" Stroke="White" StrokeThickness="0.9" />
                                 </Canvas>
                             </ToggleButton>
                             <Button
                                 x:Name="PenChevronButton"
+                                Style="{StaticResource ModeToolbarButtonStyle}"
                                 Height="30"
                                 Width="18"
                                 Padding="0"
                                 CornerRadius="0,4,4,0"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                Foreground="White"
                                 ToolTipService.ToolTip="Pen options"
                                 Click="OnOpenPenFlyoutClicked">
                                 <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE70D;" FontSize="8" Foreground="White" />
@@ -441,6 +515,7 @@
                         <StackPanel Orientation="Horizontal" Spacing="0">
                             <ToggleButton
                                 x:Name="HighlighterToolButton"
+                                Style="{StaticResource ModeToolbarToggleButtonStyle}"
                                 Height="30"
                                 Width="32"
                                 Padding="0"
@@ -448,20 +523,18 @@
                                 ToolTipService.ToolTip="Highlighter (H)"
                                 Click="OnToolSelected">
                                 <Canvas Width="18" Height="18">
-                                    <Path x:Name="HighlighterChiselFillPath" Fill="#FFE838" Stroke="White" StrokeThickness="1"
+                                    <Path x:Name="HighlighterChiselFillPath" Fill="#FFE838" Stroke="White" StrokeThickness="1.1"
                                           Data="M 9,2 L 16,6 L 10,15 L 3,13 L 3,10 Z" />
                                     <Line X1="2" Y1="16" X2="14" Y2="16" Stroke="White" StrokeThickness="1.2" />
                                 </Canvas>
                             </ToggleButton>
                             <Button
                                 x:Name="HighlighterChevronButton"
+                                Style="{StaticResource ModeToolbarButtonStyle}"
                                 Height="30"
                                 Width="18"
                                 Padding="0"
                                 CornerRadius="0,4,4,0"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                Foreground="White"
                                 ToolTipService.ToolTip="Highlighter options"
                                 Click="OnOpenHighlighterFlyoutClicked">
                                 <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE70D;" FontSize="8" Foreground="White" />
@@ -472,6 +545,7 @@
                         <StackPanel Orientation="Horizontal" Spacing="0">
                             <ToggleButton
                                 x:Name="EraserToolButton"
+                                Style="{StaticResource ModeToolbarToggleButtonStyle}"
                                 Height="30"
                                 Width="32"
                                 Padding="0"
@@ -482,22 +556,21 @@
                             </ToggleButton>
                             <Button
                                 x:Name="EraserChevronButton"
+                                Style="{StaticResource ModeToolbarButtonStyle}"
                                 Height="30"
                                 Width="18"
                                 Padding="0"
                                 CornerRadius="0,4,4,0"
-                                Background="Transparent"
-                                BorderThickness="0"
                                 ToolTipService.ToolTip="Eraser mode">
                                 <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE70D;" FontSize="8" Foreground="White" />
                                 <Button.Flyout>
                                     <MenuFlyout Placement="Bottom">
-                                        <MenuFlyoutItem Text="Whole stroke eraser" Click="OnSelectWholeEraserClicked">
-                                            <MenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE75C;" /></MenuFlyoutItem.Icon>
-                                        </MenuFlyoutItem>
-                                        <MenuFlyoutItem Text="Precision segment eraser" Click="OnSelectPrecisionEraserClicked">
-                                            <MenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xED60;" /></MenuFlyoutItem.Icon>
-                                        </MenuFlyoutItem>
+                                        <ToggleMenuFlyoutItem x:Name="WholeEraserMenuItem" Text="Whole stroke eraser" IsChecked="True" Click="OnSelectWholeEraserClicked">
+                                            <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE75C;" /></ToggleMenuFlyoutItem.Icon>
+                                        </ToggleMenuFlyoutItem>
+                                        <ToggleMenuFlyoutItem x:Name="PrecisionEraserMenuItem" Text="Precision segment eraser" Click="OnSelectPrecisionEraserClicked">
+                                            <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xED60;" /></ToggleMenuFlyoutItem.Icon>
+                                        </ToggleMenuFlyoutItem>
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>
@@ -507,6 +580,7 @@
                         <StackPanel Orientation="Horizontal" Spacing="0">
                             <ToggleButton
                                 x:Name="ShapesToolButton"
+                                Style="{StaticResource ModeToolbarToggleButtonStyle}"
                                 Height="30"
                                 Width="32"
                                 Padding="0"
@@ -520,12 +594,11 @@
                             </ToggleButton>
                             <Button
                                 x:Name="ShapesChevronButton"
+                                Style="{StaticResource ModeToolbarButtonStyle}"
                                 Height="30"
                                 Width="18"
                                 Padding="0"
                                 CornerRadius="0,4,4,0"
-                                Background="Transparent"
-                                BorderThickness="0"
                                 ToolTipService.ToolTip="Shape type &amp; style"
                                 Click="OnOpenShapesFlyoutClicked">
                                 <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE70D;" FontSize="8" Foreground="White" />
@@ -534,6 +607,7 @@
 
                         <ToggleButton
                             x:Name="TextBoxToolButton"
+                            Style="{StaticResource ModeToolbarToggleButtonStyle}"
                             Height="30"
                             Width="32"
                             Padding="0"
@@ -546,37 +620,35 @@
 
                         <Button
                             x:Name="UndoButton"
+                            Style="{StaticResource ModeToolbarButtonStyle}"
                             Height="30"
                             Width="30"
                             Padding="0"
-                            Background="Transparent"
-                            BorderThickness="0"
                             IsEnabled="False"
                             ToolTipService.ToolTip="Undo (Ctrl+Z)"
                             Click="OnUndoClicked">
-                            <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7A7;" FontSize="13" Foreground="White" />
+                            <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7A7;" FontSize="13" />
                         </Button>
 
                         <Button
                             x:Name="RedoButton"
+                            Style="{StaticResource ModeToolbarButtonStyle}"
                             Height="30"
                             Width="30"
                             Padding="0"
-                            Background="Transparent"
-                            BorderThickness="0"
                             IsEnabled="False"
                             ToolTipService.ToolTip="Redo (Ctrl+Y)"
                             Click="OnRedoClicked">
-                            <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7A6;" FontSize="13" Foreground="White" />
+                            <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7A6;" FontSize="13" />
                         </Button>
 
                         <ToggleButton
                             x:Name="TouchDrawToggleButton"
+                            Style="{StaticResource ModeToolbarToggleButtonStyle}"
                             Height="30"
-                            Padding="8,0"
+                            Padding="9,0"
                             FontSize="11"
-                            Foreground="White"
-                            ToolTipService.ToolTip="Draw with finger / mouse (Off = Palm rejection)"
+                            ToolTipService.ToolTip="Draw with finger on touchscreen (Off = palm rejection)"
                             Click="OnTouchDrawToggled">
                             <StackPanel Orientation="Horizontal" Spacing="5">
                                 <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE815;" FontSize="12" Foreground="White" />
@@ -588,21 +660,38 @@
                     <!-- High-contrast white Done pill button -->
                     <Button
                         x:Name="MarkupDoneButton"
+                        Style="{StaticResource ModePillButtonStyle}"
                         Grid.Column="1"
                         Height="28"
-                        Padding="14,0"
-                        CornerRadius="14"
-                        Background="White"
+                        Padding="15,0"
                         Foreground="#5B3566"
                         FontWeight="SemiBold"
                         FontSize="12"
-                        BorderThickness="0"
                         Content="Done"
-                        Click="OnExitMarkupModeClicked" />
+                        Click="OnExitMarkupModeClicked">
+                        <Button.Resources>
+                            <SolidColorBrush x:Key="ButtonBackground" Color="#FFFFFFFF" />
+                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#F0FFFFFF" />
+                            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#DCFFFFFF" />
+                            <SolidColorBrush x:Key="ButtonForeground" Color="#5B3566" />
+                            <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#5B3566" />
+                            <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#5B3566" />
+                        </Button.Resources>
+                    </Button>
                 </Grid>
 
                 <!-- MODE C: Read Aloud Mode (Unified Slate-Teal Surface) -->
                 <Grid x:Name="ReadAloudBarPanel" Grid.Column="1" VerticalAlignment="Center" Visibility="Collapsed">
+                    <Grid.Resources>
+                        <SolidColorBrush x:Key="ButtonBackground" Color="Transparent" />
+                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#24FFFFFF" />
+                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#34FFFFFF" />
+                        <SolidColorBrush x:Key="ButtonForeground" Color="White" />
+                        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="White" />
+                        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="White" />
+                        <SolidColorBrush x:Key="ButtonBorderBrush" Color="Transparent" />
+                        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
+                    </Grid.Resources>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -611,14 +700,13 @@
                     <StackPanel Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6">
                         <Button
                             x:Name="ReadAloudPrevButton"
+                            Style="{StaticResource ModeToolbarButtonStyle}"
                             Height="30"
                             Width="32"
                             Padding="0"
-                            Background="Transparent"
-                            BorderThickness="0"
                             ToolTipService.ToolTip="Previous sentence"
                             Click="OnReadAloudPrevClicked">
-                            <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE892;" FontSize="13" Foreground="White" />
+                            <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE892;" FontSize="13" />
                         </Button>
 
                         <Button
@@ -639,14 +727,13 @@
 
                         <Button
                             x:Name="ReadAloudNextButton"
+                            Style="{StaticResource ModeToolbarButtonStyle}"
                             Height="30"
                             Width="32"
                             Padding="0"
-                            Background="Transparent"
-                            BorderThickness="0"
                             ToolTipService.ToolTip="Next sentence"
                             Click="OnReadAloudNextClicked">
-                            <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE893;" FontSize="13" Foreground="White" />
+                            <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE893;" FontSize="13" />
                         </Button>
 
                         <TextBlock
@@ -659,33 +746,38 @@
 
                         <Button
                             x:Name="ReadAloudVoiceButton"
+                            Style="{StaticResource ModeToolbarButtonStyle}"
                             Height="30"
                             Padding="8,0"
-                            Background="Transparent"
-                            BorderThickness="0"
-                            Foreground="White"
                             ToolTipService.ToolTip="Voice options"
                             Click="OnOpenVoiceOptionsClicked">
                             <StackPanel Orientation="Horizontal" Spacing="5">
-                                <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7F6;" FontSize="13" Foreground="White" />
-                                <TextBlock Text="Voice options" FontSize="12" Foreground="White" VerticalAlignment="Center" />
+                                <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7F6;" FontSize="13" />
+                                <TextBlock Text="Voice options" FontSize="12" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
                     </StackPanel>
 
                     <Button
                         x:Name="ReadAloudCloseButton"
+                        Style="{StaticResource ModePillButtonStyle}"
                         Grid.Column="1"
                         Height="28"
-                        Padding="14,0"
-                        CornerRadius="14"
-                        Background="White"
+                        Padding="15,0"
                         Foreground="#26595E"
                         FontWeight="SemiBold"
                         FontSize="12"
-                        BorderThickness="0"
                         Content="Close"
-                        Click="OnExitReadAloudClicked" />
+                        Click="OnExitReadAloudClicked">
+                        <Button.Resources>
+                            <SolidColorBrush x:Key="ButtonBackground" Color="#FFFFFFFF" />
+                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#F0FFFFFF" />
+                            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#DCFFFFFF" />
+                            <SolidColorBrush x:Key="ButtonForeground" Color="#26595E" />
+                            <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#26595E" />
+                            <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#26595E" />
+                        </Button.Resources>
+                    </Button>
                 </Grid>
             </Grid>
         </Border>
