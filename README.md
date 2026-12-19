@@ -114,7 +114,7 @@ brink/
 
 ## Feature Checklist
 
-### Implemented (Beta v0.1.9.2 - Milestones 1-9 Complete)
+### Implemented (Beta v0.1.9.3 - Milestones 1-9 Complete)
 
 - **Shell, Tabs & Windowing**
   - [x] Single-window Mica Alt WinUI 3 shell with strict two-bar chrome (zero top-left branding), unified elevated active tab + toolbar surface, recessed canvas well, and custom Title Bar right-click menu (via HWND subclassing)
@@ -205,7 +205,7 @@ $sb = "x64\Release\stress_bench\stress_bench.exe"
 & $sb --bench-m6 test_pdfs\stress_500.pdf
 ```
 
-### 3. Stage, Register & Package Self-Contained Signed MSIX (v0.1.9.2)
+### 3. Stage, Register & Package Self-Contained Signed MSIX (v0.1.9.3)
 
 `brink.vcxproj` sets `<WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>`, so `Release|x64` packages the full Windows App SDK runtime and VC++ runtime DLLs inside the MSIX with **zero external dependencies**.
 
@@ -234,7 +234,7 @@ foreach ($d in "vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll","msvcp140_
 Add-AppxPackage -Register "$relAppX\AppxManifest.xml"
 
 # Package & sign with self-signed cert (CN=brink)
-winapp package "$relAppX" --output "c:\Users\Onur\Desktop\brink\Release\v0.1.9.2\brink_0.1.9.2_x64.msix" --cert "c:\Users\Onur\Desktop\brink\Release\v0.1.9\private\brink_signing.pfx" --skip-pri
+winapp package "$relAppX" --output "c:\Users\Onur\Desktop\brink\Release\v0.1.9.3\brink_0.1.9.3_x64.msix" --cert "c:\Users\Onur\Desktop\brink\Release\v0.1.9\private\brink_signing.pfx" --skip-pri
 ```
 
 ### 4. Launch & Inspect Packaged App

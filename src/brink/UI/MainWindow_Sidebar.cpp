@@ -252,6 +252,8 @@ void MainWindow::SetSidebarVisible(bool visible, ::brink::SidebarTab tab)
     m_sidebarOpen = visible;
     if (visible) { EnsureSidebarLoaded(); m_sidebarTab = tab; }
     SidebarHost().Visibility(visible ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
+    // Force synchronous Measure+Arrange+SwapChainPanel resize+RenderFrame in the SAME DWM frame so PDF never flashes left!
+    WorkspaceGrid().UpdateLayout();
     if (visible)
     {
         UpdateSidebarTabVisuals();

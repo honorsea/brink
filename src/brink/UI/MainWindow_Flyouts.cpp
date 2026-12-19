@@ -34,7 +34,7 @@ void MainWindow::ShowInkFlyout(bool isHighlighter, xaml::FrameworkElement const&
 
     auto wave = MakeWavePreview(270, isHighlighter ? 50 : 42, curCol, std::clamp(curSize * (isHighlighter ? 0.95 : 1.5), 1.8, 26.0), isHighlighter);
 
-    auto onPickColor = [this, isHighlighter, wave](const ::brink::InkColor& c, std::vector<ctrl::Border>&, size_t) {
+    auto onPickColor = [this, isHighlighter, wave](const ::brink::InkColor& c, std::vector<xaml::Shapes::Ellipse>&, size_t) {
         if (isHighlighter)
         {
             m_toolSettings.highlighterColor = c;
@@ -219,14 +219,14 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
     });
     subPanel.Children().Append(noOutlineBtn);
     subPanel.Children().Append(MakeSwatchGrid(kShapePalette, m_toolSettings.shapeColor, 6, dark,
-        [this, syncStrokeDot](const ::brink::InkColor& c, std::vector<ctrl::Border>&, size_t) {
+        [this, syncStrokeDot](const ::brink::InkColor& c, std::vector<xaml::Shapes::Ellipse>&, size_t) {
             m_toolSettings.shapeColor = c;
             m_toolSettings.shapeHasStroke = true;
             m_toolSettings.activeTool = ::brink::InkTool::Shape;
             syncStrokeDot();
             if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
             RefreshToolbarUi();
-        }, 38.0, 30.0, 6.0));
+        }, 38.0, 28.0, 6.0));
     ctrl::TextBlock sl; sl.Text(T(Str::StrokeWidth)); sl.FontSize(12); sl.Opacity(0.85);
     ctrl::Slider wSlider; wSlider.Minimum(1.0); wSlider.Maximum(10.0); wSlider.StepFrequency(0.5);
     wSlider.Value(std::clamp(double(m_toolSettings.shapeWidthPt), 1.0, 10.0));
@@ -270,7 +270,7 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
     });
     fillPanel.Children().Append(noFillBtn);
     fillPanel.Children().Append(MakeSwatchGrid(kShapePalette, m_toolSettings.shapeFillColor, 6, dark,
-        [this, syncFillDot](const ::brink::InkColor& c, std::vector<ctrl::Border>&, size_t) {
+        [this, syncFillDot](const ::brink::InkColor& c, std::vector<xaml::Shapes::Ellipse>&, size_t) {
             const float a = std::clamp(m_toolSettings.shapeFillColor.a, 0.10f, 1.0f);
             m_toolSettings.shapeFillColor = { c.r, c.g, c.b, a };
             m_toolSettings.shapeHasFill = true;
@@ -278,7 +278,7 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
             syncFillDot();
             if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
             RefreshToolbarUi();
-        }, 38.0, 30.0, 6.0));
+        }, 38.0, 28.0, 6.0));
     ctrl::TextBlock opLbl; opLbl.Text(T(Str::FillOpacity)); opLbl.FontSize(12); opLbl.Opacity(0.85);
     ctrl::Slider opSlider; opSlider.Minimum(10.0); opSlider.Maximum(100.0); opSlider.StepFrequency(5.0);
     opSlider.Value(std::clamp(double(m_toolSettings.shapeFillColor.a * 100.0f), 10.0, 100.0));

@@ -65,7 +65,9 @@ MainWindow::MainWindow()
         }
     });
 
-    // Set native WinUI 3 resize cursor on split-screen splitter
+    // Set explicit WinUI 3 cursors on startup (prevents cold-boot busy/wait cursor before first click!)
+    ::brink::ui::SetElementCursor(RootGrid(), winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow);
+    ::brink::ui::SetElementCursor(DocumentCanvas(), winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow);
     ::brink::ui::SetElementCursor(SplitPaneSplitter(), winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeWestEast);
 
     // Intercept window close to prompt if any open document has unsaved changes

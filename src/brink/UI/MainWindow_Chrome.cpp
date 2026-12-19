@@ -501,8 +501,12 @@ void MainWindow::ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, boo
         AddMenuItem(menu, T(Str::Print), L"\xE749", [this]() { TriggerPrintActiveFile(); });
     }
     ApplyThemeToFlyout(menu);
-    SetCanvasCursor(false);
-    menu.Closed([this](auto const&, auto const&) { SetCanvasCursor(false); });
+    m_cursorIsHand = false;
+    SetElementCursor(DocumentCanvas(), winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow);
+    menu.Closed([this](auto const&, auto const&) {
+        m_cursorIsHand = false;
+        SetElementCursor(DocumentCanvas(), winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow);
+    });
     ctrl::Primitives::FlyoutShowOptions opts; opts.Position(pt);
     menu.ShowAt(DocumentCanvas(), opts);
 }

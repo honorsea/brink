@@ -88,31 +88,33 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
     auto addDiv = [&]() { ctrl::Border d; d.Width(1); d.Height(16); d.Margin({ 2, 0, 2, 0 }); d.Background(media::SolidColorBrush(barBorder)); bar.Children().Append(d); };
     addDiv();
 
-    // Compact dead-centered color swatches (including White!)
+    // Compact concentric Ellipse color swatches (0px DPI rounding offset, includes White!)
     const auto subtleDotBorder = dark ? winrt::Windows::UI::ColorHelper::FromArgb(75, 255, 255, 255)
                                       : winrt::Windows::UI::ColorHelper::FromArgb(75, 0, 0, 0);
-    auto swatchRings = std::make_shared<std::vector<ctrl::Border>>();
+    auto swatchRings = std::make_shared<std::vector<shapes::Ellipse>>();
     for (size_t i = 0; i < kFreeTextPalette.size(); ++i)
     {
         const auto c = kFreeTextPalette[i];
-        ctrl::Border ring; ring.Width(24); ring.Height(24); ring.CornerRadius({ 12, 12, 12, 12 });
-        ring.Padding({ 2, 2, 2, 2 }); ring.BorderThickness({ 2, 2, 2, 2 });
+        ctrl::Grid cell; cell.Width(24); cell.Height(24);
+        shapes::Ellipse ring; ring.Width(24); ring.Height(24);
         ring.HorizontalAlignment(xaml::HorizontalAlignment::Center);
         ring.VerticalAlignment(xaml::VerticalAlignment::Center);
-        ring.BorderBrush(media::SolidColorBrush(ColorNear(c, m_ftTextColor) ? accentCol : winrt::Microsoft::UI::Colors::Transparent()));
-        ctrl::Border dot; dot.Width(16); dot.Height(16); dot.CornerRadius({ 8, 8, 8, 8 });
+        ring.StrokeThickness(2.0);
+        ring.Stroke(media::SolidColorBrush(ColorNear(c, m_ftTextColor) ? accentCol : winrt::Microsoft::UI::Colors::Transparent()));
+        shapes::Ellipse dot; dot.Width(16); dot.Height(16);
         dot.HorizontalAlignment(xaml::HorizontalAlignment::Center);
         dot.VerticalAlignment(xaml::VerticalAlignment::Center);
-        dot.Background(media::SolidColorBrush(ToWinUiColor(c, true)));
-        dot.BorderBrush(media::SolidColorBrush(subtleDotBorder));
-        dot.BorderThickness({ 1, 1, 1, 1 });
-        ring.Child(dot); swatchRings->push_back(ring);
+        dot.Fill(media::SolidColorBrush(ToWinUiColor(c, true)));
+        dot.Stroke(media::SolidColorBrush(subtleDotBorder));
+        dot.StrokeThickness(1.0);
+        cell.Children().Append(ring); cell.Children().Append(dot);
+        swatchRings->push_back(ring);
 
         ctrl::Button sb; sb.Width(24); sb.Height(24); sb.Padding({ 0, 0, 0, 0 }); sb.MinWidth(0); sb.MinHeight(0);
         sb.HorizontalContentAlignment(xaml::HorizontalAlignment::Center);
         sb.VerticalContentAlignment(xaml::VerticalAlignment::Center);
         sb.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
-        sb.BorderThickness({ 0, 0, 0, 0 }); sb.CornerRadius({ 12, 12, 12, 12 }); sb.Content(ring);
+        sb.BorderThickness({ 0, 0, 0, 0 }); sb.CornerRadius({ 12, 12, 12, 12 }); sb.Content(cell);
         sb.Click([this, c, i, swatchRings, accentCol](auto const&, auto const&) {
             m_ftTextColor = c;
             if (m_ftTextBox)
@@ -129,7 +131,7 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
                 m_ftTextBox.Focus(xaml::FocusState::Programmatic);
             }
             for (size_t k = 0; k < swatchRings->size(); ++k)
-                (*swatchRings)[k].BorderBrush(media::SolidColorBrush(k == i ? accentCol : winrt::Microsoft::UI::Colors::Transparent()));
+                (*swatchRings)[k].Stroke(media::SolidColorBrush(k == i ? accentCol : winrt::Microsoft::UI::Colors::Transparent()));
         });
         bar.Children().Append(sb);
     }
@@ -181,6 +183,7 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
     if (auto st = xaml::Application::Current().Resources().TryLookup(winrt::box_value(L"TransparentInlineTextBoxStyle")).try_as<xaml::Style>()) tb.Style(st);
     const bool isLightText = (m_ftTextColor.r > 0.8f && m_ftTextColor.g > 0.8f && m_ftTextColor.b > 0.8f);
     tb.RequestedTheme(isLightText ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light);
+    tb.FontFamily(media::FontFamily(L"Segoe UI"));
     tb.AcceptsReturn(true); tb.TextWrapping(xaml::TextWrapping::Wrap);
     tb.Padding({ 3, 2, 3, 2 });
     tb.PlaceholderText(T(Str::TypeTextPlaceholder));
@@ -501,10 +504,10 @@ void MainWindow::ShowSelectedShapeToolbar()
             sp.Children().Append(noOut);
         }
         sp.Children().Append(MakeSwatchGrid(kShapePalette, m_selectedShapeSnapshot.strokeColor, 6, dark,
-            [commitUpdate, outDot](const ::brink::InkColor& c, std::vector<ctrl::Border>&, size_t) {
+            [commitUpdate, outDot](const ::brink::InkColor& c, std::vector<shapes::Ellipse>&, size_t) {
                 outDot.BorderBrush(media::SolidColorBrush(ToWinUiColor(c, true)));
                 commitUpdate([c](::brink::ShapeAnnot& sh) { sh.strokeColor = c; sh.hasStroke = true; });
-            }));
+            }, 34.0, 26.0, 4.0));
         ctrl::Slider ws; ws.Minimum(1.0); ws.Maximum(10.0); ws.StepFrequency(0.5);
         ws.Value(std::clamp(double(m_selectedShapeSnapshot.strokeWidthPt), 1.0, 10.0));
         ws.ValueChanged([commitUpdate](auto const&, ctrl::Primitives::RangeBaseValueChangedEventArgs const& e) {
@@ -528,25 +531,25 @@ void MainWindow::ShowSelectedShapeToolbar()
             ? media::SolidColorBrush(ToWinUiColor(m_selectedShapeSnapshot.fillColor, true))
             : media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
         ctrl::StackPanel fc; fc.Orientation(ctrl::Orientation::Horizontal); fc.Spacing(4);
-        ctrl::TextBlock fl; fl.Text(L"Fill"); fl.FontSize(11.5); fl.VerticalAlignment(xaml::VerticalAlignment::Center);
+        ctrl::TextBlock fl; fl.Text(T(Str::Fill)); fl.FontSize(11.5); fl.VerticalAlignment(xaml::VerticalAlignment::Center);
         fc.Children().Append(fDot); fc.Children().Append(fl);
         fillBtn.Content(fc);
         {
-            ctrl::StackPanel sp; sp.Spacing(8); sp.Width(208);
-            ctrl::Button nf; nf.Content(winrt::box_value(L"No fill")); nf.HorizontalAlignment(xaml::HorizontalAlignment::Stretch); nf.Height(28); nf.FontSize(12);
+            ctrl::StackPanel sp; sp.Spacing(8); sp.Width(228);
+            ctrl::Button nf; nf.Content(winrt::box_value(T(Str::NoFill))); nf.HorizontalAlignment(xaml::HorizontalAlignment::Stretch); nf.Height(28); nf.FontSize(12);
             nf.Click([commitUpdate, fDot](auto const&, auto const&) {
                 fDot.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
                 commitUpdate([](::brink::ShapeAnnot& sh) { sh.hasFill = false; });
             });
             sp.Children().Append(nf);
             sp.Children().Append(MakeSwatchGrid(kShapePalette, m_selectedShapeSnapshot.fillColor, 6, dark,
-                [commitUpdate, fDot](const ::brink::InkColor& c, std::vector<ctrl::Border>&, size_t) {
+                [commitUpdate, fDot](const ::brink::InkColor& c, std::vector<shapes::Ellipse>&, size_t) {
                     fDot.Background(media::SolidColorBrush(ToWinUiColor(c, true)));
                     commitUpdate([c](::brink::ShapeAnnot& sh) {
                         sh.hasFill = true;
                         sh.fillColor = { c.r, c.g, c.b, std::clamp(sh.fillColor.a, 0.15f, 1.0f) };
                     });
-                }));
+                }, 34.0, 26.0, 4.0));
             ctrl::Slider op; op.Minimum(10.0); op.Maximum(100.0); op.StepFrequency(5.0);
             op.Value(std::clamp(double(m_selectedShapeSnapshot.fillColor.a * 100.0f), 10.0, 100.0));
             op.ValueChanged([commitUpdate](auto const&, ctrl::Primitives::RangeBaseValueChangedEventArgs const& e) {
