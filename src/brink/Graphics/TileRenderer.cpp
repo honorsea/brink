@@ -110,6 +110,8 @@ void TileRenderer::ResetCachesLocked(bool keepDocument)
         m_editingFreeTextId = 0;
         m_hasPreviewHighlight = false;
         m_previewHighlightQuads.clear();
+        m_formRectsByPage.clear();
+        m_hasEditingFormWidget = false;
         ReleaseHighlighterScratch();
     }
 }
@@ -216,6 +218,9 @@ void TileRenderer::ReleaseGpuResources()
     m_selectionBrush = nullptr;
     m_searchBrush = nullptr;
     m_searchActiveBrush = nullptr;
+    m_formFillBrush = nullptr;
+    m_formBorderBrush = nullptr;
+    m_readAloudBrush = nullptr;
     m_inkStyle = nullptr;
 
     ReleaseHighlighterScratch();
@@ -226,6 +231,7 @@ void TileRenderer::ReleaseHighlighterScratch()
     m_hlPageScratch = nullptr;
     m_hlInkScratch = nullptr;
     m_multiplyBlendEffect = nullptr;
+    m_darkPaperEffect = nullptr;
     m_hlScratchWidthPx = 0;
     m_hlScratchHeightPx = 0;
     m_hlScratchDpiScale = 0.0f;
@@ -998,6 +1004,9 @@ void TileRenderer::EnsureBrushes(GraphicsDevice& gfx)
     ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.47f, 0.84f, 0.26f), m_selectionBrush.put());
     ctx->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.82f, 0.18f, 0.42f), m_searchBrush.put());
     ctx->CreateSolidColorBrush(D2D1::ColorF(0.96f, 0.48f, 0.08f, 0.58f), m_searchActiveBrush.put());
+    ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.47f, 0.84f, 0.09f), m_formFillBrush.put());
+    ctx->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.47f, 0.84f, 0.35f), m_formBorderBrush.put());
+    ctx->CreateSolidColorBrush(D2D1::ColorF(0.16f, 0.56f, 0.60f, 0.30f), m_readAloudBrush.put());
 
     D2D1_INK_STYLE_PROPERTIES styleProps = D2D1::InkStyleProperties(
         D2D1_INK_NIB_SHAPE_ROUND,
@@ -1299,6 +1308,14 @@ void TileRenderer::DrawSelectionAndSearch(
         }
     }
 
+    if (m_hasReadAloudHighlight && m_readAloudPage == info.pageIndex && m_readAloudBrush)
+    {
+        for (const auto& q : m_readAloudQuads)
+        {
+            ctx->FillRectangle(QuadToD2DRect(q), m_readAloudBrush.get());
+        }
+    }
+
     ctx->SetTransform(D2D1::Matrix3x2F::Identity());
     ctx->PopAxisAlignedClip();
 }
@@ -1326,9 +1343,9 @@ void TileRenderer::DrawFreeTextsAndNotes(
             {
                 m_inkBrush->SetColor(D2D1::ColorF(ft.bgColor.r, ft.bgColor.g, ft.bgColor.b, ft.bgColor.a));
                 ctx->FillRectangle(box, m_inkBrush.get());
+                m_inkBrush->SetColor(D2D1::ColorF(0.45f, 0.45f, 0.50f, 0.45f));
+                ctx->DrawRectangle(box, m_inkBrush.get(), 0.75f);
             }
-            m_inkBrush->SetColor(D2D1::ColorF(0.45f, 0.45f, 0.50f, 0.45f));
-            ctx->DrawRectangle(box, m_inkBrush.get(), 0.75f);
 
             const std::wstring wtext = Utf8ToWideLocal(ft.text);
             if (!wtext.empty())
@@ -1337,8 +1354,8 @@ void TileRenderer::DrawFreeTextsAndNotes(
                 if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
                         L"Segoe UI",
                         nullptr,
-                        DWRITE_FONT_WEIGHT_NORMAL,
-                        DWRITE_FONT_STYLE_NORMAL,
+                        ft.bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+                        ft.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
                         DWRITE_FONT_STRETCH_NORMAL,
                         std::clamp(ft.fontSizePt, 6.0f, 72.0f),
                         L"",
@@ -1382,6 +1399,240 @@ void TileRenderer::DrawFreeTextsAndNotes(
         ctx->DrawLine(D2D1::Point2F(pr.x0 + 4.5f, pr.y0 + 10.0f), D2D1::Point2F(pr.x1 - 4.5f, pr.y0 + 10.0f), m_inkBrush.get(), 1.2f);
         ctx->DrawLine(D2D1::Point2F(pr.x0 + 4.5f, pr.y0 + 13.5f), D2D1::Point2F(pr.x1 - 7.5f, pr.y0 + 13.5f), m_inkBrush.get(), 1.2f);
     }
+
+    ctx->SetTransform(D2D1::Matrix3x2F::Identity());
+    ctx->PopAxisAlignedClip();
+}
+
+void TileRenderer::InvalidatePage(uint32_t pageIndex)
+{
+    std::lock_guard lock(m_stateMutex);
+    auto lrIt = m_lowResMap.find(pageIndex);
+    if (lrIt != m_lowResMap.end())
+    {
+        m_lowResGpuBytes = (m_lowResGpuBytes >= lrIt->second->bytes) ? (m_lowResGpuBytes - lrIt->second->bytes) : 0;
+        m_lowResLru.erase(lrIt->second);
+        m_lowResMap.erase(lrIt);
+    }
+    m_lowResPending.erase(pageIndex);
+
+    for (auto it = m_tileLru.begin(); it != m_tileLru.end(); )
+    {
+        if (it->key.pageIndex == pageIndex)
+        {
+            m_tileGpuBytes = (m_tileGpuBytes >= it->bytes) ? (m_tileGpuBytes - it->bytes) : 0;
+            m_tileMap.erase(it->key);
+            it = m_tileLru.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    std::erase_if(m_tilePending, [pageIndex](const TileKey& k) { return k.pageIndex == pageIndex; });
+}
+
+void TileRenderer::InvalidateAllPagesAndSetSizes(const std::vector<PageSize>& newPageSizes)
+{
+    std::lock_guard lock(m_stateMutex);
+    ResetCachesLocked(true);
+    m_pageSizes = newPageSizes;
+    m_selection = TextSelectionSpan{};
+    m_searchByPage.clear();
+    m_formRectsByPage.clear();
+    m_hasEditingFormWidget = false;
+    m_editingFreeTextId = 0;
+    m_hasPreviewHighlight = false;
+    m_previewHighlightQuads.clear();
+    RecomputeLayoutLocked();
+}
+
+void TileRenderer::SetPageFormOverlays(uint32_t pageIndex, const std::vector<FormFieldInfo>& fields)
+{
+    std::lock_guard lock(m_stateMutex);
+    std::vector<std::pair<uint32_t, PdfRect>> rects;
+    rects.reserve(fields.size());
+    for (const auto& f : fields)
+    {
+        if (f.IsEditable() && !f.rect.Empty())
+        {
+            rects.emplace_back(f.widgetIndex, f.rect);
+        }
+    }
+    if (rects.empty())
+    {
+        m_formRectsByPage.erase(pageIndex);
+    }
+    else
+    {
+        m_formRectsByPage[pageIndex] = std::move(rects);
+    }
+}
+
+void TileRenderer::ClearFormOverlays()
+{
+    std::lock_guard lock(m_stateMutex);
+    m_formRectsByPage.clear();
+    m_hasEditingFormWidget = false;
+}
+
+void TileRenderer::SetEditingFormWidget(uint32_t pageIndex, uint32_t widgetIndex, bool active) noexcept
+{
+    std::lock_guard lock(m_stateMutex);
+    m_hasEditingFormWidget = active;
+    m_editingFormPage = pageIndex;
+    m_editingFormWidget = widgetIndex;
+}
+
+void TileRenderer::DrawFormFieldHints(
+    ID2D1DeviceContext3* ctx,
+    const VisiblePageRenderInfo& info,
+    float zoom)
+{
+    auto it = m_formRectsByPage.find(info.pageIndex);
+    if (it == m_formRectsByPage.end() || it->second.empty() || !m_formFillBrush || !m_formBorderBrush)
+    {
+        return;
+    }
+
+    ctx->PushAxisAlignedClip(info.pageRect, D2D1_ANTIALIAS_MODE_ALIASED);
+    ctx->SetTransform(
+        D2D1::Matrix3x2F::Scale(zoom, zoom) *
+        D2D1::Matrix3x2F::Translation(info.leftDip, info.topDip));
+
+    for (const auto& [wIdx, r] : it->second)
+    {
+        if (m_hasEditingFormWidget && m_editingFormPage == info.pageIndex && m_editingFormWidget == wIdx)
+        {
+            continue;
+        }
+        const D2D1_RECT_F dr = D2D1::RectF(r.x0, r.y0, r.x1, r.y1);
+        ctx->FillRectangle(dr, m_formFillBrush.get());
+        ctx->DrawRectangle(dr, m_formBorderBrush.get(), 0.75f / std::max(0.5f, zoom));
+    }
+
+    ctx->SetTransform(D2D1::Matrix3x2F::Identity());
+    ctx->PopAxisAlignedClip();
+}
+
+void TileRenderer::SetDarkPaperEnabled(bool enabled) noexcept
+{
+    std::lock_guard lock(m_stateMutex);
+    m_darkPaperEnabled = enabled;
+}
+
+bool TileRenderer::DarkPaperEnabled() const noexcept
+{
+    std::lock_guard lock(m_stateMutex);
+    return m_darkPaperEnabled;
+}
+
+void TileRenderer::SetPreviewShape(bool active, const ShapeAnnot& shape)
+{
+    std::lock_guard lock(m_stateMutex);
+    m_hasPreviewShape = active;
+    m_previewShape = shape;
+}
+
+void TileRenderer::SetReadAloudHighlight(uint32_t pageIndex, const std::vector<TextQuad>& quads)
+{
+    std::lock_guard lock(m_stateMutex);
+    m_hasReadAloudHighlight = !quads.empty();
+    m_readAloudPage = pageIndex;
+    m_readAloudQuads = quads;
+}
+
+void TileRenderer::ClearReadAloudHighlight()
+{
+    std::lock_guard lock(m_stateMutex);
+    m_hasReadAloudHighlight = false;
+    m_readAloudQuads.clear();
+}
+
+bool TileRenderer::EnsureDarkPaperEffect(GraphicsDevice& gfx)
+{
+    if (!EnsureHighlighterScratch(gfx)) return false;
+    ID2D1DeviceContext3* ctx = gfx.D2DContext();
+    if (!ctx) return false;
+    if (!m_darkPaperEffect)
+    {
+        if (FAILED(ctx->CreateEffect(CLSID_D2D1ColorMatrix, m_darkPaperEffect.put())))
+        {
+            return false;
+        }
+        // Soft charcoal-inverted dark paper: white (1.0) -> #1C1D21 (~0.11), black (0.0) -> #E6E6EA (~0.90)
+        // Mild warm-neutral balance preserves readability without harsh neon inversion.
+        const D2D1_MATRIX_5X4_F mat = D2D1::Matrix5x4F(
+            -0.79f, 0.0f,   0.0f,   0.0f,
+             0.0f, -0.79f,  0.0f,   0.0f,
+             0.0f,  0.0f,  -0.78f,  0.0f,
+             0.0f,  0.0f,   0.0f,   1.0f,
+             0.90f, 0.90f,  0.91f,  0.0f);
+        m_darkPaperEffect->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, mat);
+        m_darkPaperEffect->SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT, TRUE);
+    }
+    return true;
+}
+
+void TileRenderer::DrawShapes(
+    ID2D1DeviceContext3* ctx,
+    const VisiblePageRenderInfo& info,
+    float zoom)
+{
+    const bool hasPreview = (m_hasPreviewShape && m_previewShape.pageIndex == info.pageIndex);
+    if (info.shapes.empty() && !hasPreview) return;
+
+    ctx->PushAxisAlignedClip(info.pageRect, D2D1_ANTIALIAS_MODE_ALIASED);
+    ctx->SetTransform(
+        D2D1::Matrix3x2F::Scale(zoom, zoom) *
+        D2D1::Matrix3x2F::Translation(info.leftDip, info.topDip));
+
+    auto drawOne = [&](const ShapeAnnot& sh)
+    {
+        m_inkBrush->SetColor(D2D1::ColorF(sh.strokeColor.r, sh.strokeColor.g, sh.strokeColor.b, sh.strokeColor.a));
+        const float sw = std::max(0.5f, sh.strokeWidthPt);
+        const PdfRect b = sh.Bounds();
+        const D2D1_RECT_F dr = D2D1::RectF(b.x0, b.y0, b.x1, b.y1);
+        if (sh.kind == ShapeKind::Rectangle)
+        {
+            ctx->DrawRectangle(dr, m_inkBrush.get(), sw);
+        }
+        else if (sh.kind == ShapeKind::RoundedRect)
+        {
+            const float rr = std::min({ 10.0f, b.Width() * 0.25f, b.Height() * 0.25f });
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(dr, rr, rr), m_inkBrush.get(), sw);
+        }
+        else if (sh.kind == ShapeKind::Ellipse)
+        {
+            const D2D1_ELLIPSE el = D2D1::Ellipse(
+                D2D1::Point2F((b.x0 + b.x1) * 0.5f, (b.y0 + b.y1) * 0.5f),
+                b.Width() * 0.5f, b.Height() * 0.5f);
+            ctx->DrawEllipse(el, m_inkBrush.get(), sw);
+        }
+        else
+        {
+            const D2D1_POINT_2F p0 = D2D1::Point2F(sh.x0, sh.y0);
+            const D2D1_POINT_2F p1 = D2D1::Point2F(sh.x1, sh.y1);
+            ctx->DrawLine(p0, p1, m_inkBrush.get(), sw);
+            if (sh.kind == ShapeKind::Arrow)
+            {
+                const float dx = sh.x1 - sh.x0, dy = sh.y1 - sh.y0;
+                const float len = std::hypot(dx, dy);
+                if (len > 1.0f)
+                {
+                    const float ux = dx / len, uy = dy / len;
+                    const float hl = std::max(8.0f, sw * 4.0f);
+                    const float hw = hl * 0.45f;
+                    const float bx = sh.x1 - ux * hl, by = sh.y1 - uy * hl;
+                    ctx->DrawLine(D2D1::Point2F(bx - uy * hw, by + ux * hw), p1, m_inkBrush.get(), sw);
+                    ctx->DrawLine(D2D1::Point2F(bx + uy * hw, by - ux * hw), p1, m_inkBrush.get(), sw);
+                }
+            }
+        }
+    };
+
+    for (const auto& sh : info.shapes) drawOne(sh);
+    if (hasPreview) drawOne(m_previewShape);
 
     ctx->SetTransform(D2D1::Matrix3x2F::Identity());
     ctx->PopAxisAlignedClip();
@@ -1450,6 +1701,7 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
                     info.smartHighlights = m_annotationStore->GetPageHighlights(p);
                     info.freeTexts = m_annotationStore->GetPageFreeTexts(p);
                     info.stickyNotes = m_annotationStore->GetPageStickyNotes(p);
+                    info.shapes = m_annotationStore->GetPageShapes(p);
                     if (!info.smartHighlights.empty())
                     {
                         anyVisibleHighlighter = true;
@@ -1477,9 +1729,10 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
         }
 
         ID2D1DeviceContext3* ctx = gfx.D2DContext();
-        bool useMultiplyPath = anyVisibleHighlighter && EnsureHighlighterScratch(gfx);
+        const bool useDarkPaper = m_darkPaperEnabled && !visiblePages.empty() && EnsureDarkPaperEffect(gfx);
+        const bool useMultiplyPath = anyVisibleHighlighter && EnsureHighlighterScratch(gfx);
 
-        if (useMultiplyPath)
+        if (useMultiplyPath || useDarkPaper)
         {
             ctx->SetTarget(m_hlPageScratch.get());
             ctx->BeginDraw();
@@ -1491,16 +1744,19 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
             }
             ctx->EndDraw();
 
-            ctx->SetTarget(m_hlInkScratch.get());
-            ctx->BeginDraw();
-            ctx->SetTransform(D2D1::Matrix3x2F::Identity());
-            ctx->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-            for (const auto& info : visiblePages)
+            if (useMultiplyPath)
             {
-                DrawSmartHighlights(ctx, info, zoom);
-                DrawStrokeList(ctx, info, zoom, InkStrokeKind::Highlighter);
+                ctx->SetTarget(m_hlInkScratch.get());
+                ctx->BeginDraw();
+                ctx->SetTransform(D2D1::Matrix3x2F::Identity());
+                ctx->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+                for (const auto& info : visiblePages)
+                {
+                    DrawSmartHighlights(ctx, info, zoom);
+                    DrawStrokeList(ctx, info, zoom, InkStrokeKind::Highlighter);
+                }
+                ctx->EndDraw();
             }
-            ctx->EndDraw();
 
             ctx->SetTarget(gfx.TargetBitmap());
         }
@@ -1510,7 +1766,19 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
         ctx->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         ctx->SetTransform(D2D1::Matrix3x2F::Identity());
 
-        if (useMultiplyPath)
+        if (useDarkPaper && useMultiplyPath)
+        {
+            m_darkPaperEffect->SetInput(0, m_hlPageScratch.get());
+            m_multiplyBlendEffect->SetInputEffect(0, m_darkPaperEffect.get());
+            m_multiplyBlendEffect->SetInput(1, m_hlInkScratch.get());
+            ctx->DrawImage(m_multiplyBlendEffect.get());
+        }
+        else if (useDarkPaper)
+        {
+            m_darkPaperEffect->SetInput(0, m_hlPageScratch.get());
+            ctx->DrawImage(m_darkPaperEffect.get());
+        }
+        else if (useMultiplyPath)
         {
             m_multiplyBlendEffect->SetInput(0, m_hlPageScratch.get());
             m_multiplyBlendEffect->SetInput(1, m_hlInkScratch.get());
@@ -1526,8 +1794,10 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
 
         for (const auto& info : visiblePages)
         {
+            DrawFormFieldHints(ctx, info, zoom);
             DrawSelectionAndSearch(ctx, info, zoom);
             DrawStrokeList(ctx, info, zoom, InkStrokeKind::Pen);
+            DrawShapes(ctx, info, zoom);
             DrawFreeTextsAndNotes(ctx, info, zoom);
             ctx->DrawRectangle(info.pageRect, m_borderBrush.get(), 1.0f / dpiScale);
         }

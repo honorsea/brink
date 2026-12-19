@@ -111,6 +111,64 @@ struct SearchProgressResult
     uint32_t totalPages = 0;
 };
 
+enum class PageOpKind : uint8_t
+{
+    Reorder = 0,
+    Rotate = 1,
+    Delete = 2,
+    Merge = 3,
+    Extract = 4,
+    Duplicate = 5,
+    InsertBlank = 6
+};
+
+struct PageOpRequest
+{
+    PageOpKind kind = PageOpKind::Reorder;
+    std::vector<uint32_t> pageIndices; // newToOld for Reorder; targets for Rotate/Delete/Extract/Duplicate
+    int rotateDeltaCW = 0;             // 90 / 180 / 270 for Rotate
+    std::wstring path;                 // srcPath for Merge, targetPath for Extract
+    uint32_t insertAtIndex = 0;        // insert position for Merge / InsertBlank
+    float blankWidthPt = 595.28f;      // A4 default
+    float blankHeightPt = 841.89f;
+};
+
+struct PageOpResult
+{
+    uint64_t docId = 0;
+    PageOpKind kind = PageOpKind::Reorder;
+    bool success = false;
+    std::string error;
+    std::vector<uint32_t> pageIndices;
+    int rotateDeltaCW = 0;
+    uint32_t insertAtIndex = 0;
+    uint32_t insertedCount = 0;
+    std::wstring path;
+    std::vector<PageSize> oldPageSizes; // For AnnotationStore::RotatePageAnnotations
+    std::vector<PageSize> newPageSizes;
+    uint32_t newPageCount = 0;
+    bool structureDirty = false;
+};
+
+struct PageWidgetsResult
+{
+    uint64_t docId = 0;
+    uint32_t pageIndex = 0;
+    std::vector<FormFieldInfo> fields;
+};
+
+struct FormUpdateResult
+{
+    uint64_t docId = 0;
+    uint32_t pageIndex = 0;
+    uint32_t widgetIndex = 0;
+    bool success = false;
+    std::string error;
+    std::vector<uint32_t> affectedPages;
+    std::vector<FormFieldInfo> refreshedPageFields;
+    bool formsDirty = false;
+};
+
 // Thread 4: Per-document MuPDF worker with strict priority queue and generation cancellation.
 class DocumentWorker
 {
@@ -123,6 +181,9 @@ public:
     using OutlineCallback = std::function<void(OutlineResult&&)>;
     using ThumbnailCallback = std::function<void(ThumbnailResult&&)>;
     using SearchCallback = std::function<void(SearchProgressResult&&)>;
+    using PageOpCallback = std::function<void(PageOpResult&&)>;
+    using PageWidgetsCallback = std::function<void(PageWidgetsResult&&)>;
+    using FormUpdateCallback = std::function<void(FormUpdateResult&&)>;
 
     explicit DocumentWorker(std::unique_ptr<IDocumentEngine> engine);
     ~DocumentWorker();
@@ -141,6 +202,11 @@ public:
         OutlineCallback onOutline,
         ThumbnailCallback onThumbnail,
         SearchCallback onSearch);
+
+    void SetMilestone4Callbacks(
+        PageOpCallback onPageOp,
+        PageWidgetsCallback onPageWidgets,
+        FormUpdateCallback onFormUpdate);
 
     // Returns a new document ID.
     uint64_t RequestOpen(const std::wstring& filePath);
@@ -179,8 +245,21 @@ public:
 
     void RequestTextExtract(uint64_t docId, uint32_t pageIndex);
     void RequestOutline(uint64_t docId);
-    uint64_t RequestSearch(uint64_t docId, const std::string& queryUtf8);
+    uint64_t RequestSearch(uint64_t docId, const std::string& queryUtf8, bool matchCase = false);
     void CancelSearch();
+
+    using PropertiesCallback = std::function<void(uint64_t docId, DocumentProperties&&)>;
+    void RequestDocumentProperties(uint64_t docId, PropertiesCallback cb);
+
+    // Milestone 4: Structural page ops & lazy AcroForms
+    void RequestPageOp(uint64_t docId, PageOpRequest request);
+    void RequestPageWidgets(uint64_t docId, uint32_t pageIndex);
+    void RequestSetWidgetValue(
+        uint64_t docId,
+        uint32_t pageIndex,
+        uint32_t widgetIndex,
+        std::string valueUtf8,
+        bool isToggle);
 
     void Shutdown();
 
@@ -194,7 +273,11 @@ private:
         TextExtract,
         Outline,
         Thumbnail,
-        SearchChunk
+        SearchChunk,
+        PageOp,
+        PageWidgets,
+        SetWidgetValue,
+        DocProperties
     };
 
     struct Job
@@ -224,8 +307,16 @@ private:
         // Search
         uint64_t searchId = 0;
         std::string searchQuery;
+        bool searchMatchCase = false;
         uint32_t searchNextPage = 0;
         uint32_t searchTotalMatches = 0;
+
+        // Milestone 4/5: PageOp / Forms / Properties
+        PageOpRequest pageOpRequest;
+        uint32_t widgetIndex = 0;
+        std::string widgetValue;
+        bool widgetIsToggle = false;
+        PropertiesCallback propertiesCallback;
     };
 
     struct JobCompare
@@ -264,6 +355,9 @@ private:
     OutlineCallback m_onOutline;
     ThumbnailCallback m_onThumbnail;
     SearchCallback m_onSearch;
+    PageOpCallback m_onPageOp;
+    PageWidgetsCallback m_onPageWidgets;
+    FormUpdateCallback m_onFormUpdate;
 };
 
 } // namespace brink

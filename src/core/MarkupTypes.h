@@ -96,7 +96,7 @@ struct HighlightAnnot
     }
 };
 
-// PDF /FreeText text box annotation.
+// PDF /FreeText text box annotation (transparent & borderless at rest per design.md).
 struct FreeTextAnnot
 {
     uint64_t id = 0;
@@ -105,13 +105,59 @@ struct FreeTextAnnot
     std::string text; // UTF-8
     InkColor textColor{ 0.10f, 0.10f, 0.12f, 1.0f };
     InkColor bgColor{ 1.0f, 1.0f, 0.96f, 0.92f };
-    bool hasBackground = true;
+    bool hasBackground = false;
+    bool bold = false;
+    bool italic = false;
     float fontSizePt = 12.0f;
 
     std::string PdfAnnotName() const
     {
         return "brink-ft-" + std::to_string(id);
     }
+};
+
+// Vector shape annotation (Rectangle / RoundedRect / Ellipse / Line / Arrow).
+struct ShapeAnnot
+{
+    uint64_t id = 0;
+    uint32_t pageIndex = 0;
+    ShapeKind kind = ShapeKind::Rectangle;
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+    InkColor strokeColor{ 0.11f, 0.36f, 1.00f, 1.0f };
+    float strokeWidthPt = 2.0f;
+
+    PdfRect Bounds() const noexcept
+    {
+        return PdfRect{
+            std::min(x0, x1),
+            std::min(y0, y1),
+            std::max(x0, x1),
+            std::max(y0, y1)
+        };
+    }
+
+    std::string PdfAnnotName() const
+    {
+        return "brink-sh-" + std::to_string(id);
+    }
+};
+
+struct DocumentProperties
+{
+    std::string title;
+    std::string author;
+    std::string subject;
+    std::string creator;
+    std::string producer;
+    std::string pdfVersion;
+    uint32_t pageCount = 0;
+    float firstPageWidthPt = 0.0f;
+    float firstPageHeightPt = 0.0f;
+    uint64_t fileSizeBytes = 0;
+    bool hasDigitalSignatures = false;
 };
 
 // PDF /Text sticky note pin annotation.
@@ -194,7 +240,8 @@ enum class MarkupKind : uint8_t
     InkHighlighter = 1,
     SmartHighlight = 2,
     FreeText = 3,
-    StickyNote = 4
+    StickyNote = 4,
+    Shape = 5
 };
 
 // Unified summary item for the lazy Annotations sidebar panel.
@@ -208,5 +255,47 @@ struct MarkupSummary
     InkColor color{};
     std::string previewText; // UTF-8
 };
+
+// Lightweight AcroForm field types (no JS / XFA).
+enum class FormFieldKind : uint8_t
+{
+    Unknown = 0,
+    Text = 1,
+    Checkbox = 2,
+    RadioButton = 3,
+    ComboBox = 4,
+    ListBox = 5,
+    Signature = 6
+};
+
+struct FormFieldInfo
+{
+    uint32_t pageIndex = 0;
+    uint32_t widgetIndex = 0;
+    FormFieldKind kind = FormFieldKind::Unknown;
+    PdfRect rect{}; // Normalized 72-DPI page points (top-left origin, Y downward)
+    std::string fieldName;   // UTF-8
+    std::string label;       // UTF-8
+    std::string value;       // UTF-8
+    std::string onStateName; // For checkbox / radio button export value
+    bool checked = false;
+    bool readOnly = false;
+    bool multiline = false;
+    bool password = false;
+    int maxLength = 0;
+    std::vector<std::string> options;       // Display strings for combo/list boxes
+    std::vector<std::string> exportOptions; // Export strings for combo/list boxes
+
+    bool IsEditable() const noexcept
+    {
+        return !readOnly && (kind == FormFieldKind::Text ||
+                             kind == FormFieldKind::Checkbox ||
+                             kind == FormFieldKind::RadioButton ||
+                             kind == FormFieldKind::ComboBox ||
+                             kind == FormFieldKind::ListBox);
+    }
+};
+
+static constexpr uint32_t kInvalidPageIndex = UINT32_MAX;
 
 } // namespace brink

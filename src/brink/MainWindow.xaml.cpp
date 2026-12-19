@@ -13,6 +13,22 @@
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.ApplicationModel.DataTransfer.h>
+#include <shobjidl.h>
+#include <shellapi.h>
+#pragma comment(lib, "shell32.lib")
+
+// IDataTransferManagerInterop (not always exposed in minimal Windows SDK headers)
+#ifndef __IDataTransferManagerInterop_INTERFACE_DEFINED__
+#define __IDataTransferManagerInterop_INTERFACE_DEFINED__
+MIDL_INTERFACE("3A3DCD6C-3EAB-43DC-BCDE-45671CE800C8")
+IDataTransferManagerInterop : public IUnknown
+{
+public:
+    virtual HRESULT STDMETHODCALLTYPE GetForWindow(HWND appWindow, REFIID riid, void** dataTransferManager) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ShowShareUIForWindow(HWND appWindow) = 0;
+};
+#endif
 
 #include <algorithm>
 #include <array>
@@ -216,9 +232,72 @@ std::wstring MarkupKindLabel(::brink::MarkupKind kind)
     case ::brink::MarkupKind::SmartHighlight: return L"Highlight";
     case ::brink::MarkupKind::FreeText: return L"Text Box";
     case ::brink::MarkupKind::StickyNote: return L"Note";
+    case ::brink::MarkupKind::Shape: return L"Shape";
     default: return L"Markup";
     }
 }
+
+std::wstring FormatFileSizeCompact(uint64_t bytes)
+{
+    if (bytes == 0) return L"";
+    wchar_t buf[32]{};
+    if (bytes < 1024ull) swprintf_s(buf, L"%llu B", static_cast<unsigned long long>(bytes));
+    else if (bytes < 1024ull * 1024ull) swprintf_s(buf, L"%.0f KB", static_cast<double>(bytes) / 1024.0);
+    else swprintf_s(buf, L"%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    return buf;
+}
+
+std::wstring FormatRelativeTime(int64_t unixSec)
+{
+    if (unixSec <= 0) return L"";
+    const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const int64_t diff = std::max<int64_t>(0, now - unixSec);
+    if (diff < 60) return L"Just now";
+    if (diff < 3600) return std::to_wstring(diff / 60) + L"m ago";
+    if (diff < 86400) return std::to_wstring(diff / 3600) + L"h ago";
+    return std::to_wstring(diff / 86400) + L"d ago";
+}
+
+// Rich palette covering grayscale, reds/oranges/yellows, greens/blues/purples, earth & pastels.
+constexpr std::array<::brink::InkColor, 20> kRichInkPalette = {{
+    { 0.10f, 0.10f, 0.12f, 1.0f }, // Ink Black
+    { 0.42f, 0.45f, 0.50f, 1.0f }, // Slate Gray
+    { 0.72f, 0.75f, 0.80f, 1.0f }, // Cool Silver
+    { 0.96f, 0.96f, 0.98f, 1.0f }, // Paper White
+    { 0.86f, 0.15f, 0.15f, 1.0f }, // Crimson
+    { 0.92f, 0.35f, 0.05f, 1.0f }, // Burnt Orange
+    { 0.96f, 0.62f, 0.04f, 1.0f }, // Amber
+    { 0.98f, 0.84f, 0.14f, 1.0f }, // Sunflower
+    { 0.09f, 0.64f, 0.29f, 1.0f }, // Forest Green
+    { 0.05f, 0.58f, 0.53f, 1.0f }, // Teal
+    { 0.02f, 0.52f, 0.78f, 1.0f }, // Ocean Blue
+    { 0.11f, 0.36f, 1.00f, 1.0f }, // Cobalt Blue
+    { 0.49f, 0.23f, 0.93f, 1.0f }, // Violet
+    { 0.86f, 0.15f, 0.47f, 1.0f }, // Magenta
+    { 0.57f, 0.25f, 0.05f, 1.0f }, // Umber
+    { 0.70f, 0.53f, 0.35f, 1.0f }, // Sand
+    { 0.99f, 0.65f, 0.65f, 1.0f }, // Pastel Rose
+    { 0.99f, 0.91f, 0.54f, 1.0f }, // Pastel Lemon
+    { 0.53f, 0.94f, 0.67f, 1.0f }, // Pastel Mint
+    { 0.58f, 0.77f, 0.99f, 1.0f }  // Pastel Sky
+}};
+
+constexpr std::array<::brink::InkColor, 10> kRichHighlighterPalette = {{
+    { 1.00f, 0.91f, 0.22f, 0.48f }, // Classic Yellow
+    { 0.29f, 0.87f, 0.50f, 0.44f }, // Mint Green
+    { 0.22f, 0.74f, 0.97f, 0.44f }, // Sky Blue
+    { 0.96f, 0.45f, 0.71f, 0.44f }, // Rose Pink
+    { 0.98f, 0.57f, 0.24f, 0.44f }, // Peach Orange
+    { 0.75f, 0.52f, 0.99f, 0.44f }, // Lavender
+    { 0.99f, 0.42f, 0.42f, 0.42f }, // Coral Red
+    { 0.37f, 0.92f, 0.83f, 0.42f }, // Aqua
+    { 0.85f, 0.97f, 0.34f, 0.44f }, // Lime
+    { 0.70f, 0.73f, 0.78f, 0.40f }  // Soft Gray
+}};
+
+constexpr uint8_t kPlumR = 91, kPlumG = 53, kPlumB = 102;      // #5B3566
+constexpr uint8_t kTealR = 38, kTealG = 89, kTealB = 94;       // #26595E
 
 } // namespace
 
@@ -242,8 +321,16 @@ MainWindow::MainWindow()
     m_viewport = std::make_unique<::brink::ViewportController>();
     m_inkInput = std::make_unique<::brink::InkInputController>();
 
+    m_verticalTabs = m_appState.verticalTabs;
+    m_renderer->SetDarkPaperEnabled(m_appState.darkPaperInDarkMode);
+    ApplyThemeAndChromeColors();
+
     // Start with one clean tab ready to accept a PDF drop or Ctrl+O.
     CreateSession(L"New Tab");
+    if (m_verticalTabs)
+    {
+        ApplyVerticalTabsMode(true, true);
+    }
     PopulateRecentFilesUi();
     RefreshToolbarUi();
 
@@ -265,6 +352,7 @@ MainWindow::MainWindow()
 
     Closed([this](IInspectable const&, WindowEventArgs const&)
     {
+        StopReadAloudSpeech();
         SaveCurrentSessionViewport();
         CaptureWindowGeometryToState();
         PersistState();
@@ -367,34 +455,98 @@ void MainWindow::PersistState()
 
 void MainWindow::PopulateRecentFilesUi()
 {
-    auto panel = RecentFilesPanel();
-    panel.Children().Clear();
-    if (m_appState.recentFiles.empty()) return;
+    auto grid = RecentFilesGrid();
+    grid.Children().Clear();
+    if (m_appState.recentFiles.empty())
+    {
+        RecentFilesSection().Visibility(Visibility::Collapsed);
+        return;
+    }
+    RecentFilesSection().Visibility(Visibility::Visible);
 
-    TextBlock hdr;
-    hdr.Text(L"Recent Files");
-    hdr.FontSize(12);
-    hdr.Opacity(0.6);
-    hdr.HorizontalAlignment(HorizontalAlignment::Center);
-    hdr.Margin(ThicknessHelper::FromLengths(0, 6, 0, 2));
-    panel.Children().Append(hdr);
-
-    const size_t limit = std::min<size_t>(5, m_appState.recentFiles.size());
+    const size_t limit = std::min<size_t>(12, m_appState.recentFiles.size());
     for (size_t i = 0; i < limit; ++i)
     {
         const std::wstring path = m_appState.recentFiles[i];
-        HyperlinkButton btn;
-        btn.Content(box_value(FileNameFromPath(path)));
-        ToolTipService::SetToolTip(btn, box_value(path));
-        btn.HorizontalAlignment(HorizontalAlignment::Center);
-        btn.Click([weak = get_weak(), path](IInspectable const&, RoutedEventArgs const&)
+        ::brink::RecentFileMeta meta{};
+        ::brink::AppStateStore::TryGetRecentMeta(m_appState, path, meta);
+
+        Button cardBtn;
+        cardBtn.HorizontalAlignment(HorizontalAlignment::Stretch);
+        cardBtn.VerticalAlignment(VerticalAlignment::Stretch);
+        cardBtn.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+        cardBtn.VerticalContentAlignment(VerticalAlignment::Center);
+        cardBtn.Margin(ThicknessHelper::FromLengths(0, 0, 10, 10));
+        cardBtn.Padding(ThicknessHelper::FromLengths(12, 10, 12, 10));
+        cardBtn.CornerRadius(CornerRadiusHelper::FromUniformRadius(8));
+        ToolTipService::SetToolTip(cardBtn, box_value(path));
+
+        Grid inner;
+        inner.ColumnSpacing(10);
+        ColumnDefinition c0, c1;
+        c0.Width(GridLengthHelper::Auto());
+        c1.Width(GridLengthHelper::FromValueAndType(1.0, GridUnitType::Star));
+        inner.ColumnDefinitions().Append(c0);
+        inner.ColumnDefinitions().Append(c1);
+
+        Border docBadge;
+        docBadge.Width(32);
+        docBadge.Height(42);
+        docBadge.CornerRadius(CornerRadiusHelper::FromUniformRadius(3));
+        docBadge.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(26, 220, 38, 38)));
+        FontIcon docIcon;
+        docIcon.FontFamily(FontFamily(L"Segoe Fluent Icons"));
+        docIcon.Glyph(L"\xEA90");
+        docIcon.FontSize(15);
+        docIcon.Foreground(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 220, 38, 38)));
+        docBadge.Child(docIcon);
+        Grid::SetColumn(docBadge, 0);
+
+        StackPanel info;
+        info.Spacing(2);
+        info.VerticalAlignment(VerticalAlignment::Center);
+
+        TextBlock nameBlock;
+        nameBlock.Text(FileNameFromPath(path));
+        nameBlock.FontSize(12);
+        nameBlock.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
+        nameBlock.TextTrimming(TextTrimming::CharacterEllipsis);
+
+        std::wstring metaLine;
+        if (meta.pageCount > 0) metaLine += std::to_wstring(meta.pageCount) + (meta.pageCount == 1 ? L" page" : L" pages");
+        if (meta.fileSizeBytes > 0)
+        {
+            if (!metaLine.empty()) metaLine += L" • ";
+            metaLine += FormatFileSizeCompact(meta.fileSizeBytes);
+        }
+        const std::wstring when = FormatRelativeTime(meta.lastOpenedUnixSec);
+        if (!when.empty())
+        {
+            if (!metaLine.empty()) metaLine += L" • ";
+            metaLine += when;
+        }
+        TextBlock subBlock;
+        subBlock.Text(metaLine.empty() ? L"PDF Document" : metaLine);
+        subBlock.FontSize(11);
+        subBlock.Opacity(0.62);
+        subBlock.TextTrimming(TextTrimming::CharacterEllipsis);
+
+        info.Children().Append(nameBlock);
+        info.Children().Append(subBlock);
+        Grid::SetColumn(info, 1);
+
+        inner.Children().Append(docBadge);
+        inner.Children().Append(info);
+        cardBtn.Content(inner);
+
+        cardBtn.Click([weak = get_weak(), path](IInspectable const&, RoutedEventArgs const&)
         {
             if (auto self = weak.get())
             {
                 self->OpenFile(path);
             }
         });
-        panel.Children().Append(btn);
+        grid.Children().Append(cardBtn);
     }
 }
 
@@ -508,10 +660,15 @@ void MainWindow::UpdateTabHeader(::brink::DocumentSession& session)
     {
         session.tabTitleBlock.Text(session.displayTitle);
     }
-    if (session.dirtyDot && session.annotations)
+    if (session.dirtyDot)
     {
-        session.dirtyDot.Visibility(session.annotations->IsDirty() ? Visibility::Visible : Visibility::Collapsed);
+        session.dirtyDot.Visibility(IsSessionDirty(session) ? Visibility::Visible : Visibility::Collapsed);
     }
+}
+
+bool MainWindow::IsSessionDirty(const ::brink::DocumentSession& s) const noexcept
+{
+    return s.isOpen && ((s.annotations && s.annotations->IsDirty()) || s.hasStructuralOrFormEdits);
 }
 
 void MainWindow::AttachWorkerCallbacks(::brink::DocumentSession& session)
@@ -540,7 +697,7 @@ void MainWindow::AttachWorkerCallbacks(::brink::DocumentSession& session)
                     self->UpdateTabHeader(*s);
                     if (sid == self->m_activeSessionId)
                     {
-                        self->StatusText().Text(winrt::to_hstring(shared->error));
+                        self->UpdateStatusText();
                     }
                     return;
                 }
@@ -561,9 +718,21 @@ void MainWindow::AttachWorkerCallbacks(::brink::DocumentSession& session)
                 s->searchMatches.clear();
                 s->activeSearchIndex = -1;
                 s->selection = ::brink::TextSelectionSpan{};
+                s->hasStructuralOrFormEdits = false;
+                s->formFieldsByPage.clear();
+                s->formFieldsPending.clear();
                 s->annotations->Clear();
 
                 ::brink::AppStateStore::RecordFileOpened(self->m_appState, s->filePath);
+                {
+                    WIN32_FILE_ATTRIBUTE_DATA fad{};
+                    uint64_t fsize = 0;
+                    if (GetFileAttributesExW(s->filePath.c_str(), GetFileExInfoStandard, &fad))
+                    {
+                        fsize = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+                    }
+                    ::brink::AppStateStore::UpdateRecentMeta(self->m_appState, s->filePath, s->metadata.pageCount, fsize);
+                }
                 ::brink::FileReadingState saved{};
                 if (::brink::AppStateStore::TryGetFileState(self->m_appState, s->filePath, saved))
                 {
@@ -637,6 +806,7 @@ void MainWindow::AttachWorkerCallbacks(::brink::DocumentSession& session)
                     if (!sharedRes->savedAsCopy)
                     {
                         s->annotations->MarkSaved(*sharedPay);
+                        s->hasStructuralOrFormEdits = false;
                         s->transientStatusSuffix = sharedRes->incremental ? L"Saved" : L"Saved (full)";
                     }
                     else
@@ -652,7 +822,6 @@ void MainWindow::AttachWorkerCallbacks(::brink::DocumentSession& session)
                 self->UpdateTabHeader(*s);
                 if (sid == self->m_activeSessionId)
                 {
-                    self->SaveButton().IsEnabled(true);
                     self->RefreshUndoDirtyUi();
                     self->UpdateStatusText();
                 }
@@ -674,6 +843,12 @@ void MainWindow::AttachWorkerCallbacks(::brink::DocumentSession& session)
                 if (!s || shared->docId != s->docId) return;
                 s->textPending.erase(shared->pageIndex);
                 s->textPages[shared->pageIndex] = std::move(shared->text);
+                if (sid == self->m_activeSessionId && self->m_barMode == BarMode::ReadAloud &&
+                    !self->m_readAloudPlaying && self->m_readAloudSentences.empty() &&
+                    shared->pageIndex == self->m_readAloudPage)
+                {
+                    self->StartReadAloudFrom(shared->pageIndex, 0);
+                }
             });
         },
         // onOutline
@@ -712,7 +887,9 @@ void MainWindow::AttachWorkerCallbacks(::brink::DocumentSession& session)
                 if (!shared->pixels.Empty())
                 {
                     s->thumbLoaded.insert(shared->pageIndex);
-                    if (sid == self->m_activeSessionId && self->m_sidebarOpen && self->m_activeSidebarTab == ::brink::SidebarTab::Thumbnails)
+                    if (sid == self->m_activeSessionId &&
+                        ((self->m_sidebarOpen && self->m_activeSidebarTab == ::brink::SidebarTab::Thumbnails) ||
+                         self->m_organizerOpen))
                     {
                         self->ApplyThumbnailPixels(shared->pageIndex, shared->pixels);
                     }
@@ -757,6 +934,208 @@ void MainWindow::AttachWorkerCallbacks(::brink::DocumentSession& session)
                 }
             });
         });
+
+    session.worker->SetMilestone4Callbacks(
+        // onPageOp
+        [weakThis, sid](::brink::PageOpResult&& res)
+        {
+            auto strong = weakThis.get();
+            if (!strong) return;
+            auto shared = std::make_shared<::brink::PageOpResult>(std::move(res));
+            strong->m_dispatcher.TryEnqueue([weakThis, sid, shared]()
+            {
+                auto self = weakThis.get();
+                if (!self) return;
+                auto* s = self->FindSession(sid);
+                if (!s || shared->docId != s->docId) return;
+
+                if (!shared->success)
+                {
+                    s->transientStatusSuffix = L"Page op failed: " + Utf8ToWide(shared->error);
+                    if (sid == self->m_activeSessionId) self->UpdateStatusText();
+                    return;
+                }
+
+                if (shared->kind == ::brink::PageOpKind::Extract)
+                {
+                    s->transientStatusSuffix = L"Extracted " + std::to_wstring(shared->pageIndices.size()) + L" page(s)";
+                    if (sid == self->m_activeSessionId) self->UpdateStatusText();
+                    return;
+                }
+
+                // Sync AnnotationStore coordinates/page indices with the structural edit.
+                if (shared->kind == ::brink::PageOpKind::Reorder)
+                {
+                    s->annotations->RemapPages(shared->pageIndices);
+                }
+                else if (shared->kind == ::brink::PageOpKind::Delete)
+                {
+                    std::unordered_set<uint32_t> delSet(shared->pageIndices.begin(), shared->pageIndices.end());
+                    std::vector<uint32_t> newToOld;
+                    for (uint32_t i = 0; i < s->metadata.pageCount; ++i)
+                    {
+                        if (delSet.find(i) == delSet.end()) newToOld.push_back(i);
+                    }
+                    s->annotations->RemapPages(newToOld);
+                }
+                else if (shared->kind == ::brink::PageOpKind::Rotate)
+                {
+                    for (uint32_t p : shared->pageIndices)
+                    {
+                        if (p < shared->oldPageSizes.size())
+                        {
+                            s->annotations->RotatePageAnnotations(
+                                p, shared->rotateDeltaCW,
+                                shared->oldPageSizes[p].widthPt,
+                                shared->oldPageSizes[p].heightPt);
+                        }
+                    }
+                }
+                else if (shared->kind == ::brink::PageOpKind::Merge && shared->insertedCount > 0)
+                {
+                    const uint32_t oldCount = s->metadata.pageCount;
+                    const uint32_t insAt = std::min(shared->insertAtIndex, oldCount);
+                    std::vector<uint32_t> newToOld;
+                    newToOld.reserve(oldCount + shared->insertedCount);
+                    for (uint32_t i = 0; i < insAt; ++i) newToOld.push_back(i);
+                    for (uint32_t k = 0; k < shared->insertedCount; ++k) newToOld.push_back(::brink::kInvalidPageIndex);
+                    for (uint32_t i = insAt; i < oldCount; ++i) newToOld.push_back(i);
+                    s->annotations->RemapPages(newToOld);
+                }
+                else if (shared->kind == ::brink::PageOpKind::Duplicate)
+                {
+                    std::vector<uint32_t> sorted = shared->pageIndices;
+                    std::sort(sorted.begin(), sorted.end());
+                    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+                    std::unordered_set<uint32_t> dupSet(sorted.begin(), sorted.end());
+                    std::vector<uint32_t> newToOld;
+                    for (uint32_t i = 0; i < s->metadata.pageCount; ++i)
+                    {
+                        newToOld.push_back(i);
+                        if (dupSet.count(i)) newToOld.push_back(::brink::kInvalidPageIndex);
+                    }
+                    s->annotations->RemapPages(newToOld);
+                }
+                else if (shared->kind == ::brink::PageOpKind::InsertBlank)
+                {
+                    const uint32_t oldCount = s->metadata.pageCount;
+                    const uint32_t insAt = std::min(shared->insertAtIndex, oldCount);
+                    std::vector<uint32_t> newToOld;
+                    newToOld.reserve(oldCount + 1);
+                    for (uint32_t i = 0; i < insAt; ++i) newToOld.push_back(i);
+                    newToOld.push_back(::brink::kInvalidPageIndex);
+                    for (uint32_t i = insAt; i < oldCount; ++i) newToOld.push_back(i);
+                    s->annotations->RemapPages(newToOld);
+                }
+
+                s->metadata.pageCount = shared->newPageCount;
+                s->metadata.pageSizes = shared->newPageSizes;
+                s->hasStructuralOrFormEdits = shared->structureDirty;
+                s->textPages.clear();
+                s->textPending.clear();
+                s->thumbPending.clear();
+                s->thumbLoaded.clear();
+                s->formFieldsByPage.clear();
+                s->formFieldsPending.clear();
+                s->searchMatches.clear();
+                s->activeSearchIndex = -1;
+                s->selection = ::brink::TextSelectionSpan{};
+                s->transientStatusSuffix = L"Pages updated";
+
+                self->HideFreeTextEditor();
+                self->HideStickyNotePopup();
+                self->HideFormFieldEditor();
+                self->UpdateTabHeader(*s);
+
+                if (sid == self->m_activeSessionId)
+                {
+                    self->m_renderer->InvalidateAllPagesAndSetSizes(s->metadata.pageSizes);
+                    self->m_viewport->SetContentSize(self->m_renderer->ContentWidthPt(), self->m_renderer->ContentHeightPt());
+                    self->m_renderer->ScheduleVisibleTiles(self->m_viewport->State(), true);
+                    self->EnsureFormFieldsForVisiblePages();
+                    self->RefreshUndoDirtyUi();
+                    self->UpdateStatusText();
+                    self->RequestRender();
+
+                    if (self->m_sidebarOpen)
+                    {
+                        self->SwitchSidebarTab(self->m_activeSidebarTab);
+                    }
+                    if (self->m_organizerOpen)
+                    {
+                        self->RefreshPageOrganizerGrid();
+                    }
+                }
+            });
+        },
+        // onPageWidgets
+        [weakThis, sid](::brink::PageWidgetsResult&& res)
+        {
+            auto strong = weakThis.get();
+            if (!strong) return;
+            auto shared = std::make_shared<::brink::PageWidgetsResult>(std::move(res));
+            strong->m_dispatcher.TryEnqueue([weakThis, sid, shared]()
+            {
+                auto self = weakThis.get();
+                if (!self) return;
+                auto* s = self->FindSession(sid);
+                if (!s || shared->docId != s->docId) return;
+
+                s->formFieldsPending.erase(shared->pageIndex);
+                const bool hasAny = !shared->fields.empty();
+                s->formFieldsByPage[shared->pageIndex] = std::move(shared->fields);
+                if (sid == self->m_activeSessionId)
+                {
+                    self->m_renderer->SetPageFormOverlays(shared->pageIndex, s->formFieldsByPage[shared->pageIndex]);
+                    if (hasAny) self->RequestRender();
+                }
+            });
+        },
+        // onFormUpdate
+        [weakThis, sid](::brink::FormUpdateResult&& res)
+        {
+            auto strong = weakThis.get();
+            if (!strong) return;
+            auto shared = std::make_shared<::brink::FormUpdateResult>(std::move(res));
+            strong->m_dispatcher.TryEnqueue([weakThis, sid, shared]()
+            {
+                auto self = weakThis.get();
+                if (!self) return;
+                auto* s = self->FindSession(sid);
+                if (!s || shared->docId != s->docId) return;
+
+                if (!shared->success)
+                {
+                    s->transientStatusSuffix = L"Form error: " + Utf8ToWide(shared->error);
+                    if (sid == self->m_activeSessionId) self->UpdateStatusText();
+                    return;
+                }
+
+                s->hasStructuralOrFormEdits = shared->formsDirty;
+                s->formFieldsByPage[shared->pageIndex] = std::move(shared->refreshedPageFields);
+                for (uint32_t ap : shared->affectedPages)
+                {
+                    if (ap != shared->pageIndex)
+                    {
+                        s->formFieldsByPage.erase(ap);
+                        s->formFieldsPending.erase(ap);
+                    }
+                    if (sid == self->m_activeSessionId)
+                    {
+                        self->m_renderer->InvalidatePage(ap);
+                    }
+                }
+                if (sid == self->m_activeSessionId)
+                {
+                    self->m_renderer->SetPageFormOverlays(shared->pageIndex, s->formFieldsByPage[shared->pageIndex]);
+                    self->m_renderer->ScheduleVisibleTiles(self->m_viewport->State(), true);
+                    self->UpdateTabHeader(*s);
+                    self->RefreshUndoDirtyUi();
+                    self->UpdateStatusText();
+                    self->RequestRender();
+                }
+            });
+        });
 }
 
 void MainWindow::SaveCurrentSessionViewport()
@@ -778,6 +1157,8 @@ void MainWindow::SwitchToSession(uint64_t sessionId)
         SaveCurrentSessionViewport();
         HideFreeTextEditor();
         HideStickyNotePopup();
+        HideFormFieldEditor();
+        if (m_organizerOpen) ClosePageOrganizer();
         m_activeSessionId = sessionId;
     }
 
@@ -793,19 +1174,20 @@ void MainWindow::SwitchToSession(uint64_t sessionId)
         m_renderer->ClearDocument();
         m_inkInput->SetActiveStore(s->annotations.get());
         EmptyStatePanel().Visibility(Visibility::Visible);
-        MarkupToolbar().Visibility(Visibility::Collapsed);
-        SaveButton().IsEnabled(false);
+        PageJumpPanel().Visibility(Visibility::Collapsed);
         SignatureBadgeText().Visibility(Visibility::Collapsed);
+        UnsavedDot().Visibility(Visibility::Collapsed);
         PopulateRecentFilesUi();
         UpdateStatusText();
+        if (m_verticalTabs) RefreshVerticalTabsList();
         RequestRender();
         return;
     }
 
     EmptyStatePanel().Visibility(Visibility::Collapsed);
-    MarkupToolbar().Visibility(Visibility::Visible);
-    SaveButton().IsEnabled(!s->saveInProgress);
+    PageJumpPanel().Visibility(Visibility::Visible);
     SignatureBadgeText().Visibility(s->hasDigitalSignatures ? Visibility::Visible : Visibility::Collapsed);
+    if (m_verticalTabs) RefreshVerticalTabsList();
 
     m_renderer->SetActiveSession(
         s->worker.get(),
@@ -841,6 +1223,11 @@ void MainWindow::SwitchToSession(uint64_t sessionId)
 
     m_renderer->SetTextSelection(s->selection);
     m_renderer->SetSearchHighlights(s->searchMatches, s->activeSearchIndex);
+    m_renderer->ClearFormOverlays();
+    for (const auto& [pg, fields] : s->formFieldsByPage)
+    {
+        if (!fields.empty()) m_renderer->SetPageFormOverlays(pg, fields);
+    }
 
     m_syncingControls = true;
     CoverOffsetItem().IsChecked(s->twoPageCoverOffset);
@@ -848,6 +1235,7 @@ void MainWindow::SwitchToSession(uint64_t sessionId)
 
     m_inkInput->UpdateViewportState(m_viewport->State());
     m_renderer->ScheduleVisibleTiles(m_viewport->State(), true);
+    EnsureFormFieldsForVisiblePages();
     RefreshUndoDirtyUi();
     UpdateStatusText();
     RequestRender();
@@ -900,7 +1288,7 @@ void MainWindow::RequestCloseSession(uint64_t sessionId)
 {
     auto* s = FindSession(sessionId);
     if (!s) return;
-    if (s->isOpen && s->annotations && s->annotations->IsDirty())
+    if (s->isOpen && IsSessionDirty(*s))
     {
         ConfirmCloseDirtySessionAsync(sessionId);
         return;
@@ -953,6 +1341,10 @@ void MainWindow::FinalizeCloseSession(uint64_t sessionId)
         auto* s = ActiveSession();
         if (s && s->sessionId == sessionId)
         {
+            if (s->isOpen && !s->filePath.empty())
+            {
+                m_closedTabPaths.push_back(s->filePath);
+            }
             if (s->worker) s->worker->CancelSearch();
             s->isOpen = false;
             s->isOpening = false;
@@ -977,6 +1369,10 @@ void MainWindow::FinalizeCloseSession(uint64_t sessionId)
     if (idx >= m_sessions.size()) return;
 
     auto doomed = std::move(m_sessions[idx]);
+    if (doomed && doomed->isOpen && !doomed->filePath.empty())
+    {
+        m_closedTabPaths.push_back(doomed->filePath);
+    }
     m_sessions.erase(m_sessions.begin() + static_cast<ptrdiff_t>(idx));
 
     if (m_activeSessionId == sessionId)
@@ -1082,11 +1478,8 @@ void MainWindow::OnCanvasLoaded(IInspectable const&, RoutedEventArgs const&)
     auto canvas = DocumentCanvas();
     if (!m_graphics->Initialize(canvas))
     {
-        GpuBadgeText().Text(L"Failed to initialize Direct2D/D3D11 device.");
         return;
     }
-
-    GpuBadgeText().Text(L"GPU: " + m_graphics->AdapterDescription());
 
     m_viewport->Initialize(canvas, [this](const ::brink::ViewportState& state, bool settled)
     {
@@ -1095,6 +1488,10 @@ void MainWindow::OnCanvasLoaded(IInspectable const&, RoutedEventArgs const&)
         if (freedBytes >= 16ull * 1024ull * 1024ull && m_graphics)
         {
             m_graphics->Trim();
+        }
+        if (settled)
+        {
+            EnsureFormFieldsForVisiblePages();
         }
         UpdateStatusText();
         RequestRender();
@@ -1316,9 +1713,24 @@ void MainWindow::OnCanvasPointerPressed(IInspectable const&, PointerRoutedEventA
     auto pt = args.GetCurrentPoint(DocumentCanvas());
     const auto pos = pt.Position();
 
-    // Commit any active inline text editor if clicking outside on the canvas.
+    // Middle-mouse drag panning (design.md §4).
+    if (deviceType == Microsoft::UI::Input::PointerDeviceType::Mouse &&
+        pt.Properties().IsMiddleButtonPressed())
+    {
+        if (m_viewport) m_viewport->CancelInertia();
+        m_midPanActive = true;
+        m_midPanPointerId = pt.PointerId();
+        m_midPanLastX = pos.X;
+        m_midPanLastY = pos.Y;
+        DocumentCanvas().CapturePointer(args.Pointer());
+        args.Handled(true);
+        return;
+    }
+
+    // Commit any active inline text editor or form field if clicking outside on the canvas.
     if (m_freeTextEditing) CommitFreeTextEditor();
     if (m_stickyPopupOpen) HideStickyNotePopup();
+    if (m_formEditorActive) CommitFormFieldEditor();
 
     uint32_t pageIdx = 0;
     float pageXPt = 0.0f;
@@ -1328,6 +1740,22 @@ void MainWindow::OnCanvasPointerPressed(IInspectable const&, PointerRoutedEventA
     if (hitPage && deviceType == Microsoft::UI::Input::PointerDeviceType::Mouse &&
         pt.Properties().IsLeftButtonPressed())
     {
+        if (m_toolSettings.activeTool == ::brink::InkTool::Shape)
+        {
+            m_shapeDragActive = true;
+            m_shapeDragPointerId = pt.PointerId();
+            m_shapeDragCurrent = ::brink::ShapeAnnot{};
+            m_shapeDragCurrent.pageIndex = pageIdx;
+            m_shapeDragCurrent.kind = m_toolSettings.shapeKind;
+            m_shapeDragCurrent.x0 = m_shapeDragCurrent.x1 = pageXPt;
+            m_shapeDragCurrent.y0 = m_shapeDragCurrent.y1 = pageYPt;
+            m_shapeDragCurrent.strokeColor = m_toolSettings.shapeColor;
+            m_shapeDragCurrent.strokeWidthPt = m_toolSettings.shapeWidthPt;
+            m_renderer->SetPreviewShape(true, m_shapeDragCurrent);
+            DocumentCanvas().CapturePointer(args.Pointer());
+            args.Handled(true);
+            return;
+        }
         if (m_toolSettings.activeTool == ::brink::InkTool::TextBox)
         {
             const auto existing = s->annotations->HitTestFreeText(pageIdx, pageXPt, pageYPt);
@@ -1354,6 +1782,22 @@ void MainWindow::OnCanvasPointerPressed(IInspectable const&, PointerRoutedEventA
             if (auto ftId = s->annotations->HitTestFreeText(pageIdx, pageXPt, pageYPt))
             {
                 OpenFreeTextEditor(pageIdx, *ftId, pageXPt, pageYPt);
+                args.Handled(true);
+                return;
+            }
+            // Lightweight AcroForm click hit-test (zero XAML elements until clicked).
+            ::brink::FormFieldInfo hitField{};
+            if (TryHitTestEditableFormField(pageIdx, pageXPt, pageYPt, hitField))
+            {
+                if (hitField.kind == ::brink::FormFieldKind::Checkbox ||
+                    hitField.kind == ::brink::FormFieldKind::RadioButton)
+                {
+                    s->worker->RequestSetWidgetValue(s->docId, pageIdx, hitField.widgetIndex, "", true);
+                }
+                else
+                {
+                    OpenFormFieldEditor(hitField);
+                }
                 args.Handled(true);
                 return;
             }
@@ -1412,6 +1856,33 @@ void MainWindow::OnCanvasPointerMoved(IInspectable const&, PointerRoutedEventArg
         return;
     }
 
+    if (m_midPanActive && args.Pointer().PointerId() == m_midPanPointerId)
+    {
+        const auto pos = args.GetCurrentPoint(DocumentCanvas()).Position();
+        const float dx = m_midPanLastX - pos.X;
+        const float dy = m_midPanLastY - pos.Y;
+        m_midPanLastX = pos.X;
+        m_midPanLastY = pos.Y;
+        if (m_viewport) m_viewport->ScrollBy(dx, dy, false);
+        args.Handled(true);
+        return;
+    }
+
+    if (m_shapeDragActive && args.Pointer().PointerId() == m_shapeDragPointerId)
+    {
+        const auto pos = args.GetCurrentPoint(DocumentCanvas()).Position();
+        float curX = 0.0f, curY = 0.0f;
+        if (m_renderer->CanvasDipToPagePt(m_shapeDragCurrent.pageIndex, pos.X, pos.Y, m_viewport->State(), curX, curY))
+        {
+            m_shapeDragCurrent.x1 = curX;
+            m_shapeDragCurrent.y1 = curY;
+            m_renderer->SetPreviewShape(true, m_shapeDragCurrent);
+            RequestRender();
+        }
+        args.Handled(true);
+        return;
+    }
+
     if (!m_textDragActive || args.Pointer().PointerId() != m_textDragPointerId) return;
     auto pt = args.GetCurrentPoint(DocumentCanvas());
     if (!pt.IsInContact()) return;
@@ -1431,6 +1902,35 @@ void MainWindow::OnCanvasPointerReleased(IInspectable const&, PointerRoutedEvent
 {
     if (m_inkInput && m_inkInput->HandleUiPointerReleased(DocumentCanvas(), args))
     {
+        return;
+    }
+
+    if (m_midPanActive && args.Pointer().PointerId() == m_midPanPointerId)
+    {
+        m_midPanActive = false;
+        DocumentCanvas().ReleasePointerCapture(args.Pointer());
+        args.Handled(true);
+        return;
+    }
+
+    if (m_shapeDragActive && args.Pointer().PointerId() == m_shapeDragPointerId)
+    {
+        m_shapeDragActive = false;
+        DocumentCanvas().ReleasePointerCapture(args.Pointer());
+        m_renderer->SetPreviewShape(false, ::brink::ShapeAnnot{});
+        const float dist = std::hypot(m_shapeDragCurrent.x1 - m_shapeDragCurrent.x0, m_shapeDragCurrent.y1 - m_shapeDragCurrent.y0);
+        if (dist >= 4.0f)
+        {
+            if (auto* s = ActiveSession(); s && s->isOpen)
+            {
+                s->annotations->AddShape(m_shapeDragCurrent);
+                UpdateTabHeader(*s);
+                RefreshUndoDirtyUi();
+                if (m_sidebarOpen && m_activeSidebarTab == ::brink::SidebarTab::Annotations) RefreshAnnotationsList();
+            }
+        }
+        RequestRender();
+        args.Handled(true);
         return;
     }
 
@@ -1493,67 +1993,226 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, uint64_t existingId, flo
     if (!m_freeTextLoaded)
     {
         auto weak = get_weak();
-        Border border;
-        border.CornerRadius(CornerRadiusHelper::FromUniformRadius(4));
-        border.BorderThickness(ThicknessHelper::FromUniformLength(1));
-        border.Padding(ThicknessHelper::FromUniformLength(4));
-        border.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 255, 253, 245)));
-        border.BorderBrush(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 37, 99, 235)));
 
-        StackPanel stack;
-        stack.Spacing(4);
+        Grid wrapper;
+        RowDefinition wr0, wr1;
+        wr0.Height(GridLengthHelper::Auto());
+        wr1.Height(GridLengthHelper::Auto());
+        wrapper.RowDefinitions().Append(wr0);
+        wrapper.RowDefinitions().Append(wr1);
+        wrapper.RowSpacing(4);
+
+        // Floating micro format strip anchored above the box (3 colors, A-/A+, Bold, Italic, Delete)
+        Border strip;
+        strip.CornerRadius(CornerRadiusHelper::FromUniformRadius(6));
+        strip.Padding(ThicknessHelper::FromLengths(6, 3, 6, 3));
+        strip.BorderThickness(ThicknessHelper::FromUniformLength(1));
+        strip.Background(Application::Current().Resources().Lookup(box_value(L"AcrylicBackgroundFillColorDefaultBrush")).try_as<Brush>());
+        strip.BorderBrush(Application::Current().Resources().Lookup(box_value(L"CardStrokeColorDefaultBrush")).try_as<Brush>());
+        strip.HorizontalAlignment(HorizontalAlignment::Left);
+
+        StackPanel stripRow;
+        stripRow.Orientation(Orientation::Horizontal);
+        stripRow.Spacing(3);
+        stripRow.VerticalAlignment(VerticalAlignment::Center);
+
+        const std::array<::brink::InkColor, 3> quickColors = {{
+            { 0.10f, 0.10f, 0.12f, 1.0f },
+            { 0.86f, 0.15f, 0.15f, 1.0f },
+            { 0.11f, 0.36f, 1.00f, 1.0f }
+        }};
+        for (const auto& col : quickColors)
+        {
+            Button cb;
+            cb.Width(22);
+            cb.Height(22);
+            cb.Padding(ThicknessHelper::FromUniformLength(0));
+            cb.CornerRadius(CornerRadiusHelper::FromUniformRadius(11));
+            cb.Background(SolidColorBrush(ToWinUiColor(col)));
+            cb.BorderThickness(ThicknessHelper::FromUniformLength(1));
+            cb.BorderBrush(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(100, 128, 128, 128)));
+            cb.Click([weak, col](IInspectable const&, RoutedEventArgs const&)
+            {
+                if (auto self = weak.get())
+                {
+                    self->m_freeTextStyle.textColor = col;
+                    if (self->m_freeTextInputBox) self->m_freeTextInputBox.Foreground(SolidColorBrush(ToWinUiColor(col)));
+                }
+            });
+            stripRow.Children().Append(cb);
+        }
+
+        auto makeMiniBtn = [](wchar_t const* label, auto&& onClick) -> Button
+        {
+            Button b;
+            b.Content(box_value(label));
+            b.Height(24);
+            b.MinWidth(24);
+            b.Padding(ThicknessHelper::FromLengths(5, 0, 5, 0));
+            b.FontSize(11);
+            b.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(0, 0, 0, 0)));
+            b.BorderThickness(ThicknessHelper::FromUniformLength(0));
+            b.Click(std::forward<decltype(onClick)>(onClick));
+            return b;
+        };
+
+        stripRow.Children().Append(makeMiniBtn(L"A-", [weak](IInspectable const&, RoutedEventArgs const&)
+        {
+            if (auto self = weak.get())
+            {
+                self->m_freeTextStyle.fontSizePt = std::max(7.0f, self->m_freeTextStyle.fontSizePt - 2.0f);
+                if (self->m_freeTextInputBox) self->m_freeTextInputBox.FontSize(self->m_freeTextStyle.fontSizePt * self->m_viewport->State().zoom);
+            }
+        }));
+        stripRow.Children().Append(makeMiniBtn(L"A+", [weak](IInspectable const&, RoutedEventArgs const&)
+        {
+            if (auto self = weak.get())
+            {
+                self->m_freeTextStyle.fontSizePt = std::min(48.0f, self->m_freeTextStyle.fontSizePt + 2.0f);
+                if (self->m_freeTextInputBox) self->m_freeTextInputBox.FontSize(self->m_freeTextStyle.fontSizePt * self->m_viewport->State().zoom);
+            }
+        }));
+
+        Button boldBtn = makeMiniBtn(L"B", [weak](IInspectable const&, RoutedEventArgs const&)
+        {
+            if (auto self = weak.get())
+            {
+                self->m_freeTextStyle.bold = !self->m_freeTextStyle.bold;
+                if (self->m_freeTextInputBox)
+                {
+                    self->m_freeTextInputBox.FontWeight(self->m_freeTextStyle.bold
+                        ? winrt::Microsoft::UI::Text::FontWeights::Bold()
+                        : winrt::Microsoft::UI::Text::FontWeights::Normal());
+                }
+            }
+        });
+        boldBtn.FontWeight(winrt::Microsoft::UI::Text::FontWeights::Bold());
+        stripRow.Children().Append(boldBtn);
+
+        Button italicBtn = makeMiniBtn(L"I", [weak](IInspectable const&, RoutedEventArgs const&)
+        {
+            if (auto self = weak.get())
+            {
+                self->m_freeTextStyle.italic = !self->m_freeTextStyle.italic;
+                if (self->m_freeTextInputBox)
+                {
+                    self->m_freeTextInputBox.FontStyle(self->m_freeTextStyle.italic
+                        ? winrt::Windows::UI::Text::FontStyle::Italic
+                        : winrt::Windows::UI::Text::FontStyle::Normal);
+                }
+            }
+        });
+        italicBtn.FontStyle(winrt::Windows::UI::Text::FontStyle::Italic);
+        stripRow.Children().Append(italicBtn);
+
+        stripRow.Children().Append(makeMiniBtn(L"Delete", [weak](IInspectable const& s, RoutedEventArgs const& a)
+        {
+            if (auto self = weak.get()) self->OnFreeTextDeleteClicked(s, a);
+        }));
+        stripRow.Children().Append(makeMiniBtn(L"Done", [weak](IInspectable const& s, RoutedEventArgs const& a)
+        {
+            if (auto self = weak.get()) self->OnFreeTextCommitClicked(s, a);
+        }));
+        strip.Child(stripRow);
+        Grid::SetRow(strip, 0);
+
+        // Transparent editing box with accent border + top-left Move handle
+        Grid boxHost;
+        Border border;
+        border.CornerRadius(CornerRadiusHelper::FromUniformRadius(3));
+        border.BorderThickness(ThicknessHelper::FromUniformLength(1.5));
+        border.BorderBrush(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(220, 0, 120, 212)));
+        border.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(18, 0, 120, 212)));
 
         TextBox input;
         input.AcceptsReturn(true);
         input.TextWrapping(TextWrapping::Wrap);
         input.MinWidth(180);
-        input.MinHeight(48);
-        input.MaxWidth(360);
-        input.FontSize(12);
+        input.MinHeight(42);
+        input.MaxWidth(420);
+        input.BorderThickness(ThicknessHelper::FromUniformLength(0));
+        input.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(0, 0, 0, 0)));
+        input.FontSize(14);
         input.KeyDown([weak](IInspectable const& s, KeyRoutedEventArgs const& a)
         {
             if (auto self = weak.get()) self->OnFreeTextKeyDown(s, a);
         });
+        border.Child(input);
 
-        StackPanel btns;
-        btns.Orientation(Orientation::Horizontal);
-        btns.HorizontalAlignment(HorizontalAlignment::Right);
-        btns.Spacing(4);
-
-        Button delBtn;
-        delBtn.Content(box_value(L"Delete"));
-        delBtn.Height(24);
-        delBtn.Padding(ThicknessHelper::FromLengths(8, 0, 8, 0));
-        delBtn.FontSize(11);
-        delBtn.Click([weak](IInspectable const& s, RoutedEventArgs const& a)
+        Border moveHandle;
+        moveHandle.Width(20);
+        moveHandle.Height(20);
+        moveHandle.CornerRadius(CornerRadiusHelper::FromUniformRadius(10));
+        moveHandle.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 0, 120, 212)));
+        moveHandle.HorizontalAlignment(HorizontalAlignment::Left);
+        moveHandle.VerticalAlignment(VerticalAlignment::Top);
+        moveHandle.Margin(ThicknessHelper::FromLengths(-10, -10, 0, 0));
+        FontIcon moveIcon;
+        moveIcon.FontFamily(FontFamily(L"Segoe Fluent Icons"));
+        moveIcon.Glyph(L"\xE7C2;");
+        moveIcon.FontSize(10);
+        moveIcon.Foreground(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 255, 255, 255)));
+        moveHandle.Child(moveIcon);
+        ToolTipService::SetToolTip(moveHandle, box_value(L"Drag to move"));
+        moveHandle.PointerPressed([weak, moveHandle](IInspectable const&, PointerRoutedEventArgs const& e)
         {
-            if (auto self = weak.get()) self->OnFreeTextDeleteClicked(s, a);
+            auto self = weak.get();
+            if (!self) return;
+            self->m_freeTextDraggingMove = true;
+            const auto p = e.GetCurrentPoint(self->InlineOverlayCanvas()).Position();
+            self->m_freeTextMoveStartX = p.X;
+            self->m_freeTextMoveStartY = p.Y;
+            self->m_freeTextMoveOrigRect = self->m_freeTextRect;
+            moveHandle.CapturePointer(e.Pointer());
+            e.Handled(true);
+        });
+        moveHandle.PointerMoved([weak](IInspectable const&, PointerRoutedEventArgs const& e)
+        {
+            auto self = weak.get();
+            if (!self || !self->m_freeTextDraggingMove) return;
+            const auto p = e.GetCurrentPoint(self->InlineOverlayCanvas()).Position();
+            const float dxDip = p.X - self->m_freeTextMoveStartX;
+            const float dyDip = p.Y - self->m_freeTextMoveStartY;
+            const float z = std::max(0.1f, self->m_viewport->State().zoom);
+            self->m_freeTextRect.x0 = self->m_freeTextMoveOrigRect.x0 + dxDip / z;
+            self->m_freeTextRect.y0 = self->m_freeTextMoveOrigRect.y0 + dyDip / z;
+            self->m_freeTextRect.x1 = self->m_freeTextMoveOrigRect.x1 + dxDip / z;
+            self->m_freeTextRect.y1 = self->m_freeTextMoveOrigRect.y1 + dyDip / z;
+            float pl = 0, pt = 0, pw = 0, ph = 0;
+            if (self->m_renderer->PageRectDip(self->m_freeTextPage, self->m_viewport->State(), pl, pt, pw, ph))
+            {
+                Canvas::SetLeft(self->m_freeTextWrapper, std::max(4.0f, pl + self->m_freeTextRect.x0 * z));
+                Canvas::SetTop(self->m_freeTextWrapper, std::max(4.0f, pt + self->m_freeTextRect.y0 * z - 36.0f));
+            }
+            e.Handled(true);
+        });
+        moveHandle.PointerReleased([weak, moveHandle](IInspectable const&, PointerRoutedEventArgs const& e)
+        {
+            if (auto self = weak.get()) self->m_freeTextDraggingMove = false;
+            moveHandle.ReleasePointerCapture(e.Pointer());
+            e.Handled(true);
         });
 
-        Button doneBtn;
-        doneBtn.Content(box_value(L"Done"));
-        doneBtn.Height(24);
-        doneBtn.Padding(ThicknessHelper::FromLengths(8, 0, 8, 0));
-        doneBtn.FontSize(11);
-        doneBtn.Click([weak](IInspectable const& s, RoutedEventArgs const& a)
-        {
-            if (auto self = weak.get()) self->OnFreeTextCommitClicked(s, a);
-        });
+        boxHost.Children().Append(border);
+        boxHost.Children().Append(moveHandle);
+        Grid::SetRow(boxHost, 1);
 
-        btns.Children().Append(delBtn);
-        btns.Children().Append(doneBtn);
-        stack.Children().Append(input);
-        stack.Children().Append(btns);
-        border.Child(stack);
+        wrapper.Children().Append(strip);
+        wrapper.Children().Append(boxHost);
 
+        m_freeTextWrapper = wrapper;
         m_freeTextBorder = border;
         m_freeTextInputBox = input;
-        InlineOverlayCanvas().Children().Append(border);
+        InlineOverlayCanvas().Children().Append(wrapper);
         m_freeTextLoaded = true;
     }
 
     m_freeTextEditing = true;
     m_freeTextPage = pageIndex;
+    m_freeTextStyle = ::brink::FreeTextAnnot{};
+    m_freeTextStyle.textColor = m_toolSettings.penColor;
+    m_freeTextStyle.hasBackground = false;
+    m_freeTextStyle.fontSizePt = 12.0f;
 
     if (existingId != 0)
     {
@@ -1563,6 +2222,7 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, uint64_t existingId, flo
             m_freeTextIsNew = false;
             m_freeTextId = existing.id;
             m_freeTextRect = existing.rect;
+            m_freeTextStyle = existing;
             FreeTextInputBox().Text(Utf8ToWide(existing.text));
         }
     }
@@ -1570,22 +2230,29 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, uint64_t existingId, flo
     {
         m_freeTextIsNew = true;
         m_freeTextId = 0;
-        m_freeTextRect = ::brink::PdfRect{ clickXPt, clickYPt, clickXPt + 180.0f, clickYPt + 54.0f };
+        m_freeTextRect = ::brink::PdfRect{ clickXPt, clickYPt, clickXPt + 200.0f, clickYPt + 54.0f };
         FreeTextInputBox().Text(L"");
     }
+
+    const float zoom = m_viewport->State().zoom;
+    m_freeTextInputBox.Foreground(SolidColorBrush(ToWinUiColor(m_freeTextStyle.textColor)));
+    m_freeTextInputBox.FontSize(std::clamp(m_freeTextStyle.fontSizePt * zoom, 10.0f, 48.0f));
+    m_freeTextInputBox.FontWeight(m_freeTextStyle.bold
+        ? winrt::Microsoft::UI::Text::FontWeights::Bold()
+        : winrt::Microsoft::UI::Text::FontWeights::Normal());
+    m_freeTextInputBox.FontStyle(m_freeTextStyle.italic
+        ? winrt::Windows::UI::Text::FontStyle::Italic
+        : winrt::Windows::UI::Text::FontStyle::Normal());
 
     float pl = 0, pt = 0, pw = 0, ph = 0;
     if (m_renderer->PageRectDip(pageIndex, m_viewport->State(), pl, pt, pw, ph))
     {
-        const float zoom = m_viewport->State().zoom;
-        const float x = std::max(8.0f, pl + m_freeTextRect.x0 * zoom);
-        const float y = std::max(8.0f, pt + m_freeTextRect.y0 * zoom);
-        Canvas::SetLeft(FreeTextEditorBorder(), x);
-        Canvas::SetTop(FreeTextEditorBorder(), y);
+        Canvas::SetLeft(m_freeTextWrapper, std::max(4.0f, pl + m_freeTextRect.x0 * zoom));
+        Canvas::SetTop(m_freeTextWrapper, std::max(4.0f, pt + m_freeTextRect.y0 * zoom - 36.0f));
     }
 
     m_renderer->SetEditingFreeTextId(m_freeTextId);
-    m_freeTextBorder.Visibility(Visibility::Visible);
+    m_freeTextWrapper.Visibility(Visibility::Visible);
     InlineOverlayCanvas().Visibility(Visibility::Visible);
     FreeTextInputBox().Focus(FocusState::Programmatic);
     RequestRender();
@@ -1603,12 +2270,11 @@ void MainWindow::CommitFreeTextEditor()
         {
             if (!textUtf8.empty())
             {
-                ::brink::FreeTextAnnot ft{};
+                ::brink::FreeTextAnnot ft = m_freeTextStyle;
                 ft.pageIndex = m_freeTextPage;
                 ft.rect = m_freeTextRect;
                 ft.text = textUtf8;
-                ft.textColor = m_toolSettings.penColor;
-                ft.fontSizePt = 12.0f;
+                ft.hasBackground = false;
                 s->annotations->AddFreeText(std::move(ft));
             }
         }
@@ -1620,7 +2286,10 @@ void MainWindow::CommitFreeTextEditor()
             }
             else
             {
-                s->annotations->UpdateFreeText(m_freeTextId, textUtf8, m_freeTextRect);
+                ::brink::FreeTextAnnot ft = m_freeTextStyle;
+                ft.rect = m_freeTextRect;
+                ft.text = textUtf8;
+                s->annotations->UpdateFreeTextFull(m_freeTextId, ft);
             }
         }
         UpdateTabHeader(*s);
@@ -1636,11 +2305,12 @@ void MainWindow::HideFreeTextEditor()
 {
     m_freeTextEditing = false;
     m_freeTextId = 0;
+    m_freeTextDraggingMove = false;
     m_renderer->SetEditingFreeTextId(0);
-    if (m_freeTextLoaded && m_freeTextBorder)
+    if (m_freeTextLoaded && m_freeTextWrapper)
     {
-        m_freeTextBorder.Visibility(Visibility::Collapsed);
-        if (!m_stickyPopupOpen) InlineOverlayCanvas().Visibility(Visibility::Collapsed);
+        m_freeTextWrapper.Visibility(Visibility::Collapsed);
+        if (!m_stickyPopupOpen && !m_formEditorActive) InlineOverlayCanvas().Visibility(Visibility::Collapsed);
     }
 }
 
@@ -1809,7 +2479,7 @@ void MainWindow::HideStickyNotePopup()
     if (m_stickyPopupLoaded && m_stickyPopupBorder)
     {
         m_stickyPopupBorder.Visibility(Visibility::Collapsed);
-        if (!m_freeTextEditing) InlineOverlayCanvas().Visibility(Visibility::Collapsed);
+        if (!m_freeTextEditing && !m_formEditorActive) InlineOverlayCanvas().Visibility(Visibility::Collapsed);
     }
 }
 
@@ -1920,10 +2590,13 @@ bool MainWindow::EnsureSidebarLoaded()
     tabs.Orientation(Orientation::Horizontal);
     tabs.Spacing(2);
     tabs.VerticalAlignment(VerticalAlignment::Center);
+    m_sideTabsBtn = makeTabBtn(L"Tabs", L"SideTabsBtn", L"Vertical Tabs", ::brink::SidebarTab::Tabs);
+    m_sideTabsBtn.Visibility(m_verticalTabs ? Visibility::Visible : Visibility::Collapsed);
     m_sideOutlineBtn = makeTabBtn(L"TOC", L"SideOutlineBtn", L"Table of Contents", ::brink::SidebarTab::Outline);
     m_sideThumbsBtn = makeTabBtn(L"Pages", L"SideThumbsBtn", L"Page Thumbnails", ::brink::SidebarTab::Thumbnails);
     m_sideSearchBtn = makeTabBtn(L"Find", L"SideSearchBtn", L"Search (Ctrl+F)", ::brink::SidebarTab::Search);
     m_sideMarksBtn = makeTabBtn(L"Notes", L"SideMarksBtn", L"Annotations", ::brink::SidebarTab::Annotations);
+    tabs.Children().Append(m_sideTabsBtn);
     tabs.Children().Append(m_sideOutlineBtn);
     tabs.Children().Append(m_sideThumbsBtn);
     tabs.Children().Append(m_sideSearchBtn);
@@ -1949,6 +2622,75 @@ bool MainWindow::EnsureSidebarLoaded()
     hdr.Children().Append(closeBtn);
     Grid::SetRow(hdr, 0);
     root.Children().Append(hdr);
+
+    // Panel 0: Vertical Tabs (Arc-style cards + dashed "+ New tab" button)
+    Grid tabsPanel;
+    tabsPanel.Visibility(Visibility::Collapsed);
+    tabsPanel.Padding(ThicknessHelper::FromUniformLength(8));
+    RowDefinition tr0, tr1;
+    tr0.Height(GridLengthHelper::FromValueAndType(1.0, GridUnitType::Star));
+    tr1.Height(GridLengthHelper::Auto());
+    tabsPanel.RowDefinitions().Append(tr0);
+    tabsPanel.RowDefinitions().Append(tr1);
+
+    ScrollViewer tabsScroll;
+    StackPanel vTabsList;
+    vTabsList.Spacing(6);
+    tabsScroll.Content(vTabsList);
+    Grid::SetRow(tabsScroll, 0);
+
+    Button newTabBtn;
+    newTabBtn.HorizontalAlignment(HorizontalAlignment::Stretch);
+    newTabBtn.Height(34);
+    newTabBtn.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
+    newTabBtn.CornerRadius(CornerRadiusHelper::FromUniformRadius(6));
+    newTabBtn.BorderThickness(ThicknessHelper::FromUniformLength(1));
+    newTabBtn.Content(box_value(L"+ New tab"));
+    newTabBtn.Click([weak](IInspectable const&, RoutedEventArgs const&)
+    {
+        if (auto self = weak.get())
+        {
+            auto* ns = self->CreateSession(L"New Tab");
+            self->SwitchToSession(ns->sessionId);
+        }
+    });
+    Grid::SetRow(newTabBtn, 1);
+
+    tabsPanel.Children().Append(tabsScroll);
+    tabsPanel.Children().Append(newTabBtn);
+    Grid::SetRow(tabsPanel, 1);
+    root.Children().Append(tabsPanel);
+    m_tabsPanel = tabsPanel;
+    m_verticalTabsList = vTabsList;
+
+    // Right-click context menu on Left Panel (design.md §6.3)
+    panel.RightTapped([weak](IInspectable const& sender, RightTappedRoutedEventArgs const& e)
+    {
+        auto self = weak.get();
+        if (!self) return;
+        MenuFlyout menu;
+        MenuFlyoutItem vtItem;
+        vtItem.Text(self->m_verticalTabs ? L"Turn off vertical tabs" : L"Turn on vertical tabs");
+        vtItem.Click([weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto s = weak.get()) s->ApplyVerticalTabsMode(!s->m_verticalTabs, true);
+        });
+        MenuFlyoutItem ntItem;
+        ntItem.Text(L"New tab");
+        ntItem.Click([weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto s = weak.get()) { auto* ns = s->CreateSession(L"New Tab"); s->SwitchToSession(ns->sessionId); }
+        });
+        MenuFlyoutItem colItem;
+        colItem.Text(L"Collapse panel");
+        colItem.Click([weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto s = weak.get()) s->CloseSidebar();
+        });
+        menu.Items().Append(vtItem);
+        menu.Items().Append(ntItem);
+        menu.Items().Append(MenuFlyoutSeparator{});
+        menu.Items().Append(colItem);
+        menu.ShowAt(sender.as<FrameworkElement>(), e.GetPosition(sender.as<UIElement>()));
+        e.Handled(true);
+    });
 
     // Panel 1: Outline (TOC)
     Grid outlineGrid;
@@ -2008,6 +2750,16 @@ bool MainWindow::EnsureSidebarLoaded()
     searchGrid.RowDefinitions().Append(sr1);
     searchGrid.RowDefinitions().Append(sr2);
 
+    Grid searchInputRow;
+    searchInputRow.ColumnSpacing(4);
+    ColumnDefinition sic0, sic1, sic2;
+    sic0.Width(GridLengthHelper::FromValueAndType(1.0, GridUnitType::Star));
+    sic1.Width(GridLengthHelper::Auto());
+    sic2.Width(GridLengthHelper::Auto());
+    searchInputRow.ColumnDefinitions().Append(sic0);
+    searchInputRow.ColumnDefinitions().Append(sic1);
+    searchInputRow.ColumnDefinitions().Append(sic2);
+
     TextBox searchBox;
     searchBox.PlaceholderText(L"Search text...");
     AutomationProperties::SetAutomationId(searchBox, L"SearchInputBox");
@@ -2019,8 +2771,51 @@ bool MainWindow::EnsureSidebarLoaded()
     {
         if (auto self = weak.get()) self->OnSearchTextChanged(s, a);
     });
-    Grid::SetRow(searchBox, 0);
-    searchGrid.Children().Append(searchBox);
+    Grid::SetColumn(searchBox, 0);
+
+    Primitives::ToggleButton matchCaseBtn;
+    matchCaseBtn.Content(box_value(L"Aa"));
+    matchCaseBtn.Width(30);
+    matchCaseBtn.Height(30);
+    matchCaseBtn.Padding(ThicknessHelper::FromUniformLength(0));
+    matchCaseBtn.FontSize(11);
+    ToolTipService::SetToolTip(matchCaseBtn, box_value(L"Match case"));
+    matchCaseBtn.Click([weak](IInspectable const&, RoutedEventArgs const&)
+    {
+        if (auto self = weak.get())
+        {
+            if (auto* sess = self->ActiveSession(); sess && sess->isOpen)
+            {
+                const auto chk = self->m_searchMatchCaseBtn.IsChecked();
+                sess->searchMatchCase = chk && chk.GetBoolean();
+                self->OnSearchTextChanged(nullptr, nullptr);
+            }
+        }
+    });
+    Grid::SetColumn(matchCaseBtn, 1);
+
+    Button clearSearchBtn;
+    clearSearchBtn.Width(28);
+    clearSearchBtn.Height(30);
+    clearSearchBtn.Padding(ThicknessHelper::FromUniformLength(0));
+    FontIcon clrIcon;
+    clrIcon.FontFamily(FontFamily(L"Segoe Fluent Icons"));
+    clrIcon.Glyph(L"\xE711");
+    clrIcon.FontSize(10);
+    clearSearchBtn.Content(clrIcon);
+    ToolTipService::SetToolTip(clearSearchBtn, box_value(L"Clear search"));
+    clearSearchBtn.Click([weak](IInspectable const&, RoutedEventArgs const&)
+    {
+        if (auto self = weak.get(); self && self->m_searchInputBox) self->m_searchInputBox.Text(L"");
+    });
+    Grid::SetColumn(clearSearchBtn, 2);
+
+    searchInputRow.Children().Append(searchBox);
+    searchInputRow.Children().Append(matchCaseBtn);
+    searchInputRow.Children().Append(clearSearchBtn);
+    Grid::SetRow(searchInputRow, 0);
+    searchGrid.Children().Append(searchInputRow);
+    m_searchMatchCaseBtn = matchCaseBtn;
 
     Grid searchBar;
     TextBlock searchStatus;
@@ -2135,15 +2930,23 @@ void MainWindow::SwitchSidebarTab(::brink::SidebarTab tab)
     if (!m_sidebarLoaded) return;
     m_activeSidebarTab = tab;
 
+    if (m_sideTabsBtn) m_sideTabsBtn.IsChecked(tab == ::brink::SidebarTab::Tabs);
     SideOutlineBtn().IsChecked(tab == ::brink::SidebarTab::Outline);
     SideThumbsBtn().IsChecked(tab == ::brink::SidebarTab::Thumbnails);
     SideSearchBtn().IsChecked(tab == ::brink::SidebarTab::Search);
     SideMarksBtn().IsChecked(tab == ::brink::SidebarTab::Annotations);
 
+    if (m_tabsPanel) m_tabsPanel.Visibility(tab == ::brink::SidebarTab::Tabs ? Visibility::Visible : Visibility::Collapsed);
     OutlinePanel().Visibility(tab == ::brink::SidebarTab::Outline ? Visibility::Visible : Visibility::Collapsed);
     ThumbnailsGridView().Visibility(tab == ::brink::SidebarTab::Thumbnails ? Visibility::Visible : Visibility::Collapsed);
     SearchPanel().Visibility(tab == ::brink::SidebarTab::Search ? Visibility::Visible : Visibility::Collapsed);
     AnnotationsPanel().Visibility(tab == ::brink::SidebarTab::Annotations ? Visibility::Visible : Visibility::Collapsed);
+
+    if (tab == ::brink::SidebarTab::Tabs)
+    {
+        RefreshVerticalTabsList();
+        return;
+    }
 
     auto* s = ActiveSession();
     if (!s || !s->isOpen) return;
@@ -2194,7 +2997,8 @@ void MainWindow::OnSearchButtonClicked(IInspectable const&, RoutedEventArgs cons
 
 void MainWindow::OnSidebarTabClicked(IInspectable const& sender, RoutedEventArgs const&)
 {
-    if (sender == SideOutlineBtn()) SwitchSidebarTab(::brink::SidebarTab::Outline);
+    if (sender == m_sideTabsBtn) SwitchSidebarTab(::brink::SidebarTab::Tabs);
+    else if (sender == SideOutlineBtn()) SwitchSidebarTab(::brink::SidebarTab::Outline);
     else if (sender == SideThumbsBtn()) SwitchSidebarTab(::brink::SidebarTab::Thumbnails);
     else if (sender == SideSearchBtn()) SwitchSidebarTab(::brink::SidebarTab::Search);
     else if (sender == SideMarksBtn()) SwitchSidebarTab(::brink::SidebarTab::Annotations);
@@ -2331,8 +3135,13 @@ void MainWindow::OnThumbnailContainerChanging(ListViewBase const&, ContainerCont
 
 void MainWindow::ApplyThumbnailPixels(uint32_t pageIndex, const ::brink::PixelBuffer& pixels)
 {
-    auto it = m_thumbnailImages.find(pageIndex);
-    if (it == m_thumbnailImages.end() || !it->second || pixels.Empty()) return;
+    if (pixels.Empty()) return;
+
+    auto sideIt = m_thumbnailImages.find(pageIndex);
+    auto orgIt = m_organizerImages.find(pageIndex);
+    const bool hasSide = (sideIt != m_thumbnailImages.end() && sideIt->second);
+    const bool hasOrg = (orgIt != m_organizerImages.end() && orgIt->second);
+    if (!hasSide && !hasOrg) return;
 
     try
     {
@@ -2347,7 +3156,8 @@ void MainWindow::ApplyThumbnailPixels(uint32_t pageIndex, const ::brink::PixelBu
             winrt::Windows::Graphics::Imaging::BitmapAlphaMode::Premultiplied);
         winrt::Microsoft::UI::Xaml::Media::Imaging::SoftwareBitmapSource src;
         src.SetBitmapAsync(sb);
-        it->second.Source(src);
+        if (hasSide) sideIt->second.Source(src);
+        if (hasOrg) orgIt->second.Source(src);
     }
     catch (...)
     {
@@ -2386,7 +3196,7 @@ void MainWindow::OnSearchTextChanged(IInspectable const&, TextChangedEventArgs c
     }
 
     s->searchInProgress = true;
-    s->activeSearchId = s->worker->RequestSearch(s->docId, query);
+    s->activeSearchId = s->worker->RequestSearch(s->docId, query, s->searchMatchCase);
     RefreshSearchResultsList();
     RequestRender();
 }
@@ -2522,8 +3332,8 @@ void MainWindow::RefreshAnnotationsList()
     {
         const auto& m = m_displayedMarkups[i];
         Grid row;
-        row.Padding(ThicknessHelper::FromLengths(6, 5, 4, 5));
-        row.ColumnSpacing(6);
+        row.Padding(ThicknessHelper::FromLengths(0, 4, 4, 4));
+        row.ColumnSpacing(8);
         row.Tag(box_value(static_cast<uint32_t>(i)));
         ColumnDefinition c0, c1, c2;
         c0.Width(GridLengthHelper::Auto());
@@ -2533,12 +3343,13 @@ void MainWindow::RefreshAnnotationsList()
         row.ColumnDefinitions().Append(c1);
         row.ColumnDefinitions().Append(c2);
 
-        winrt::Microsoft::UI::Xaml::Shapes::Ellipse dot;
-        dot.Width(10);
-        dot.Height(10);
-        dot.Fill(SolidColorBrush(ToWinUiColor(m.color)));
-        dot.VerticalAlignment(VerticalAlignment::Center);
-        Grid::SetColumn(dot, 0);
+        // Color-coded left accent bar (design.md §3 Notes feed)
+        Border accentBar;
+        accentBar.Width(4);
+        accentBar.CornerRadius(CornerRadiusHelper::FromUniformRadius(2));
+        accentBar.VerticalAlignment(VerticalAlignment::Stretch);
+        accentBar.Background(SolidColorBrush(ToWinUiColor(m.color)));
+        Grid::SetColumn(accentBar, 0);
 
         StackPanel info;
         TextBlock title;
@@ -2581,7 +3392,7 @@ void MainWindow::RefreshAnnotationsList()
         });
         Grid::SetColumn(delBtn, 2);
 
-        row.Children().Append(dot);
+        row.Children().Append(accentBar);
         row.Children().Append(info);
         row.Children().Append(delBtn);
         list.Items().Append(row);
@@ -2622,85 +3433,21 @@ void MainWindow::OnToolSelected(IInspectable const& sender, RoutedEventArgs cons
     if (sender == PanToolButton()) SelectTool(::brink::InkTool::Pan);
     else if (sender == PenToolButton()) SelectTool(::brink::InkTool::Pen);
     else if (sender == HighlighterToolButton()) SelectTool(::brink::InkTool::Highlighter);
-    else if (sender == StrokeEraserToolButton()) SelectTool(::brink::InkTool::WholeStrokeEraser);
-    else if (sender == PrecisionEraserToolButton()) SelectTool(::brink::InkTool::PrecisionEraser);
+    else if (sender == EraserToolButton())
+    {
+        if (m_toolSettings.activeTool == ::brink::InkTool::PrecisionEraser)
+            SelectTool(::brink::InkTool::PrecisionEraser);
+        else
+            SelectTool(::brink::InkTool::WholeStrokeEraser);
+    }
+    else if (sender == ShapesToolButton()) SelectTool(::brink::InkTool::Shape);
     else if (sender == TextBoxToolButton()) SelectTool(::brink::InkTool::TextBox);
-    else if (sender == StickyNoteToolButton()) SelectTool(::brink::InkTool::StickyNote);
 }
 
-void MainWindow::OnColorSwatchClicked(IInspectable const& sender, RoutedEventArgs const&)
-{
-    int idx = -1;
-    if (sender == Swatch0()) idx = 0;
-    else if (sender == Swatch1()) idx = 1;
-    else if (sender == Swatch2()) idx = 2;
-    else if (sender == Swatch3()) idx = 3;
-    else if (sender == Swatch4()) idx = 4;
-    else if (sender == Swatch5()) idx = 5;
-    if (idx < 0 || idx >= 6) return;
-
-    const bool isHighlighter =
-        (m_toolSettings.activeTool == ::brink::InkTool::Highlighter) ||
-        (m_toolSettings.activeTool == ::brink::InkTool::Pan &&
-         m_toolSettings.lastInkKind == ::brink::InkStrokeKind::Highlighter);
-
-    if (isHighlighter) m_toolSettings.highlighterColor = kHighlighterColors[static_cast<size_t>(idx)];
-    else m_toolSettings.penColor = kPenColors[static_cast<size_t>(idx)];
-
-    if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
-    PersistState();
-    RefreshStylePreview();
-    StyleFlyout().Hide();
-}
-
-void MainWindow::OnWidthPresetClicked(IInspectable const& sender, RoutedEventArgs const&)
-{
-    int idx = -1;
-    if (sender == WidthPreset0()) idx = 0;
-    else if (sender == WidthPreset1()) idx = 1;
-    else if (sender == WidthPreset2()) idx = 2;
-    else if (sender == WidthPreset3()) idx = 3;
-    if (idx < 0 || idx >= 4) return;
-
-    if (m_toolSettings.activeTool == ::brink::InkTool::WholeStrokeEraser ||
-        m_toolSettings.activeTool == ::brink::InkTool::PrecisionEraser)
-    {
-        m_toolSettings.eraserRadiusPt = kEraserRadiiPt[static_cast<size_t>(idx)];
-    }
-    else if (m_toolSettings.activeTool == ::brink::InkTool::Highlighter ||
-             (m_toolSettings.activeTool == ::brink::InkTool::Pan &&
-              m_toolSettings.lastInkKind == ::brink::InkStrokeKind::Highlighter))
-    {
-        m_toolSettings.highlighterWidthPt = kHighlighterWidthsPt[static_cast<size_t>(idx)];
-    }
-    else
-    {
-        m_toolSettings.penWidthPt = kPenWidthsPt[static_cast<size_t>(idx)];
-    }
-
-    if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
-    PersistState();
-    RefreshStylePreview();
-    StyleFlyout().Hide();
-}
-
-void MainWindow::OnSmartHighlightToggled(IInspectable const&, RoutedEventArgs const&)
-{
-    if (m_syncingControls) return;
-    m_toolSettings.highlighterMode = SmartHighlightSwitch().IsOn()
-        ? ::brink::HighlighterMode::SmartText
-        : ::brink::HighlighterMode::Freehand;
-    if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
-    PersistState();
-}
-
-void MainWindow::OnPressureToggled(IInspectable const&, RoutedEventArgs const&)
-{
-    const auto checked = PressureToggleButton().IsChecked();
-    m_toolSettings.pressureSensitive = checked && checked.GetBoolean();
-    if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
-    PersistState();
-}
+void MainWindow::OnColorSwatchClicked(IInspectable const&, RoutedEventArgs const&) {}
+void MainWindow::OnWidthPresetClicked(IInspectable const&, RoutedEventArgs const&) {}
+void MainWindow::OnSmartHighlightToggled(IInspectable const&, RoutedEventArgs const&) {}
+void MainWindow::OnPressureToggled(IInspectable const&, RoutedEventArgs const&) {}
 
 void MainWindow::OnTouchDrawToggled(IInspectable const&, RoutedEventArgs const&)
 {
@@ -2829,7 +3576,8 @@ void MainWindow::ToggleFullScreen()
     catch (...)
     {
     }
-    TitleBarRow().Height(GridLengthHelper::FromPixels(m_isFullScreen ? 0.0 : 40.0));
+    TitleBarRow().Height(GridLengthHelper::FromPixels(m_isFullScreen ? 0.0 : 38.0));
+    ToolbarRow().Height(GridLengthHelper::FromPixels(m_isFullScreen ? 0.0 : 42.0));
     TopToolbar().Visibility(m_isFullScreen ? Visibility::Collapsed : Visibility::Visible);
     if (m_isFullScreen && m_sidebarOpen) CloseSidebar();
     UpdateCanvasSize();
@@ -2860,13 +3608,20 @@ void MainWindow::RefreshToolbarUi()
     PanToolButton().IsChecked(m_toolSettings.activeTool == ::brink::InkTool::Pan);
     PenToolButton().IsChecked(m_toolSettings.activeTool == ::brink::InkTool::Pen);
     HighlighterToolButton().IsChecked(m_toolSettings.activeTool == ::brink::InkTool::Highlighter);
-    StrokeEraserToolButton().IsChecked(m_toolSettings.activeTool == ::brink::InkTool::WholeStrokeEraser);
-    PrecisionEraserToolButton().IsChecked(m_toolSettings.activeTool == ::brink::InkTool::PrecisionEraser);
+    EraserToolButton().IsChecked(
+        m_toolSettings.activeTool == ::brink::InkTool::WholeStrokeEraser ||
+        m_toolSettings.activeTool == ::brink::InkTool::PrecisionEraser);
+    ShapesToolButton().IsChecked(m_toolSettings.activeTool == ::brink::InkTool::Shape);
     TextBoxToolButton().IsChecked(m_toolSettings.activeTool == ::brink::InkTool::TextBox);
-    StickyNoteToolButton().IsChecked(m_toolSettings.activeTool == ::brink::InkTool::StickyNote);
-    PressureToggleButton().IsChecked(m_toolSettings.pressureSensitive);
     TouchDrawToggleButton().IsChecked(m_toolSettings.drawWithTouchOrMouse);
-    SmartHighlightSwitch().IsOn(m_toolSettings.highlighterMode == ::brink::HighlighterMode::SmartText);
+
+    EraserModeIcon().Glyph(
+        m_toolSettings.activeTool == ::brink::InkTool::PrecisionEraser ? L"\xED60" : L"\xE75C");
+
+    ThemeSystemBtn().IsChecked(m_appState.themeMode == ::brink::AppThemeMode::System);
+    ThemeLightBtn().IsChecked(m_appState.themeMode == ::brink::AppThemeMode::Light);
+    ThemeDarkBtn().IsChecked(m_appState.themeMode == ::brink::AppThemeMode::Dark);
+    DarkPaperSwitch().IsOn(m_appState.darkPaperInDarkMode);
     m_syncingControls = false;
 
     RefreshStylePreview();
@@ -2875,42 +3630,8 @@ void MainWindow::RefreshToolbarUi()
 
 void MainWindow::RefreshStylePreview()
 {
-    const bool isEraser =
-        m_toolSettings.activeTool == ::brink::InkTool::WholeStrokeEraser ||
-        m_toolSettings.activeTool == ::brink::InkTool::PrecisionEraser;
-    const bool isHighlighter =
-        (m_toolSettings.activeTool == ::brink::InkTool::Highlighter) ||
-        (m_toolSettings.activeTool == ::brink::InkTool::Pan &&
-         m_toolSettings.lastInkKind == ::brink::InkStrokeKind::Highlighter);
-
-    const auto& palette = isHighlighter ? kHighlighterColors : kPenColors;
-    SwatchDot0().Fill(SolidColorBrush(ToWinUiColor(palette[0])));
-    SwatchDot1().Fill(SolidColorBrush(ToWinUiColor(palette[1])));
-    SwatchDot2().Fill(SolidColorBrush(ToWinUiColor(palette[2])));
-    SwatchDot3().Fill(SolidColorBrush(ToWinUiColor(palette[3])));
-    SwatchDot4().Fill(SolidColorBrush(ToWinUiColor(palette[4])));
-    SwatchDot5().Fill(SolidColorBrush(ToWinUiColor(palette[5])));
-
-    wchar_t widthBuf[32]{};
-    if (isEraser)
-    {
-        FlyoutHeaderText().Text(L"Eraser Size");
-        StyleColorDot().Fill(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 140, 140, 150)));
-        swprintf_s(widthBuf, L"%.0f pt", m_toolSettings.eraserRadiusPt * 2.0f);
-    }
-    else if (isHighlighter)
-    {
-        FlyoutHeaderText().Text(L"Highlighter Color");
-        StyleColorDot().Fill(SolidColorBrush(ToWinUiColor(m_toolSettings.highlighterColor)));
-        swprintf_s(widthBuf, L"%.0f pt", m_toolSettings.highlighterWidthPt);
-    }
-    else
-    {
-        FlyoutHeaderText().Text(L"Pen Color");
-        StyleColorDot().Fill(SolidColorBrush(ToWinUiColor(m_toolSettings.penColor)));
-        swprintf_s(widthBuf, L"%.1f pt", m_toolSettings.penWidthPt);
-    }
-    StyleWidthText().Text(widthBuf);
+    PenNibFillPath().Fill(SolidColorBrush(ToWinUiColor(m_toolSettings.penColor)));
+    HighlighterChiselFillPath().Fill(SolidColorBrush(ToWinUiColor(m_toolSettings.highlighterColor)));
 }
 
 void MainWindow::RefreshUndoDirtyUi()
@@ -2925,7 +3646,8 @@ void MainWindow::RefreshUndoDirtyUi()
     }
     UndoButton().IsEnabled(s->annotations->CanUndo());
     RedoButton().IsEnabled(s->annotations->CanRedo());
-    UnsavedDot().Visibility(s->annotations->IsDirty() ? Visibility::Visible : Visibility::Collapsed);
+    UnsavedDot().Visibility(IsSessionDirty(*s) ? Visibility::Visible : Visibility::Collapsed);
+    if (m_verticalTabs) RefreshVerticalTabsList();
 }
 
 // =========================================================================
@@ -2956,7 +3678,6 @@ void MainWindow::BeginSaveToPath(::brink::DocumentSession& session, const std::w
     session.transientStatusSuffix = L"Saving...";
     if (session.sessionId == m_activeSessionId)
     {
-        SaveButton().IsEnabled(false);
         UpdateStatusText();
     }
 
@@ -3075,7 +3796,7 @@ void MainWindow::OnRootKeyDown(IInspectable const&, KeyRoutedEventArgs const& ar
 {
     // Don't steal single-key shortcuts while typing inside a TextBox.
     auto focused = FocusManager::GetFocusedElement(RootGrid().XamlRoot());
-    const bool inTextBox = (focused && focused.try_as<TextBox>() != nullptr);
+    const bool inTextBox = (focused && (focused.try_as<TextBox>() != nullptr || focused.try_as<PasswordBox>() != nullptr));
 
     const auto ctrlState = Microsoft::UI::Input::InputKeyboardSource::GetKeyStateForCurrentThread(VirtualKey::Control);
     const bool ctrlDown = (ctrlState & Windows::UI::Core::CoreVirtualKeyStates::Down) ==
@@ -3142,8 +3863,26 @@ void MainWindow::OnRootKeyDown(IInspectable const&, KeyRoutedEventArgs const& ar
         args.Handled(true);
         return;
     }
+    if (ctrlDown && shiftDown && key == VirtualKey::O)
+    {
+        OnOrganizePagesClicked(nullptr, nullptr);
+        args.Handled(true);
+        return;
+    }
+    if (key == VirtualKey::Escape && m_organizerOpen)
+    {
+        ClosePageOrganizer();
+        args.Handled(true);
+        return;
+    }
+    if (key == VirtualKey::Escape && m_formEditorActive)
+    {
+        HideFormFieldEditor();
+        args.Handled(true);
+        return;
+    }
 
-    if (inTextBox || !m_renderer->HasDocument()) return;
+    if (inTextBox || !m_renderer->HasDocument() || m_organizerOpen) return;
 
     if (ctrlDown && key == VirtualKey::C)
     {
@@ -3154,6 +3893,18 @@ void MainWindow::OnRootKeyDown(IInspectable const&, KeyRoutedEventArgs const& ar
     if (ctrlDown && key == VirtualKey::S)
     {
         TriggerSave(shiftDown);
+        args.Handled(true);
+        return;
+    }
+    if (ctrlDown && key == VirtualKey::P)
+    {
+        TriggerPrintActiveFile();
+        args.Handled(true);
+        return;
+    }
+    if (ctrlDown && shiftDown && key == VirtualKey::T)
+    {
+        ReopenLastClosedTab();
         args.Handled(true);
         return;
     }
@@ -3173,8 +3924,9 @@ void MainWindow::OnRootKeyDown(IInspectable const&, KeyRoutedEventArgs const& ar
 
     if (!ctrlDown)
     {
-        if (key == VirtualKey::Escape) { SelectTool(::brink::InkTool::Pan); args.Handled(true); return; }
-        if (key == VirtualKey::P) { SelectTool(::brink::InkTool::Pen); args.Handled(true); return; }
+        if (key == VirtualKey::Escape) { OnExitMarkupModeClicked(nullptr, nullptr); args.Handled(true); return; }
+        if (key == VirtualKey::P) { SetBarMode(BarMode::Markup); SelectTool(::brink::InkTool::Pen); args.Handled(true); return; }
+        if (key == VirtualKey::S) { SetBarMode(BarMode::Markup); SelectTool(::brink::InkTool::Shape); args.Handled(true); return; }
         if (key == VirtualKey::H)
         {
             if (auto* s = ActiveSession(); s && s->selection.valid)
@@ -3183,6 +3935,7 @@ void MainWindow::OnRootKeyDown(IInspectable const&, KeyRoutedEventArgs const& ar
             }
             else
             {
+                SetBarMode(BarMode::Markup);
                 SelectTool(::brink::InkTool::Highlighter);
             }
             args.Handled(true);
@@ -3190,11 +3943,12 @@ void MainWindow::OnRootKeyDown(IInspectable const&, KeyRoutedEventArgs const& ar
         }
         if (key == VirtualKey::E)
         {
+            SetBarMode(BarMode::Markup);
             SelectTool(shiftDown ? ::brink::InkTool::PrecisionEraser : ::brink::InkTool::WholeStrokeEraser);
             args.Handled(true);
             return;
         }
-        if (key == VirtualKey::T) { SelectTool(::brink::InkTool::TextBox); args.Handled(true); return; }
+        if (key == VirtualKey::T) { SetBarMode(BarMode::Markup); SelectTool(::brink::InkTool::TextBox); args.Handled(true); return; }
         if (key == VirtualKey::N) { SelectTool(::brink::InkTool::StickyNote); args.Handled(true); return; }
     }
 
@@ -3269,33 +4023,19 @@ void MainWindow::UpdateStatusText()
 {
     if (!m_renderer || !m_renderer->HasDocument())
     {
-        if (m_lastStatusTotal != 0)
-        {
-            m_lastStatusPage = 0;
-            m_lastStatusTotal = 0;
-            m_lastStatusZoomPct = -1;
-            m_lastStatusCacheTenthsMb = -1;
-            m_lastStatusSuffix.clear();
-            StatusText().Text(L"");
-        }
+        PageJumpPanel().Visibility(Visibility::Collapsed);
+        m_lastStatusPage = 0;
+        m_lastStatusTotal = 0;
+        m_lastStatusZoomPct = -1;
         return;
     }
-
-    const auto* s = ActiveSession();
-    const std::wstring suffix = s ? s->transientStatusSuffix : std::wstring{};
 
     const auto& vp = m_viewport->State();
     const uint32_t curPage = m_renderer->CurrentPageIndex(vp) + 1;
     const uint32_t totalPages = m_renderer->PageCount();
     const int zoomPct = static_cast<int>(std::lround((vp.zoom / 1.333333f) * 100.0f));
-    const int cacheTenthsMb = static_cast<int>(std::lround(
-        (static_cast<double>(m_renderer->GpuCacheBytes()) / (1024.0 * 1024.0)) * 10.0));
 
-    if (curPage == m_lastStatusPage &&
-        totalPages == m_lastStatusTotal &&
-        zoomPct == m_lastStatusZoomPct &&
-        cacheTenthsMb == m_lastStatusCacheTenthsMb &&
-        suffix == m_lastStatusSuffix)
+    if (curPage == m_lastStatusPage && totalPages == m_lastStatusTotal && zoomPct == m_lastStatusZoomPct)
     {
         return;
     }
@@ -3303,21 +4043,2010 @@ void MainWindow::UpdateStatusText()
     m_lastStatusPage = curPage;
     m_lastStatusTotal = totalPages;
     m_lastStatusZoomPct = zoomPct;
-    m_lastStatusCacheTenthsMb = cacheTenthsMb;
-    m_lastStatusSuffix = suffix;
 
-    wchar_t buf[256]{};
-    if (suffix.empty())
+    PageJumpPanel().Visibility(Visibility::Visible);
+    if (auto focused = Input::FocusManager::GetFocusedElement(RootGrid().XamlRoot()); focused != PageJumpBox())
     {
-        swprintf_s(buf, L"Page %u/%u • %d%% • %.1f MB",
-            curPage, totalPages, zoomPct, static_cast<double>(cacheTenthsMb) / 10.0);
+        PageJumpBox().Text(winrt::to_hstring(curPage));
+    }
+    PageCountText().Text(L"of " + winrt::to_hstring(totalPages));
+    ZoomPercentText().Text(winrt::to_hstring(zoomPct) + L"%");
+}
+
+// =========================================================================
+// Milestone 4: Deferred Virtualized Page Organizer (0 elements until opened)
+// =========================================================================
+
+void MainWindow::OnOrganizePagesClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    if (m_organizerOpen)
+    {
+        ClosePageOrganizer();
     }
     else
     {
-        swprintf_s(buf, L"%s • Page %u/%u • %d%%",
-            suffix.c_str(), curPage, totalPages, zoomPct);
+        OpenPageOrganizer();
     }
-    StatusText().Text(buf);
+}
+
+void MainWindow::OpenPageOrganizer()
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen) return;
+
+    if (m_freeTextEditing) CommitFreeTextEditor();
+    if (m_stickyPopupOpen) HideStickyNotePopup();
+    if (m_formEditorActive) CommitFormFieldEditor();
+
+    if (!m_organizerRoot)
+    {
+        auto weak = get_weak();
+
+        Grid root;
+        root.Background(Application::Current().Resources().Lookup(box_value(L"SolidBackgroundFillColorBaseBrush")).try_as<Brush>());
+        RowDefinition r0, r1;
+        r0.Height(GridLengthHelper::Auto());
+        r1.Height(GridLengthHelper::FromValueAndType(1.0, GridUnitType::Star));
+        root.RowDefinitions().Append(r0);
+        root.RowDefinitions().Append(r1);
+
+        // Header toolbar
+        Border hdrBar;
+        hdrBar.Padding(ThicknessHelper::FromLengths(12, 8, 12, 8));
+        hdrBar.BorderThickness(ThicknessHelper::FromLengths(0, 0, 0, 1));
+        hdrBar.Background(Application::Current().Resources().Lookup(box_value(L"LayerFillColorDefaultBrush")).try_as<Brush>());
+        hdrBar.BorderBrush(Application::Current().Resources().Lookup(box_value(L"CardStrokeColorDefaultBrush")).try_as<Brush>());
+
+        Grid hdrGrid;
+        hdrGrid.ColumnSpacing(10);
+        ColumnDefinition hc0, hc1, hc2;
+        hc0.Width(GridLengthHelper::Auto());
+        hc1.Width(GridLengthHelper::FromValueAndType(1.0, GridUnitType::Star));
+        hc2.Width(GridLengthHelper::Auto());
+        hdrGrid.ColumnDefinitions().Append(hc0);
+        hdrGrid.ColumnDefinitions().Append(hc1);
+        hdrGrid.ColumnDefinitions().Append(hc2);
+
+        StackPanel leftPanel;
+        leftPanel.Orientation(Orientation::Horizontal);
+        leftPanel.Spacing(10);
+        leftPanel.VerticalAlignment(VerticalAlignment::Center);
+
+        TextBlock title;
+        title.Text(L"Organize Pages");
+        title.FontSize(14);
+        title.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
+        title.VerticalAlignment(VerticalAlignment::Center);
+
+        TextBlock countText;
+        countText.FontSize(12);
+        countText.Opacity(0.7);
+        countText.VerticalAlignment(VerticalAlignment::Center);
+
+        TextBlock selText;
+        selText.FontSize(12);
+        selText.Opacity(0.7);
+        selText.VerticalAlignment(VerticalAlignment::Center);
+
+        TextBlock signedText;
+        signedText.Text(L"[Signed PDF — modifying invalidates signatures]");
+        signedText.FontSize(11);
+        signedText.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
+        signedText.Foreground(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 217, 119, 6)));
+        signedText.VerticalAlignment(VerticalAlignment::Center);
+
+        leftPanel.Children().Append(title);
+        leftPanel.Children().Append(countText);
+        leftPanel.Children().Append(selText);
+        leftPanel.Children().Append(signedText);
+        Grid::SetColumn(leftPanel, 0);
+
+        StackPanel actionPanel;
+        actionPanel.Orientation(Orientation::Horizontal);
+        actionPanel.Spacing(4);
+        actionPanel.HorizontalAlignment(HorizontalAlignment::Center);
+        actionPanel.VerticalAlignment(VerticalAlignment::Center);
+
+        auto makeBtn = [](wchar_t const* label, auto&& onClick) -> Button
+        {
+            Button b;
+            b.Content(box_value(label));
+            b.Height(28);
+            b.Padding(ThicknessHelper::FromLengths(7, 0, 7, 0));
+            b.FontSize(11);
+            b.Click(std::forward<decltype(onClick)>(onClick));
+            return b;
+        };
+
+        actionPanel.Children().Append(makeBtn(L"← Left", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OnOrganizerMoveSelected(-1);
+        }));
+        actionPanel.Children().Append(makeBtn(L"Right →", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OnOrganizerMoveSelected(1);
+        }));
+        actionPanel.Children().Append(makeBtn(L"Rotate CCW", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OnOrganizerRotateSelected(-90);
+        }));
+        actionPanel.Children().Append(makeBtn(L"Rotate CW", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OnOrganizerRotateSelected(90);
+        }));
+        actionPanel.Children().Append(makeBtn(L"Delete", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OnOrganizerDeleteSelected();
+        }));
+        actionPanel.Children().Append(makeBtn(L"+ Blank page", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get())
+            {
+                auto* sess = self->ActiveSession();
+                if (!sess || !sess->isOpen) return;
+                const auto sel = self->GetOrganizerSelectedPages();
+                const uint32_t insertAt = sel.empty() ? sess->metadata.pageCount : (sel.back() + 1);
+                ::brink::PageOpRequest req{};
+                req.kind = ::brink::PageOpKind::InsertBlank;
+                req.insertAtIndex = insertAt;
+                sess->worker->RequestPageOp(sess->docId, std::move(req));
+            }
+        }));
+        actionPanel.Children().Append(makeBtn(L"Merge PDF…", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OnOrganizerMergePickerAsync();
+        }));
+        actionPanel.Children().Append(makeBtn(L"Extract…", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OnOrganizerExtractPickerAsync();
+        }));
+        Grid::SetColumn(actionPanel, 1);
+
+        StackPanel rightPanel;
+        rightPanel.Orientation(Orientation::Horizontal);
+        rightPanel.Spacing(6);
+        rightPanel.VerticalAlignment(VerticalAlignment::Center);
+
+        rightPanel.Children().Append(makeBtn(L"Select All", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get(); self && self->m_organizerGrid) self->m_organizerGrid.SelectAll();
+        }));
+
+        Button doneBtn = makeBtn(L"Done", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->ClosePageOrganizer();
+        });
+        if (auto accentStyle = Application::Current().Resources().TryLookup(box_value(L"AccentButtonStyle")).try_as<Style>())
+        {
+            doneBtn.Style(accentStyle);
+        }
+        rightPanel.Children().Append(doneBtn);
+        Grid::SetColumn(rightPanel, 2);
+
+        hdrGrid.Children().Append(leftPanel);
+        hdrGrid.Children().Append(actionPanel);
+        hdrGrid.Children().Append(rightPanel);
+        hdrBar.Child(hdrGrid);
+        Grid::SetRow(hdrBar, 0);
+
+        // Virtualized drag-and-drop GridView
+        GridView grid;
+        grid.Padding(ThicknessHelper::FromUniformLength(16));
+        grid.SelectionMode(ListViewSelectionMode::Extended);
+        grid.CanDragItems(true);
+        grid.CanReorderItems(true);
+        grid.AllowDrop(true);
+        grid.IsItemClickEnabled(false);
+        grid.ContainerContentChanging([weak](ListViewBase const&, ContainerContentChangingEventArgs const& args)
+        {
+            if (args.InRecycleQueue()) return;
+            auto self = weak.get();
+            if (!self) return;
+            auto* sess = self->ActiveSession();
+            if (!sess || !sess->isOpen) return;
+            if (auto card = args.Item().try_as<StackPanel>())
+            {
+                const uint32_t pageIdx = unbox_value<uint32_t>(card.Tag());
+                if (sess->thumbLoaded.find(pageIdx) == sess->thumbLoaded.end() &&
+                    sess->thumbPending.find(pageIdx) == sess->thumbPending.end())
+                {
+                    sess->thumbPending.insert(pageIdx);
+                    sess->worker->RequestThumbnail(sess->docId, pageIdx, 180);
+                }
+            }
+        });
+        grid.SelectionChanged([weak](IInspectable const&, SelectionChangedEventArgs const&)
+        {
+            if (auto self = weak.get(); self && self->m_organizerSelText && self->m_organizerGrid)
+            {
+                const uint32_t n = self->m_organizerGrid.SelectedItems().Size();
+                self->m_organizerSelText.Text(n > 0 ? (std::to_wstring(n) + L" selected") : L"");
+            }
+        });
+        grid.DragItemsCompleted([weak](ListViewBase const&, DragItemsCompletedEventArgs const&)
+        {
+            if (auto self = weak.get()) self->OnOrganizerDragCompleted();
+        });
+        Grid::SetRow(grid, 1);
+
+        root.Children().Append(hdrBar);
+        root.Children().Append(grid);
+
+        m_organizerRoot = root;
+        m_organizerCountText = countText;
+        m_organizerSelText = selText;
+        m_organizerSignedText = signedText;
+        m_organizerGrid = grid;
+    }
+
+    PageOrganizerHost().Content(m_organizerRoot);
+    PageOrganizerHost().Visibility(Visibility::Visible);
+    m_organizerOpen = true;
+    RefreshPageOrganizerGrid();
+}
+
+void MainWindow::ClosePageOrganizer()
+{
+    m_organizerOpen = false;
+    m_organizerImages.clear();
+    m_organizerPageOrder.clear();
+    PageOrganizerHost().Content(nullptr);
+    PageOrganizerHost().Visibility(Visibility::Collapsed);
+    m_organizerRoot = nullptr;
+    m_organizerCountText = nullptr;
+    m_organizerSelText = nullptr;
+    m_organizerSignedText = nullptr;
+    m_organizerGrid = nullptr;
+}
+
+void MainWindow::RefreshPageOrganizerGrid()
+{
+    if (!m_organizerOpen || !m_organizerGrid) return;
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen) return;
+
+    m_organizerGrid.Items().Clear();
+    m_organizerImages.clear();
+    m_organizerPageOrder.clear();
+    s->thumbPending.clear();
+    s->thumbLoaded.clear();
+
+    const uint32_t count = s->metadata.pageCount;
+    m_organizerCountText.Text(std::to_wstring(count) + (count == 1 ? L" page" : L" pages"));
+    m_organizerSelText.Text(L"");
+    m_organizerSignedText.Visibility(s->hasDigitalSignatures ? Visibility::Visible : Visibility::Collapsed);
+
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        m_organizerPageOrder.push_back(i);
+
+        StackPanel card;
+        card.Width(148);
+        card.Spacing(5);
+        card.Padding(ThicknessHelper::FromUniformLength(8));
+        card.Tag(box_value(i));
+
+        Border frame;
+        frame.Width(132);
+        frame.Height(170);
+        frame.CornerRadius(CornerRadiusHelper::FromUniformRadius(4));
+        frame.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 250, 250, 252)));
+        frame.BorderThickness(ThicknessHelper::FromUniformLength(1));
+        frame.BorderBrush(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(50, 0, 0, 0)));
+
+        Image img;
+        img.Stretch(Stretch::Uniform);
+        frame.Child(img);
+
+        const auto ps = (i < s->metadata.pageSizes.size()) ? s->metadata.pageSizes[i] : ::brink::PageSize{};
+        wchar_t labelBuf[64]{};
+        swprintf_s(labelBuf, L"%u  (%d×%d)", i + 1, static_cast<int>(std::lround(ps.widthPt)), static_cast<int>(std::lround(ps.heightPt)));
+
+        TextBlock num;
+        num.Text(labelBuf);
+        num.FontSize(11);
+        num.Opacity(0.8);
+        num.HorizontalAlignment(HorizontalAlignment::Center);
+
+        card.Children().Append(frame);
+        card.Children().Append(num);
+
+        // Per-page Rotate 90°, Duplicate, Delete mini actions (design.md §6.2)
+        StackPanel cardBtns;
+        cardBtns.Orientation(Orientation::Horizontal);
+        cardBtns.HorizontalAlignment(HorizontalAlignment::Center);
+        cardBtns.Spacing(4);
+        auto weak = get_weak();
+        auto makeMini = [](wchar_t const* glyph, wchar_t const* tip, auto&& onClick) -> Button
+        {
+            Button b;
+            b.Width(26);
+            b.Height(24);
+            b.Padding(ThicknessHelper::FromUniformLength(0));
+            b.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(18, 128, 128, 128)));
+            FontIcon fi;
+            fi.FontFamily(FontFamily(L"Segoe Fluent Icons"));
+            fi.Glyph(glyph);
+            fi.FontSize(11);
+            b.Content(fi);
+            ToolTipService::SetToolTip(b, box_value(tip));
+            b.Click(std::forward<decltype(onClick)>(onClick));
+            return b;
+        };
+        cardBtns.Children().Append(makeMini(L"\xE7AD", L"Rotate 90° CW", [weak, i](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) if (auto* sess = self->ActiveSession(); sess && sess->isOpen) {
+                ::brink::PageOpRequest req{}; req.kind = ::brink::PageOpKind::Rotate; req.pageIndices = { i }; req.rotateDeltaCW = 90;
+                sess->worker->RequestPageOp(sess->docId, std::move(req));
+            }
+        }));
+        cardBtns.Children().Append(makeMini(L"\xE8C8", L"Duplicate page", [weak, i](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) if (auto* sess = self->ActiveSession(); sess && sess->isOpen) {
+                ::brink::PageOpRequest req{}; req.kind = ::brink::PageOpKind::Duplicate; req.pageIndices = { i };
+                sess->worker->RequestPageOp(sess->docId, std::move(req));
+            }
+        }));
+        cardBtns.Children().Append(makeMini(L"\xE74D", L"Delete page", [weak, i](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) if (auto* sess = self->ActiveSession(); sess && sess->isOpen && sess->metadata.pageCount > 1) {
+                ::brink::PageOpRequest req{}; req.kind = ::brink::PageOpKind::Delete; req.pageIndices = { i };
+                sess->worker->RequestPageOp(sess->docId, std::move(req));
+            }
+        }));
+        card.Children().Append(cardBtns);
+
+        m_organizerImages[i] = img;
+        m_organizerGrid.Items().Append(card);
+    }
+}
+
+std::vector<uint32_t> MainWindow::GetOrganizerSelectedPages() const
+{
+    std::vector<uint32_t> sel;
+    if (!m_organizerGrid) return sel;
+    const auto items = m_organizerGrid.SelectedItems();
+    for (uint32_t k = 0; k < items.Size(); ++k)
+    {
+        if (auto card = items.GetAt(k).try_as<StackPanel>())
+        {
+            sel.push_back(unbox_value<uint32_t>(card.Tag()));
+        }
+    }
+    std::sort(sel.begin(), sel.end());
+    sel.erase(std::unique(sel.begin(), sel.end()), sel.end());
+    return sel;
+}
+
+void MainWindow::OnOrganizerRotateSelected(int deltaCW)
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen) return;
+    auto sel = GetOrganizerSelectedPages();
+    if (sel.empty())
+    {
+        s->transientStatusSuffix = L"Select page(s) to rotate";
+        UpdateStatusText();
+        return;
+    }
+    ::brink::PageOpRequest req{};
+    req.kind = ::brink::PageOpKind::Rotate;
+    req.pageIndices = std::move(sel);
+    req.rotateDeltaCW = deltaCW;
+    s->worker->RequestPageOp(s->docId, std::move(req));
+}
+
+void MainWindow::OnOrganizerDeleteSelected()
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen) return;
+    auto sel = GetOrganizerSelectedPages();
+    if (sel.empty()) return;
+    if (sel.size() >= s->metadata.pageCount)
+    {
+        s->transientStatusSuffix = L"Cannot delete all pages";
+        UpdateStatusText();
+        return;
+    }
+    ::brink::PageOpRequest req{};
+    req.kind = ::brink::PageOpKind::Delete;
+    req.pageIndices = std::move(sel);
+    s->worker->RequestPageOp(s->docId, std::move(req));
+}
+
+void MainWindow::OnOrganizerMoveSelected(int delta)
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen || s->metadata.pageCount < 2) return;
+    auto sel = GetOrganizerSelectedPages();
+    if (sel.empty()) return;
+
+    const uint32_t count = s->metadata.pageCount;
+    std::vector<uint32_t> order(count);
+    for (uint32_t i = 0; i < count; ++i) order[i] = i;
+
+    std::unordered_set<uint32_t> selSet(sel.begin(), sel.end());
+    bool moved = false;
+    if (delta < 0)
+    {
+        for (uint32_t i = 1; i < count; ++i)
+        {
+            if (selSet.count(order[i]) && !selSet.count(order[i - 1]))
+            {
+                std::swap(order[i], order[i - 1]);
+                moved = true;
+            }
+        }
+    }
+    else
+    {
+        for (int i = static_cast<int>(count) - 2; i >= 0; --i)
+        {
+            if (selSet.count(order[i]) && !selSet.count(order[i + 1]))
+            {
+                std::swap(order[i], order[i + 1]);
+                moved = true;
+            }
+        }
+    }
+    if (!moved) return;
+
+    ::brink::PageOpRequest req{};
+    req.kind = ::brink::PageOpKind::Reorder;
+    req.pageIndices = std::move(order);
+    s->worker->RequestPageOp(s->docId, std::move(req));
+}
+
+void MainWindow::OnOrganizerDragCompleted()
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen || !m_organizerGrid) return;
+
+    const uint32_t n = m_organizerGrid.Items().Size();
+    if (n != s->metadata.pageCount) return;
+
+    std::vector<uint32_t> newToOld;
+    newToOld.reserve(n);
+    bool changed = false;
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        if (auto card = m_organizerGrid.Items().GetAt(i).try_as<StackPanel>())
+        {
+            const uint32_t oldIdx = unbox_value<uint32_t>(card.Tag());
+            newToOld.push_back(oldIdx);
+            if (oldIdx != i) changed = true;
+        }
+    }
+    if (!changed || newToOld.size() != n) return;
+
+    ::brink::PageOpRequest req{};
+    req.kind = ::brink::PageOpKind::Reorder;
+    req.pageIndices = std::move(newToOld);
+    s->worker->RequestPageOp(s->docId, std::move(req));
+}
+
+winrt::fire_and_forget MainWindow::OnOrganizerMergePickerAsync()
+{
+    auto weak = get_weak();
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen) co_return;
+    const uint64_t sid = s->sessionId;
+    const uint64_t docId = s->docId;
+    const auto sel = GetOrganizerSelectedPages();
+    const uint32_t insertAt = sel.empty() ? s->metadata.pageCount : (sel.back() + 1);
+
+    try
+    {
+        winrt::Windows::Storage::Pickers::FileOpenPicker picker;
+        HWND hwnd = nullptr;
+        if (auto native = try_as<IWindowNative>()) native->get_WindowHandle(&hwnd);
+        if (hwnd)
+        {
+            if (auto init = picker.try_as<IInitializeWithWindow>()) init->Initialize(hwnd);
+        }
+        picker.FileTypeFilter().Append(L".pdf");
+        auto file = co_await picker.PickSingleFileAsync();
+        auto self = weak.get();
+        if (!self || !file) co_return;
+        auto* target = self->FindSession(sid);
+        if (!target || target->docId != docId) co_return;
+
+        ::brink::PageOpRequest req{};
+        req.kind = ::brink::PageOpKind::Merge;
+        req.path = file.Path().c_str();
+        req.insertAtIndex = insertAt;
+        target->worker->RequestPageOp(docId, std::move(req));
+    }
+    catch (...)
+    {
+    }
+}
+
+winrt::fire_and_forget MainWindow::OnOrganizerExtractPickerAsync()
+{
+    auto weak = get_weak();
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen) co_return;
+    const uint64_t sid = s->sessionId;
+    const uint64_t docId = s->docId;
+    auto sel = GetOrganizerSelectedPages();
+    if (sel.empty())
+    {
+        s->transientStatusSuffix = L"Select page(s) to extract";
+        UpdateStatusText();
+        co_return;
+    }
+
+    try
+    {
+        winrt::Windows::Storage::Pickers::FileSavePicker picker;
+        HWND hwnd = nullptr;
+        if (auto native = try_as<IWindowNative>()) native->get_WindowHandle(&hwnd);
+        if (hwnd)
+        {
+            if (auto init = picker.try_as<IInitializeWithWindow>()) init->Initialize(hwnd);
+        }
+        picker.SuggestedFileName(L"extracted");
+        winrt::Windows::Foundation::Collections::IVector<winrt::hstring> exts{ winrt::single_threaded_vector<winrt::hstring>() };
+        exts.Append(L".pdf");
+        picker.FileTypeChoices().Insert(L"PDF Document", exts);
+        auto file = co_await picker.PickSaveFileAsync();
+        auto self = weak.get();
+        if (!self || !file) co_return;
+        auto* target = self->FindSession(sid);
+        if (!target || target->docId != docId) co_return;
+
+        ::brink::PageOpRequest req{};
+        req.kind = ::brink::PageOpKind::Extract;
+        req.pageIndices = std::move(sel);
+        req.path = file.Path().c_str();
+        target->worker->RequestPageOp(docId, std::move(req));
+    }
+    catch (...)
+    {
+    }
+}
+
+// =========================================================================
+// Milestone 4: Lazy AcroForms (no JS/XFA; zero XAML elements until clicked)
+// =========================================================================
+
+void MainWindow::EnsureFormFieldsForVisiblePages()
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen || !m_renderer || !m_viewport) return;
+
+    const auto& vp = m_viewport->State();
+    const uint32_t cur = m_renderer->CurrentPageIndex(vp);
+    const uint32_t count = s->metadata.pageCount;
+    if (count == 0) return;
+
+    const uint32_t start = (cur > 0) ? (cur - 1) : 0;
+    const uint32_t end = std::min(cur + 1, count - 1);
+    for (uint32_t p = start; p <= end; ++p)
+    {
+        if (s->formFieldsByPage.find(p) == s->formFieldsByPage.end() &&
+            s->formFieldsPending.find(p) == s->formFieldsPending.end())
+        {
+            s->formFieldsPending.insert(p);
+            s->worker->RequestPageWidgets(s->docId, p);
+        }
+    }
+}
+
+bool MainWindow::TryHitTestEditableFormField(
+    uint32_t pageIndex,
+    float xPt,
+    float yPt,
+    ::brink::FormFieldInfo& outField) const
+{
+    const auto* s = ActiveSession();
+    if (!s || !s->isOpen) return false;
+    auto it = s->formFieldsByPage.find(pageIndex);
+    if (it == s->formFieldsByPage.end()) return false;
+
+    for (const auto& f : it->second)
+    {
+        if (f.IsEditable() && f.rect.Contains(xPt, yPt, 2.0f))
+        {
+            outField = f;
+            return true;
+        }
+    }
+    return false;
+}
+
+void MainWindow::OpenFormFieldEditor(const ::brink::FormFieldInfo& field)
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen) return;
+
+    if (!m_formEditorBorder)
+    {
+        auto weak = get_weak();
+
+        Border border;
+        border.CornerRadius(CornerRadiusHelper::FromUniformRadius(3));
+        border.BorderThickness(ThicknessHelper::FromUniformLength(1.5));
+        border.BorderBrush(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 0, 120, 212)));
+        border.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 255, 255, 255)));
+
+        TextBox tb;
+        tb.BorderThickness(ThicknessHelper::FromUniformLength(0));
+        tb.Padding(ThicknessHelper::FromLengths(4, 2, 4, 2));
+        tb.FontSize(12);
+        tb.KeyDown([weak](IInspectable const&, KeyRoutedEventArgs const& args)
+        {
+            auto self = weak.get();
+            if (!self) return;
+            const auto ctrl = Microsoft::UI::Input::InputKeyboardSource::GetKeyStateForCurrentThread(VirtualKey::Control);
+            const bool ctrlDown = (ctrl & Windows::UI::Core::CoreVirtualKeyStates::Down) ==
+                                  Windows::UI::Core::CoreVirtualKeyStates::Down;
+            if (args.Key() == VirtualKey::Escape)
+            {
+                self->HideFormFieldEditor();
+                args.Handled(true);
+            }
+            else if (args.Key() == VirtualKey::Enter && (!self->m_formTextBox.AcceptsReturn() || ctrlDown))
+            {
+                self->CommitFormFieldEditor();
+                args.Handled(true);
+            }
+        });
+        tb.LostFocus([weak](IInspectable const&, RoutedEventArgs const&)
+        {
+            if (auto self = weak.get(); self && self->m_formEditorActive && !self->m_formEditorIsPassword &&
+                self->m_formEditorKind == ::brink::FormFieldKind::Text)
+            {
+                self->CommitFormFieldEditor();
+            }
+        });
+
+        PasswordBox pb;
+        pb.BorderThickness(ThicknessHelper::FromUniformLength(0));
+        pb.Padding(ThicknessHelper::FromLengths(4, 2, 4, 2));
+        pb.FontSize(12);
+        pb.KeyDown([weak](IInspectable const&, KeyRoutedEventArgs const& args)
+        {
+            auto self = weak.get();
+            if (!self) return;
+            if (args.Key() == VirtualKey::Escape)
+            {
+                self->HideFormFieldEditor();
+                args.Handled(true);
+            }
+            else if (args.Key() == VirtualKey::Enter)
+            {
+                self->CommitFormFieldEditor();
+                args.Handled(true);
+            }
+        });
+
+        ComboBox cb;
+        cb.BorderThickness(ThicknessHelper::FromUniformLength(0));
+        cb.HorizontalAlignment(HorizontalAlignment::Stretch);
+        cb.VerticalAlignment(VerticalAlignment::Stretch);
+        cb.SelectionChanged([weak](IInspectable const&, SelectionChangedEventArgs const&)
+        {
+            if (auto self = weak.get(); self && self->m_formEditorActive && !self->m_formEditorSyncing)
+            {
+                self->CommitFormFieldEditor();
+            }
+        });
+
+        m_formEditorBorder = border;
+        m_formTextBox = tb;
+        m_formPasswordBox = pb;
+        m_formComboBox = cb;
+        InlineOverlayCanvas().Children().Append(border);
+    }
+
+    m_formEditorActive = true;
+    m_formEditorSyncing = true;
+    m_formEditorPage = field.pageIndex;
+    m_formEditorWidget = field.widgetIndex;
+    m_formEditorKind = field.kind;
+    m_formEditorIsPassword = field.password;
+    m_formEditorExportOptions = field.exportOptions;
+
+    float pl = 0, pt = 0, pw = 0, ph = 0;
+    const float zoom = m_viewport->State().zoom;
+    const float w = std::max(36.0f, field.rect.Width() * zoom);
+    const float h = std::max(22.0f, field.rect.Height() * zoom);
+    m_formEditorBorder.Width(w);
+    m_formEditorBorder.Height(h);
+    if (m_renderer->PageRectDip(field.pageIndex, m_viewport->State(), pl, pt, pw, ph))
+    {
+        Canvas::SetLeft(m_formEditorBorder, pl + field.rect.x0 * zoom);
+        Canvas::SetTop(m_formEditorBorder, pt + field.rect.y0 * zoom);
+    }
+
+    if (field.kind == ::brink::FormFieldKind::Text)
+    {
+        if (field.password)
+        {
+            m_formPasswordBox.Password(Utf8ToWide(field.value));
+            m_formPasswordBox.MaxLength(field.maxLength > 0 ? field.maxLength : 0);
+            m_formEditorBorder.Child(m_formPasswordBox);
+        }
+        else
+        {
+            m_formTextBox.AcceptsReturn(field.multiline);
+            m_formTextBox.TextWrapping(field.multiline ? TextWrapping::Wrap : TextWrapping::NoWrap);
+            m_formTextBox.MaxLength(field.maxLength > 0 ? field.maxLength : 0);
+            m_formTextBox.Text(Utf8ToWide(field.value));
+            m_formTextBox.SelectAll();
+            m_formEditorBorder.Child(m_formTextBox);
+        }
+    }
+    else if (field.kind == ::brink::FormFieldKind::ComboBox || field.kind == ::brink::FormFieldKind::ListBox)
+    {
+        m_formComboBox.Items().Clear();
+        int selIdx = -1;
+        for (size_t i = 0; i < field.options.size(); ++i)
+        {
+            m_formComboBox.Items().Append(box_value(Utf8ToWide(field.options[i])));
+            const std::string& expVal = (i < field.exportOptions.size()) ? field.exportOptions[i] : field.options[i];
+            if (field.value == expVal || field.value == field.options[i]) selIdx = static_cast<int>(i);
+        }
+        m_formComboBox.SelectedIndex(selIdx);
+        m_formEditorBorder.Child(m_formComboBox);
+    }
+
+    m_formEditorSyncing = false;
+    m_renderer->SetEditingFormWidget(field.pageIndex, field.widgetIndex, true);
+    m_formEditorBorder.Visibility(Visibility::Visible);
+    InlineOverlayCanvas().Visibility(Visibility::Visible);
+    RequestRender();
+
+    if (field.kind == ::brink::FormFieldKind::Text)
+    {
+        if (field.password) m_formPasswordBox.Focus(FocusState::Programmatic);
+        else m_formTextBox.Focus(FocusState::Programmatic);
+    }
+    else
+    {
+        m_formComboBox.Focus(FocusState::Programmatic);
+    }
+}
+
+void MainWindow::CommitFormFieldEditor()
+{
+    if (!m_formEditorActive) return;
+    auto* s = ActiveSession();
+    std::string newVal;
+    bool valid = true;
+
+    if (m_formEditorKind == ::brink::FormFieldKind::Text)
+    {
+        newVal = m_formEditorIsPassword
+            ? WideToUtf8(std::wstring(m_formPasswordBox.Password().c_str()))
+            : WideToUtf8(std::wstring(m_formTextBox.Text().c_str()));
+    }
+    else if (m_formEditorKind == ::brink::FormFieldKind::ComboBox || m_formEditorKind == ::brink::FormFieldKind::ListBox)
+    {
+        const int idx = m_formComboBox.SelectedIndex();
+        if (idx >= 0)
+        {
+            if (static_cast<size_t>(idx) < m_formEditorExportOptions.size())
+            {
+                newVal = m_formEditorExportOptions[static_cast<size_t>(idx)];
+            }
+            else if (auto str = m_formComboBox.SelectedItem().try_as<winrt::Windows::Foundation::IReference<winrt::hstring>>())
+            {
+                newVal = WideToUtf8(std::wstring(str.Value().c_str()));
+            }
+        }
+        else
+        {
+            valid = false;
+        }
+    }
+
+    const uint32_t pageIdx = m_formEditorPage;
+    const uint32_t widgetIdx = m_formEditorWidget;
+    HideFormFieldEditor();
+
+    if (valid && s && s->isOpen)
+    {
+        s->worker->RequestSetWidgetValue(s->docId, pageIdx, widgetIdx, std::move(newVal), false);
+    }
+}
+
+void MainWindow::HideFormFieldEditor()
+{
+    m_formEditorActive = false;
+    if (m_renderer) m_renderer->SetEditingFormWidget(0, 0, false);
+    if (m_formEditorBorder)
+    {
+        m_formEditorBorder.Visibility(Visibility::Collapsed);
+    }
+    if (!m_freeTextEditing && !m_stickyPopupOpen)
+    {
+        InlineOverlayCanvas().Visibility(Visibility::Collapsed);
+    }
+    RequestRender();
+}
+
+// =========================================================================
+// Milestone 5: Mode-Swapping Chrome, Theme/Dark Paper, Vertical Tabs,
+//              Rich Flyouts, Read Aloud, Context Menus, Share, Print & Props
+// =========================================================================
+
+void MainWindow::SetBarMode(BarMode mode)
+{
+    m_barMode = mode;
+    ReadingBarPanel().Visibility(mode == BarMode::Reading ? Visibility::Visible : Visibility::Collapsed);
+    MarkupBarPanel().Visibility(mode == BarMode::Markup ? Visibility::Visible : Visibility::Collapsed);
+    ReadAloudBarPanel().Visibility(mode == BarMode::ReadAloud ? Visibility::Visible : Visibility::Collapsed);
+    ApplyThemeAndChromeColors();
+    if (m_verticalTabs) RefreshVerticalTabsList();
+}
+
+void MainWindow::ApplyThemeAndChromeColors()
+{
+    ElementTheme targetTheme = ElementTheme::Default;
+    if (m_appState.themeMode == ::brink::AppThemeMode::Light) targetTheme = ElementTheme::Light;
+    else if (m_appState.themeMode == ::brink::AppThemeMode::Dark) targetTheme = ElementTheme::Dark;
+    RootGrid().RequestedTheme(targetTheme);
+
+    const bool isLight = (RootGrid().ActualTheme() == ElementTheme::Light);
+    if (m_barMode == BarMode::Markup)
+    {
+        const auto plum = winrt::Windows::UI::ColorHelper::FromArgb(255, kPlumR, kPlumG, kPlumB);
+        const auto white = winrt::Windows::UI::ColorHelper::FromArgb(255, 255, 255, 255);
+        SolidColorBrush plumBrush(plum);
+        SolidColorBrush whiteBrush(white);
+        TopToolbar().Background(plumBrush);
+        TopToolbar().BorderBrush(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(60, 255, 255, 255)));
+        DocumentTabs().Resources().Insert(box_value(L"TabViewItemHeaderBackgroundSelected"), plumBrush);
+        DocumentTabs().Resources().Insert(box_value(L"TabViewItemHeaderForegroundSelected"), whiteBrush);
+        SidebarToggleIcon().Foreground(whiteBrush);
+        SearchButtonIcon().Foreground(whiteBrush);
+        PageCountText().Foreground(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(220, 255, 255, 255)));
+    }
+    else if (m_barMode == BarMode::ReadAloud)
+    {
+        const auto teal = winrt::Windows::UI::ColorHelper::FromArgb(255, kTealR, kTealG, kTealB);
+        const auto white = winrt::Windows::UI::ColorHelper::FromArgb(255, 255, 255, 255);
+        SolidColorBrush tealBrush(teal);
+        SolidColorBrush whiteBrush(white);
+        TopToolbar().Background(tealBrush);
+        TopToolbar().BorderBrush(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(60, 255, 255, 255)));
+        DocumentTabs().Resources().Insert(box_value(L"TabViewItemHeaderBackgroundSelected"), tealBrush);
+        DocumentTabs().Resources().Insert(box_value(L"TabViewItemHeaderForegroundSelected"), whiteBrush);
+        SidebarToggleIcon().Foreground(whiteBrush);
+        SearchButtonIcon().Foreground(whiteBrush);
+        PageCountText().Foreground(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(220, 255, 255, 255)));
+    }
+    else
+    {
+        if (auto bg = Application::Current().Resources().TryLookup(box_value(L"LayerFillColorDefaultBrush")).try_as<Brush>())
+            TopToolbar().Background(bg);
+        if (auto br = Application::Current().Resources().TryLookup(box_value(L"CardStrokeColorDefaultBrush")).try_as<Brush>())
+            TopToolbar().BorderBrush(br);
+        DocumentTabs().Resources().Remove(box_value(L"TabViewItemHeaderBackgroundSelected"));
+        DocumentTabs().Resources().Remove(box_value(L"TabViewItemHeaderForegroundSelected"));
+        if (auto fg = Application::Current().Resources().TryLookup(box_value(L"TextFillColorPrimaryBrush")).try_as<Brush>())
+        {
+            SidebarToggleIcon().Foreground(fg);
+            SearchButtonIcon().Foreground(fg);
+            PageCountText().Foreground(fg);
+        }
+    }
+
+    // Apply dark paper GPU effect only when toggled on (and dark theme or explicit dark paper).
+    if (m_renderer)
+    {
+        const bool effectiveDarkPaper = m_appState.darkPaperInDarkMode &&
+            (m_appState.themeMode == ::brink::AppThemeMode::Dark ||
+             (m_appState.themeMode == ::brink::AppThemeMode::System && !isLight));
+        m_renderer->SetDarkPaperEnabled(effectiveDarkPaper);
+        RequestRender();
+    }
+
+    // Refresh active tab visual header selection brush cleanly
+    if (auto* active = ActiveSession(); active && active->tabItem && m_barMode != BarMode::Reading)
+    {
+        const auto c = (m_barMode == BarMode::Markup)
+            ? winrt::Windows::UI::ColorHelper::FromArgb(255, kPlumR, kPlumG, kPlumB)
+            : winrt::Windows::UI::ColorHelper::FromArgb(255, kTealR, kTealG, kTealB);
+        active->tabItem.Background(SolidColorBrush(c));
+    }
+    else if (auto* active2 = ActiveSession(); active2 && active2->tabItem)
+    {
+        active2->tabItem.ClearValue(Control::BackgroundProperty());
+    }
+}
+
+void MainWindow::OnThemeOptionClicked(IInspectable const& sender, RoutedEventArgs const&)
+{
+    if (m_syncingControls) return;
+    if (sender == ThemeSystemBtn()) m_appState.themeMode = ::brink::AppThemeMode::System;
+    else if (sender == ThemeLightBtn()) m_appState.themeMode = ::brink::AppThemeMode::Light;
+    else if (sender == ThemeDarkBtn()) m_appState.themeMode = ::brink::AppThemeMode::Dark;
+    PersistState();
+    RefreshToolbarUi();
+    ApplyThemeAndChromeColors();
+}
+
+void MainWindow::OnDarkPaperToggled(IInspectable const&, RoutedEventArgs const&)
+{
+    if (m_syncingControls) return;
+    m_appState.darkPaperInDarkMode = DarkPaperSwitch().IsOn();
+    PersistState();
+    ApplyThemeAndChromeColors();
+}
+
+void MainWindow::OnPageJumpKeyDown(IInspectable const&, KeyRoutedEventArgs const& args)
+{
+    if (args.Key() == VirtualKey::Enter)
+    {
+        CommitPageJump();
+        args.Handled(true);
+    }
+}
+
+void MainWindow::OnPageJumpLostFocus(IInspectable const&, RoutedEventArgs const&)
+{
+    CommitPageJump();
+}
+
+void MainWindow::CommitPageJump()
+{
+    if (!m_renderer || !m_renderer->HasDocument()) return;
+    const uint32_t total = m_renderer->PageCount();
+    const int parsed = _wtoi(PageJumpBox().Text().c_str());
+    if (parsed >= 1 && static_cast<uint32_t>(parsed) <= total)
+    {
+        JumpToPage(static_cast<uint32_t>(parsed - 1), 0.0f, true);
+    }
+    else
+    {
+        PageJumpBox().Text(winrt::to_hstring(m_renderer->CurrentPageIndex(m_viewport->State()) + 1));
+    }
+}
+
+void MainWindow::OnZoomOutClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    if (!m_renderer->HasDocument()) return;
+    const auto& vp = m_viewport->State();
+    m_viewport->ZoomAroundPoint(vp.zoom / 1.2f, vp.viewportWidthDip * 0.5f, vp.viewportHeightDip * 0.5f);
+}
+
+void MainWindow::OnZoomInClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    if (!m_renderer->HasDocument()) return;
+    const auto& vp = m_viewport->State();
+    m_viewport->ZoomAroundPoint(vp.zoom * 1.2f, vp.viewportWidthDip * 0.5f, vp.viewportHeightDip * 0.5f);
+}
+
+void MainWindow::OnZoomPresetClicked(IInspectable const& sender, RoutedEventArgs const&)
+{
+    if (!m_renderer->HasDocument()) return;
+    if (auto item = sender.try_as<MenuFlyoutItem>())
+    {
+        const double factor = _wtof(winrt::unbox_value<winrt::hstring>(item.Tag()).c_str());
+        if (factor >= 0.2 && factor <= 5.0)
+        {
+            const auto& vp = m_viewport->State();
+            m_viewport->ZoomAroundPoint(static_cast<float>(factor * 1.333333), vp.viewportWidthDip * 0.5f, vp.viewportHeightDip * 0.5f);
+        }
+    }
+}
+
+void MainWindow::OnRotateCurrentPageCwClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen || !m_renderer->HasDocument()) return;
+    const uint32_t cur = m_renderer->CurrentPageIndex(m_viewport->State());
+    ::brink::PageOpRequest req{};
+    req.kind = ::brink::PageOpKind::Rotate;
+    req.pageIndices = { cur };
+    req.rotateDeltaCW = 90;
+    s->worker->RequestPageOp(s->docId, std::move(req));
+}
+
+void MainWindow::OnEnterMarkupModeClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    if (m_barMode == BarMode::ReadAloud) OnExitReadAloudClicked(nullptr, nullptr);
+    SetBarMode(BarMode::Markup);
+    if (m_toolSettings.activeTool == ::brink::InkTool::Pan)
+    {
+        SelectTool(::brink::InkTool::Pen);
+    }
+}
+
+void MainWindow::OnExitMarkupModeClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    if (m_freeTextEditing) CommitFreeTextEditor();
+    SelectTool(::brink::InkTool::Pan);
+    SetBarMode(BarMode::Reading);
+}
+
+void MainWindow::OnSelectWholeEraserClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    SelectTool(::brink::InkTool::WholeStrokeEraser);
+}
+
+void MainWindow::OnSelectPrecisionEraserClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    SelectTool(::brink::InkTool::PrecisionEraser);
+}
+
+void MainWindow::OnOpenPenFlyoutClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    ShowInkFlyout(false, PenChevronButton());
+}
+
+void MainWindow::OnOpenHighlighterFlyoutClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    ShowInkFlyout(true, HighlighterChevronButton());
+}
+
+void MainWindow::ShowInkFlyout(bool isHighlighter, FrameworkElement const& anchor)
+{
+    auto weak = get_weak();
+    Flyout flyout;
+    flyout.Placement(Primitives::FlyoutPlacementMode::Bottom);
+
+    StackPanel root;
+    root.Spacing(12);
+    root.Width(268);
+
+    TextBlock hdr;
+    hdr.Text(isHighlighter ? L"Highlighter" : L"Pen");
+    hdr.FontSize(13);
+    hdr.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
+    root.Children().Append(hdr);
+
+    // Live vector wave preview updating color & thickness in real time (light paper backing for ink contrast)!
+    Border previewFrame;
+    previewFrame.Height(46);
+    previewFrame.CornerRadius(CornerRadiusHelper::FromUniformRadius(6));
+    previewFrame.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 245, 245, 248)));
+    previewFrame.BorderThickness(ThicknessHelper::FromUniformLength(1));
+    previewFrame.BorderBrush(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(40, 0, 0, 0)));
+    winrt::Microsoft::UI::Xaml::Shapes::Path wave;
+    wave.StrokeStartLineCap(PenLineCap::Round);
+    wave.StrokeEndLineCap(PenLineCap::Round);
+    wave.StrokeLineJoin(PenLineJoin::Round);
+    wave.HorizontalAlignment(HorizontalAlignment::Center);
+    wave.VerticalAlignment(VerticalAlignment::Center);
+    // Smooth sine-wave preview path via XamlReader (crisp vector curve)
+    const auto geomObj = Markup::XamlReader::Load(
+        L"<PathGeometry xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'>"
+        L"<PathFigure StartPoint='12,23'>"
+        L"<BezierSegment Point1='48,4' Point2='82,42' Point3='120,23'/>"
+        L"<BezierSegment Point1='158,4' Point2='192,42' Point3='232,23'/>"
+        L"</PathFigure></PathGeometry>");
+    wave.Data(geomObj.try_as<Geometry>());
+    const auto curColor = isHighlighter ? m_toolSettings.highlighterColor : m_toolSettings.penColor;
+    const float curWidth = isHighlighter ? m_toolSettings.highlighterWidthPt : m_toolSettings.penWidthPt;
+    wave.Stroke(SolidColorBrush(ToWinUiColor(curColor)));
+    wave.StrokeThickness(std::clamp(curWidth, 1.0f, 28.0f));
+    previewFrame.Child(wave);
+    root.Children().Append(previewFrame);
+
+    // Rich circular color swatch grid with concentric active ring (symmetrical 5-column layout)
+    VariableSizedWrapGrid swatchGrid;
+    swatchGrid.Orientation(Orientation::Horizontal);
+    swatchGrid.ItemWidth(44);
+    swatchGrid.ItemHeight(38);
+    swatchGrid.MaximumRowsOrColumns(5);
+    swatchGrid.HorizontalAlignment(HorizontalAlignment::Center);
+
+    auto sameColor = [](const ::brink::InkColor& a, const ::brink::InkColor& b) noexcept
+    {
+        return std::abs(a.r - b.r) < 0.03f && std::abs(a.g - b.g) < 0.03f && std::abs(a.b - b.b) < 0.03f;
+    };
+
+    auto rings = std::make_shared<std::vector<Border>>();
+    auto addSwatch = [&](const ::brink::InkColor& col)
+    {
+        Button btn;
+        btn.Width(34);
+        btn.Height(34);
+        btn.Padding(ThicknessHelper::FromUniformLength(0));
+        btn.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(0, 0, 0, 0)));
+        btn.BorderThickness(ThicknessHelper::FromUniformLength(0));
+        btn.CornerRadius(CornerRadiusHelper::FromUniformRadius(17));
+
+        Border ring;
+        ring.Width(30);
+        ring.Height(30);
+        ring.CornerRadius(CornerRadiusHelper::FromUniformRadius(15));
+        ring.BorderThickness(ThicknessHelper::FromUniformLength(2));
+        ring.BorderBrush(sameColor(col, curColor)
+            ? SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 0, 120, 212))
+            : SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(0, 0, 0, 0)));
+        ring.Padding(ThicknessHelper::FromUniformLength(2));
+
+        winrt::Microsoft::UI::Xaml::Shapes::Ellipse dot;
+        dot.Fill(SolidColorBrush(ToWinUiColor(col)));
+        dot.Stroke(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(55, 0, 0, 0)));
+        dot.StrokeThickness(1);
+        ring.Child(dot);
+        btn.Content(ring);
+        const size_t ringIdx = rings->size();
+        rings->push_back(ring);
+
+        btn.Click([weak, isHighlighter, col, wave, rings, ringIdx](IInspectable const&, RoutedEventArgs const&)
+        {
+            auto self = weak.get();
+            if (!self) return;
+            if (isHighlighter) self->m_toolSettings.highlighterColor = col;
+            else self->m_toolSettings.penColor = col;
+            wave.Stroke(SolidColorBrush(ToWinUiColor(col)));
+            for (size_t k = 0; k < rings->size(); ++k)
+            {
+                (*rings)[k].BorderBrush(k == ringIdx
+                    ? SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 0, 120, 212))
+                    : SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(0, 0, 0, 0)));
+            }
+            if (self->m_inkInput) self->m_inkInput->UpdateToolSettings(self->m_toolSettings);
+            self->RefreshStylePreview();
+            self->PersistState();
+        });
+        swatchGrid.Children().Append(btn);
+    };
+
+    if (isHighlighter)
+    {
+        for (const auto& c : kRichHighlighterPalette) addSwatch(c);
+    }
+    else
+    {
+        for (const auto& c : kRichInkPalette) addSwatch(c);
+    }
+    root.Children().Append(swatchGrid);
+
+    // Real-time thickness slider
+    StackPanel sizeRow;
+    sizeRow.Spacing(4);
+    Grid sizeHdr;
+    TextBlock sizeLbl;
+    sizeLbl.Text(L"Size");
+    sizeLbl.FontSize(12);
+    sizeLbl.Opacity(0.8);
+    TextBlock sizeVal;
+    wchar_t vbuf[24]{};
+    swprintf_s(vbuf, L"%.1f pt", curWidth);
+    sizeVal.Text(vbuf);
+    sizeVal.FontSize(12);
+    sizeVal.HorizontalAlignment(HorizontalAlignment::Right);
+    sizeHdr.Children().Append(sizeLbl);
+    sizeHdr.Children().Append(sizeVal);
+
+    Slider slider;
+    slider.Minimum(isHighlighter ? 4.0 : 0.8);
+    slider.Maximum(isHighlighter ? 36.0 : 16.0);
+    slider.StepFrequency(isHighlighter ? 1.0 : 0.2);
+    slider.Value(curWidth);
+    slider.ValueChanged([weak, isHighlighter, wave, sizeVal](IInspectable const&, Primitives::RangeBaseValueChangedEventArgs const& e)
+    {
+        auto self = weak.get();
+        if (!self) return;
+        const float w = static_cast<float>(e.NewValue());
+        if (isHighlighter) self->m_toolSettings.highlighterWidthPt = w;
+        else self->m_toolSettings.penWidthPt = w;
+        wave.StrokeThickness(std::clamp(w, 1.0f, 28.0f));
+        wchar_t b[24]{};
+        swprintf_s(b, L"%.1f pt", w);
+        sizeVal.Text(b);
+        if (self->m_inkInput) self->m_inkInput->UpdateToolSettings(self->m_toolSettings);
+        self->PersistState();
+    });
+    sizeRow.Children().Append(sizeHdr);
+    sizeRow.Children().Append(slider);
+    root.Children().Append(sizeRow);
+
+    if (!isHighlighter)
+    {
+        ToggleSwitch pressureSw;
+        pressureSw.Header(box_value(L"Pressure sensitivity"));
+        pressureSw.IsOn(m_toolSettings.pressureSensitive);
+        pressureSw.Toggled([weak, pressureSw](IInspectable const&, RoutedEventArgs const&)
+        {
+            if (auto self = weak.get())
+            {
+                self->m_toolSettings.pressureSensitive = pressureSw.IsOn();
+                if (self->m_inkInput) self->m_inkInput->UpdateToolSettings(self->m_toolSettings);
+                self->PersistState();
+            }
+        });
+        root.Children().Append(pressureSw);
+    }
+    else
+    {
+        ToggleSwitch smartSw;
+        smartSw.Header(box_value(L"Highlighter mode"));
+        smartSw.OnContent(box_value(L"Smart text (/Highlight)"));
+        smartSw.OffContent(box_value(L"Freehand (Multiply)"));
+        smartSw.IsOn(m_toolSettings.highlighterMode == ::brink::HighlighterMode::SmartText);
+        smartSw.Toggled([weak, smartSw](IInspectable const&, RoutedEventArgs const&)
+        {
+            if (auto self = weak.get())
+            {
+                self->m_toolSettings.highlighterMode = smartSw.IsOn()
+                    ? ::brink::HighlighterMode::SmartText
+                    : ::brink::HighlighterMode::Freehand;
+                if (self->m_inkInput) self->m_inkInput->UpdateToolSettings(self->m_toolSettings);
+                self->PersistState();
+            }
+        });
+        root.Children().Append(smartSw);
+    }
+
+    flyout.Content(root);
+    flyout.ShowAt(anchor);
+}
+
+void MainWindow::OnOpenShapesFlyoutClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    ShowShapesFlyout(ShapesChevronButton());
+}
+
+void MainWindow::ShowShapesFlyout(FrameworkElement const& anchor)
+{
+    auto weak = get_weak();
+    Flyout flyout;
+    flyout.Placement(Primitives::FlyoutPlacementMode::Bottom);
+
+    StackPanel root;
+    root.Spacing(10);
+    root.Width(236);
+
+    TextBlock hdr;
+    hdr.Text(L"Shapes");
+    hdr.FontSize(13);
+    hdr.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
+    root.Children().Append(hdr);
+
+    StackPanel kindsRow;
+    kindsRow.Orientation(Orientation::Horizontal);
+    kindsRow.Spacing(4);
+    auto addKind = [&](wchar_t const* label, ::brink::ShapeKind kind)
+    {
+        Primitives::ToggleButton b;
+        b.Content(box_value(label));
+        b.FontSize(11);
+        b.Padding(ThicknessHelper::FromLengths(7, 4, 7, 4));
+        b.IsChecked(m_toolSettings.shapeKind == kind);
+        b.Click([weak, kind, flyout](IInspectable const&, RoutedEventArgs const&)
+        {
+            if (auto self = weak.get())
+            {
+                self->m_toolSettings.shapeKind = kind;
+                self->SelectTool(::brink::InkTool::Shape);
+                self->PersistState();
+                flyout.Hide();
+            }
+        });
+        kindsRow.Children().Append(b);
+    };
+    addKind(L"Rect", ::brink::ShapeKind::Rectangle);
+    addKind(L"Round", ::brink::ShapeKind::RoundedRect);
+    addKind(L"Oval", ::brink::ShapeKind::Ellipse);
+    addKind(L"Line", ::brink::ShapeKind::Line);
+    addKind(L"Arrow", ::brink::ShapeKind::Arrow);
+    root.Children().Append(kindsRow);
+
+    StackPanel colorsRow;
+    colorsRow.Orientation(Orientation::Horizontal);
+    colorsRow.Spacing(6);
+    const std::array<::brink::InkColor, 6> shapeCols = {{
+        kPenColors[0], kPenColors[1], kPenColors[2], kPenColors[3], kPenColors[4], kPenColors[5]
+    }};
+    for (const auto& c : shapeCols)
+    {
+        Button b;
+        b.Width(26);
+        b.Height(26);
+        b.CornerRadius(CornerRadiusHelper::FromUniformRadius(13));
+        b.Padding(ThicknessHelper::FromUniformLength(0));
+        b.Background(SolidColorBrush(ToWinUiColor(c)));
+        b.Click([weak, c](IInspectable const&, RoutedEventArgs const&)
+        {
+            if (auto self = weak.get())
+            {
+                self->m_toolSettings.shapeColor = c;
+                self->PersistState();
+            }
+        });
+        colorsRow.Children().Append(b);
+    }
+    root.Children().Append(colorsRow);
+
+    Slider wSlider;
+    wSlider.Header(box_value(L"Stroke width"));
+    wSlider.Minimum(0.5);
+    wSlider.Maximum(12.0);
+    wSlider.StepFrequency(0.5);
+    wSlider.Value(m_toolSettings.shapeWidthPt);
+    wSlider.ValueChanged([weak](IInspectable const&, Primitives::RangeBaseValueChangedEventArgs const& e)
+    {
+        if (auto self = weak.get())
+        {
+            self->m_toolSettings.shapeWidthPt = static_cast<float>(e.NewValue());
+            self->PersistState();
+        }
+    });
+    root.Children().Append(wSlider);
+
+    flyout.Content(root);
+    flyout.ShowAt(anchor);
+}
+
+// =========================================================================
+// Vertical Tabs Mode (Arc-style cards inside Left Panel)
+// =========================================================================
+
+void MainWindow::ApplyVerticalTabsMode(bool enabled, bool openPanel)
+{
+    m_verticalTabs = enabled;
+    m_appState.verticalTabs = enabled;
+    DocumentTabs().Visibility(enabled ? Visibility::Collapsed : Visibility::Visible);
+    VerticalTabsDragStrip().Visibility(enabled ? Visibility::Visible : Visibility::Collapsed);
+    SetTitleBar(enabled ? VerticalTabsDragStrip() : TitleBarDragRegion());
+
+    if (m_sideTabsBtn)
+    {
+        m_sideTabsBtn.Visibility(enabled ? Visibility::Visible : Visibility::Collapsed);
+    }
+    if (enabled && openPanel)
+    {
+        OpenSidebar(::brink::SidebarTab::Tabs);
+    }
+    else if (!enabled && m_sidebarLoaded && m_activeSidebarTab == ::brink::SidebarTab::Tabs)
+    {
+        SwitchSidebarTab(::brink::SidebarTab::Outline);
+    }
+    PersistState();
+    UpdateCanvasSize();
+}
+
+void MainWindow::RefreshVerticalTabsList()
+{
+    if (!m_sidebarLoaded || !m_verticalTabsList) return;
+    m_verticalTabsList.Children().Clear();
+    auto weak = get_weak();
+
+    for (const auto& s : m_sessions)
+    {
+        if (!s) continue;
+        const bool isActive = (s->sessionId == m_activeSessionId);
+        const uint64_t sid = s->sessionId;
+
+        Border card;
+        card.CornerRadius(CornerRadiusHelper::FromUniformRadius(7));
+        card.Padding(ThicknessHelper::FromLengths(10, 8, 6, 8));
+        if (isActive && m_barMode == BarMode::Markup)
+        {
+            card.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, kPlumR, kPlumG, kPlumB)));
+        }
+        else if (isActive && m_barMode == BarMode::ReadAloud)
+        {
+            card.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, kTealR, kTealG, kTealB)));
+        }
+        else if (isActive)
+        {
+            card.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(40, 0, 120, 212)));
+        }
+        else
+        {
+            card.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(14, 128, 128, 128)));
+        }
+
+        Grid row;
+        row.ColumnSpacing(8);
+        ColumnDefinition c0, c1, c2;
+        c0.Width(GridLengthHelper::Auto());
+        c1.Width(GridLengthHelper::FromValueAndType(1.0, GridUnitType::Star));
+        c2.Width(GridLengthHelper::Auto());
+        row.ColumnDefinitions().Append(c0);
+        row.ColumnDefinitions().Append(c1);
+        row.ColumnDefinitions().Append(c2);
+
+        const bool lightFg = isActive && (m_barMode != BarMode::Reading);
+        FontIcon docIcon;
+        docIcon.FontFamily(FontFamily(L"Segoe Fluent Icons"));
+        docIcon.Glyph(s->isOpen ? L"\xEA90" : L"\xE8A5");
+        docIcon.FontSize(14);
+        if (lightFg) docIcon.Foreground(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 255, 255, 255)));
+        docIcon.VerticalAlignment(VerticalAlignment::Center);
+        Grid::SetColumn(docIcon, 0);
+
+        StackPanel meta;
+        TextBlock title;
+        title.Text(s->displayTitle);
+        title.FontSize(12);
+        title.FontWeight(isActive ? winrt::Microsoft::UI::Text::FontWeights::SemiBold() : winrt::Microsoft::UI::Text::FontWeights::Normal());
+        title.TextTrimming(TextTrimming::CharacterEllipsis);
+        if (lightFg) title.Foreground(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 255, 255, 255)));
+        TextBlock sub;
+        sub.Text(s->isOpen ? (std::to_wstring(s->metadata.pageCount) + (s->metadata.pageCount == 1 ? L" page" : L" pages")) : L"Empty tab");
+        sub.FontSize(10);
+        sub.Opacity(lightFg ? 0.85 : 0.6);
+        if (lightFg) sub.Foreground(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(230, 255, 255, 255)));
+        meta.Children().Append(title);
+        meta.Children().Append(sub);
+        Grid::SetColumn(meta, 1);
+
+        Button closeBtn;
+        closeBtn.Width(24);
+        closeBtn.Height(24);
+        closeBtn.Padding(ThicknessHelper::FromUniformLength(0));
+        closeBtn.Background(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(0, 0, 0, 0)));
+        closeBtn.BorderThickness(ThicknessHelper::FromUniformLength(0));
+        FontIcon xIcon;
+        xIcon.FontFamily(FontFamily(L"Segoe Fluent Icons"));
+        xIcon.Glyph(L"\xE711");
+        xIcon.FontSize(10);
+        if (lightFg) xIcon.Foreground(SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 255, 255, 255)));
+        closeBtn.Content(xIcon);
+        closeBtn.Click([weak, sid](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->RequestCloseSession(sid);
+        });
+        Grid::SetColumn(closeBtn, 2);
+
+        row.Children().Append(docIcon);
+        row.Children().Append(meta);
+        row.Children().Append(closeBtn);
+        card.Child(row);
+        card.Tapped([weak, sid](IInspectable const&, TappedRoutedEventArgs const&) {
+            if (auto self = weak.get()) self->SwitchToSession(sid);
+        });
+        m_verticalTabsList.Children().Append(card);
+    }
+}
+
+void MainWindow::ReopenLastClosedTab()
+{
+    if (m_closedTabPaths.empty()) return;
+    std::wstring path = std::move(m_closedTabPaths.back());
+    m_closedTabPaths.pop_back();
+    OpenFileInNewTab(path);
+}
+
+// =========================================================================
+// Read Aloud (OS-native WinRT SpeechSynthesizer + MediaPlayer)
+// =========================================================================
+
+void MainWindow::OnEnterReadAloudClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen) return;
+    if (m_barMode == BarMode::Markup) OnExitMarkupModeClicked(nullptr, nullptr);
+    SetBarMode(BarMode::ReadAloud);
+    const uint32_t cur = m_renderer->CurrentPageIndex(m_viewport->State());
+    StartReadAloudFrom(cur, 0);
+}
+
+void MainWindow::OnExitReadAloudClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    StopReadAloudSpeech();
+    m_renderer->ClearReadAloudHighlight();
+    SetBarMode(BarMode::Reading);
+    RequestRender();
+}
+
+void MainWindow::BuildReadAloudSentences(uint32_t pageIndex, const ::brink::PageTextData& data, uint32_t startChar)
+{
+    m_readAloudSentences.clear();
+    m_readAloudPage = pageIndex;
+    m_readAloudIndex = 0;
+
+    if (data.chars.empty()) return;
+    ReadAloudSentence cur{};
+    cur.pageIndex = pageIndex;
+    uint32_t curLine = UINT32_MAX;
+    ::brink::PdfRect lineRect{};
+    bool hasRect = false;
+
+    auto flush = [&]()
+    {
+        if (hasRect && !lineRect.Empty()) cur.quads.push_back(::brink::TextQuad::FromRect(lineRect));
+        while (!cur.text.empty() && (cur.text.front() == L' ' || cur.text.front() == L'\n')) cur.text.erase(cur.text.begin());
+        while (!cur.text.empty() && (cur.text.back() == L' ' || cur.text.back() == L'\n')) cur.text.pop_back();
+        if (!cur.text.empty()) m_readAloudSentences.push_back(std::move(cur));
+        cur = ReadAloudSentence{};
+        cur.pageIndex = pageIndex;
+        curLine = UINT32_MAX;
+        hasRect = false;
+    };
+
+    for (uint32_t i = startChar; i < data.chars.size(); ++i)
+    {
+        const auto& ch = data.chars[i];
+        if (ch.lineIndex != curLine)
+        {
+            if (hasRect && !lineRect.Empty()) cur.quads.push_back(::brink::TextQuad::FromRect(lineRect));
+            if (!cur.text.empty() && cur.text.back() != L' ') cur.text.push_back(L' ');
+            curLine = ch.lineIndex;
+            lineRect = ch.bbox;
+            hasRect = !ch.bbox.Empty();
+        }
+        else if (!ch.bbox.Empty())
+        {
+            if (!hasRect) { lineRect = ch.bbox; hasRect = true; }
+            else
+            {
+                lineRect.x0 = std::min(lineRect.x0, ch.bbox.x0);
+                lineRect.y0 = std::min(lineRect.y0, ch.bbox.y0);
+                lineRect.x1 = std::max(lineRect.x1, ch.bbox.x1);
+                lineRect.y1 = std::max(lineRect.y1, ch.bbox.y1);
+            }
+        }
+        cur.text.push_back(static_cast<wchar_t>(ch.codepoint <= 0xFFFF ? ch.codepoint : L' '));
+        if (ch.codepoint == '.' || ch.codepoint == '!' || ch.codepoint == '?')
+        {
+            if (cur.text.size() >= 6) flush();
+        }
+    }
+    flush();
+}
+
+void MainWindow::StartReadAloudFrom(uint32_t pageIndex, uint32_t startChar)
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen) return;
+    StopReadAloudSpeech();
+
+    auto it = s->textPages.find(pageIndex);
+    if (it == s->textPages.end())
+    {
+        m_readAloudPage = pageIndex;
+        EnsureTextExtracted(pageIndex);
+        ReadAloudStatusText().Text(L"Extracting page " + std::to_wstring(pageIndex + 1) + L"...");
+        return;
+    }
+    BuildReadAloudSentences(pageIndex, it->second, startChar);
+    if (m_readAloudSentences.empty())
+    {
+        ReadAloudStatusText().Text(L"No readable text on page");
+        return;
+    }
+    m_readAloudPlaying = true;
+    m_readAloudPaused = false;
+    ReadAloudPlayIcon().Glyph(L"\xE769");
+    ReadAloudPlayText().Text(L"Pause");
+    SpeakCurrentSentenceAsync(++m_readAloudGeneration);
+}
+
+winrt::fire_and_forget MainWindow::SpeakCurrentSentenceAsync(uint64_t gen)
+{
+    auto weak = get_weak();
+    if (m_readAloudIndex >= m_readAloudSentences.size())
+    {
+        ReadAloudStatusText().Text(L"Done");
+        m_readAloudPlaying = false;
+        ReadAloudPlayIcon().Glyph(L"\xE768");
+        ReadAloudPlayText().Text(L"Play");
+        m_renderer->ClearReadAloudHighlight();
+        RequestRender();
+        co_return;
+    }
+
+    const auto sent = m_readAloudSentences[m_readAloudIndex];
+    m_renderer->SetReadAloudHighlight(sent.pageIndex, sent.quads);
+    ReadAloudStatusText().Text(L"Page " + std::to_wstring(sent.pageIndex + 1) + L" • " +
+                               std::to_wstring(m_readAloudIndex + 1) + L"/" + std::to_wstring(m_readAloudSentences.size()));
+    RequestRender();
+
+    try
+    {
+        if (!m_synthesizer)
+        {
+            m_synthesizer = winrt::Windows::Media::SpeechSynthesis::SpeechSynthesizer();
+        }
+        m_synthesizer.Options().SpeakingRate(m_readAloudRate);
+        if (!m_readAloudVoiceId.empty())
+        {
+            for (const auto& v : winrt::Windows::Media::SpeechSynthesis::SpeechSynthesizer::AllVoices())
+            {
+                if (v.Id() == m_readAloudVoiceId) { m_synthesizer.Voice(v); break; }
+            }
+        }
+        auto stream = co_await m_synthesizer.SynthesizeTextToStreamAsync(sent.text);
+        auto self = weak.get();
+        if (!self || gen != self->m_readAloudGeneration || !self->m_readAloudPlaying) co_return;
+
+        if (!self->m_mediaPlayer)
+        {
+            self->m_mediaPlayer = winrt::Windows::Media::Playback::MediaPlayer();
+            self->m_mediaEndedToken = self->m_mediaPlayer.MediaEnded([weak](winrt::Windows::Media::Playback::MediaPlayer const&, IInspectable const&)
+            {
+                if (auto strong = weak.get())
+                {
+                    strong->m_dispatcher.TryEnqueue([weak]()
+                    {
+                        if (auto s2 = weak.get(); s2 && s2->m_readAloudPlaying && !s2->m_readAloudPaused)
+                        {
+                            ++s2->m_readAloudIndex;
+                            s2->SpeakCurrentSentenceAsync(++s2->m_readAloudGeneration);
+                        }
+                    });
+                }
+            });
+        }
+        self->m_mediaPlayer.Source(winrt::Windows::Media::Core::MediaSource::CreateFromStream(stream, stream.ContentType()));
+        self->m_mediaPlayer.Play();
+    }
+    catch (...)
+    {
+        if (auto self = weak.get()) self->ReadAloudStatusText().Text(L"Speech unavailable");
+    }
+}
+
+void MainWindow::StopReadAloudSpeech()
+{
+    ++m_readAloudGeneration;
+    m_readAloudPlaying = false;
+    m_readAloudPaused = false;
+    try
+    {
+        if (m_mediaPlayer) m_mediaPlayer.Pause();
+    }
+    catch (...) {}
+}
+
+void MainWindow::OnReadAloudPrevClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    if (m_readAloudSentences.empty()) return;
+    if (m_readAloudIndex > 0) --m_readAloudIndex;
+    m_readAloudPlaying = true;
+    m_readAloudPaused = false;
+    ReadAloudPlayIcon().Glyph(L"\xE769");
+    ReadAloudPlayText().Text(L"Pause");
+    SpeakCurrentSentenceAsync(++m_readAloudGeneration);
+}
+
+void MainWindow::OnReadAloudNextClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    if (m_readAloudSentences.empty()) return;
+    if (m_readAloudIndex + 1 < m_readAloudSentences.size()) ++m_readAloudIndex;
+    m_readAloudPlaying = true;
+    m_readAloudPaused = false;
+    ReadAloudPlayIcon().Glyph(L"\xE769");
+    ReadAloudPlayText().Text(L"Pause");
+    SpeakCurrentSentenceAsync(++m_readAloudGeneration);
+}
+
+void MainWindow::OnReadAloudPlayPauseClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    if (!m_readAloudPlaying || m_readAloudPaused)
+    {
+        if (m_readAloudSentences.empty())
+        {
+            StartReadAloudFrom(m_renderer->CurrentPageIndex(m_viewport->State()), 0);
+            return;
+        }
+        m_readAloudPlaying = true;
+        m_readAloudPaused = false;
+        ReadAloudPlayIcon().Glyph(L"\xE769");
+        ReadAloudPlayText().Text(L"Pause");
+        if (m_mediaPlayer) m_mediaPlayer.Play();
+        else SpeakCurrentSentenceAsync(++m_readAloudGeneration);
+    }
+    else
+    {
+        m_readAloudPaused = true;
+        ReadAloudPlayIcon().Glyph(L"\xE768");
+        ReadAloudPlayText().Text(L"Play");
+        if (m_mediaPlayer) m_mediaPlayer.Pause();
+    }
+}
+
+void MainWindow::OnOpenVoiceOptionsClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    auto weak = get_weak();
+    Flyout flyout;
+    flyout.Placement(Primitives::FlyoutPlacementMode::Bottom);
+    StackPanel root;
+    root.Spacing(10);
+    root.Width(240);
+
+    ComboBox voiceBox;
+    voiceBox.Header(box_value(L"Voice"));
+    voiceBox.HorizontalAlignment(HorizontalAlignment::Stretch);
+    std::vector<std::wstring> voiceIds;
+    int selIdx = 0;
+    try
+    {
+        int k = 0;
+        for (const auto& v : winrt::Windows::Media::SpeechSynthesis::SpeechSynthesizer::AllVoices())
+        {
+            voiceBox.Items().Append(box_value(v.DisplayName()));
+            voiceIds.emplace_back(v.Id().c_str());
+            if (m_readAloudVoiceId == voiceIds.back()) selIdx = k;
+            ++k;
+        }
+    }
+    catch (...) {}
+    if (voiceBox.Items().Size() > 0) voiceBox.SelectedIndex(selIdx);
+    voiceBox.SelectionChanged([weak, voiceBox, voiceIds](IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        if (auto self = weak.get())
+        {
+            const int idx = voiceBox.SelectedIndex();
+            if (idx >= 0 && static_cast<size_t>(idx) < voiceIds.size())
+            {
+                self->m_readAloudVoiceId = voiceIds[static_cast<size_t>(idx)];
+            }
+        }
+    });
+
+    Slider rateSlider;
+    rateSlider.Header(box_value(L"Speed"));
+    rateSlider.Minimum(0.5);
+    rateSlider.Maximum(2.0);
+    rateSlider.StepFrequency(0.25);
+    rateSlider.Value(m_readAloudRate);
+    rateSlider.ValueChanged([weak](IInspectable const&, Primitives::RangeBaseValueChangedEventArgs const& e)
+    {
+        if (auto self = weak.get())
+        {
+            self->m_readAloudRate = e.NewValue();
+            if (self->m_synthesizer) self->m_synthesizer.Options().SpeakingRate(e.NewValue());
+        }
+    });
+
+    root.Children().Append(voiceBox);
+    root.Children().Append(rateSlider);
+    flyout.Content(root);
+    flyout.ShowAt(ReadAloudVoiceButton());
+}
+
+// =========================================================================
+// Context Menus, Share, Print & Document Properties
+// =========================================================================
+
+void MainWindow::OnTitleBarRightTapped(IInspectable const& sender, RightTappedRoutedEventArgs const& e)
+{
+    auto weak = get_weak();
+    MenuFlyout menu;
+    auto addItem = [&](wchar_t const* text, wchar_t const* glyph, bool enabled, auto&& fn)
+    {
+        MenuFlyoutItem it;
+        it.Text(text);
+        it.IsEnabled(enabled);
+        FontIcon fi;
+        fi.FontFamily(FontFamily(L"Segoe Fluent Icons"));
+        fi.Glyph(glyph);
+        it.Icon(fi);
+        it.Click(std::forward<decltype(fn)>(fn));
+        menu.Items().Append(it);
+    };
+
+    addItem(L"New tab", L"\xE710", true, [weak](IInspectable const&, RoutedEventArgs const&) {
+        if (auto self = weak.get()) { auto* ns = self->CreateSession(L"New Tab"); self->SwitchToSession(ns->sessionId); }
+    });
+    addItem(L"Reopen closed tab", L"\xE7A7", !m_closedTabPaths.empty(), [weak](IInspectable const&, RoutedEventArgs const&) {
+        if (auto self = weak.get()) self->ReopenLastClosedTab();
+    });
+    addItem(m_verticalTabs ? L"Turn off vertical tabs" : L"Turn on vertical tabs", L"\xE8A0", true,
+        [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->ApplyVerticalTabsMode(!self->m_verticalTabs, true);
+        });
+    menu.Items().Append(MenuFlyoutSeparator{});
+    addItem(L"Close tab", L"\xE711", ActiveSession() != nullptr, [weak](IInspectable const&, RoutedEventArgs const&) {
+        if (auto self = weak.get(); self && self->ActiveSession()) self->RequestCloseSession(self->ActiveSession()->sessionId);
+    });
+
+    menu.ShowAt(sender.as<FrameworkElement>(), e.GetPosition(sender.as<UIElement>()));
+    e.Handled(true);
+}
+
+void MainWindow::OnCanvasRightTapped(IInspectable const&, RightTappedRoutedEventArgs const& e)
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen) return;
+
+    auto weak = get_weak();
+    const auto pos = e.GetPosition(DocumentCanvas());
+    uint32_t pageIdx = 0;
+    float pageXPt = 0.0f, pageYPt = 0.0f;
+    m_renderer->HitTestPage(static_cast<float>(pos.X), static_cast<float>(pos.Y), m_viewport->State(), pageIdx, pageXPt, pageYPt);
+
+    MenuFlyout menu;
+    auto addItem = [&](wchar_t const* text, wchar_t const* glyph, auto&& fn)
+    {
+        MenuFlyoutItem it;
+        it.Text(text);
+        FontIcon fi;
+        fi.FontFamily(FontFamily(L"Segoe Fluent Icons"));
+        fi.Glyph(glyph);
+        it.Icon(fi);
+        it.Click(std::forward<decltype(fn)>(fn));
+        menu.Items().Append(it);
+    };
+
+    if (s->selection.valid)
+    {
+        // Text Selection Context Menu (design.md §6.3)
+        addItem(L"Copy", L"\xE8C8", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->CopySelectionToClipboard();
+        });
+        addItem(L"Highlight selection", L"\xE7E6", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->HighlightCurrentSelection();
+        });
+        addItem(L"Search in document", L"\xE721", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get())
+            {
+                if (auto* sess = self->ActiveSession(); sess && sess->selection.valid)
+                {
+                    const auto q = Utf8ToWide(sess->selection.text);
+                    self->OpenSidebar(::brink::SidebarTab::Search);
+                    if (self->m_searchInputBox) self->m_searchInputBox.Text(q);
+                }
+            }
+        });
+        addItem(L"Read aloud from here", L"\xE767", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get())
+            {
+                if (auto* sess = self->ActiveSession(); sess && sess->selection.valid)
+                {
+                    self->SetBarMode(BarMode::ReadAloud);
+                    self->StartReadAloudFrom(sess->selection.pageIndex, sess->selection.startChar);
+                }
+            }
+        });
+    }
+    else
+    {
+        // PDF Canvas Context Menu (design.md §6.3)
+        addItem(L"Add text box", L"\xE8D2", [weak, pageIdx, pageXPt, pageYPt](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OpenFreeTextEditor(pageIdx, 0, pageXPt, pageYPt);
+        });
+        addItem(L"Add sticky note", L"\xE70B", [weak, pageIdx, pageXPt, pageYPt](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OpenStickyNotePopup(pageIdx, 0, pageXPt, pageYPt);
+        });
+        menu.Items().Append(MenuFlyoutSeparator{});
+        addItem(L"Rotate clockwise", L"\xE7AD", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OnRotateCurrentPageCwClicked(nullptr, nullptr);
+        });
+        addItem(L"Zoom in", L"\xE710", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OnZoomInClicked(nullptr, nullptr);
+        });
+        addItem(L"Zoom out", L"\xE738", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OnZoomOutClicked(nullptr, nullptr);
+        });
+        addItem(L"Fit to page", L"\xE740", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->OnFitPageClicked(nullptr, nullptr);
+        });
+        menu.Items().Append(MenuFlyoutSeparator{});
+        addItem(L"Print", L"\xE749", [weak](IInspectable const&, RoutedEventArgs const&) {
+            if (auto self = weak.get()) self->TriggerPrintActiveFile();
+        });
+    }
+
+    menu.ShowAt(DocumentCanvas(), pos);
+    e.Handled(true);
+}
+
+void MainWindow::OnSaveAsClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    TriggerSave(true);
+}
+
+void MainWindow::OnShareClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    TriggerShareActiveFile();
+}
+
+void MainWindow::TriggerShareActiveFile()
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen || s->filePath.empty()) return;
+
+    HWND hwnd = nullptr;
+    if (auto native = try_as<IWindowNative>()) native->get_WindowHandle(&hwnd);
+    if (!hwnd) return;
+
+    const std::wstring path = s->filePath;
+    const std::wstring title = s->displayTitle;
+    try
+    {
+        auto factory = winrt::get_activation_factory<winrt::Windows::ApplicationModel::DataTransfer::DataTransferManager>();
+        auto interop = factory.as<IDataTransferManagerInterop>();
+        winrt::Windows::ApplicationModel::DataTransfer::DataTransferManager dtm{ nullptr };
+        if (SUCCEEDED(interop->GetForWindow(hwnd, winrt::guid_of<winrt::Windows::ApplicationModel::DataTransfer::DataTransferManager>(), winrt::put_abi(dtm))) && dtm)
+        {
+            dtm.DataRequested([path, title](auto const&, auto const& args)
+            {
+                auto deferral = args.Request().GetDeferral();
+                try
+                {
+                    args.Request().Data().Properties().Title(title);
+                    auto fileOp = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(path);
+                    fileOp.Completed([args, deferral](auto const& op, auto const& status)
+                    {
+                        if (status == winrt::Windows::Foundation::AsyncStatus::Completed)
+                        {
+                            auto file = op.GetResults();
+                            args.Request().Data().SetStorageItems({ file });
+                        }
+                        deferral.Complete();
+                    });
+                }
+                catch (...) { deferral.Complete(); }
+            });
+            interop->ShowShareUIForWindow(hwnd);
+        }
+    }
+    catch (...) {}
+}
+
+void MainWindow::OnPrintClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    TriggerPrintActiveFile();
+}
+
+void MainWindow::TriggerPrintActiveFile()
+{
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen || s->filePath.empty()) return;
+    ShellExecuteW(nullptr, L"print", s->filePath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void MainWindow::OnDocumentPropertiesClicked(IInspectable const&, RoutedEventArgs const&)
+{
+    ShowDocumentPropertiesDialogAsync();
+}
+
+winrt::fire_and_forget MainWindow::ShowDocumentPropertiesDialogAsync()
+{
+    auto weak = get_weak();
+    auto* s = ActiveSession();
+    if (!s || !s->isOpen) co_return;
+    const std::wstring fileName = s->displayTitle;
+    const std::wstring filePath = s->filePath;
+    const uint64_t docId = s->docId;
+
+    winrt::apartment_context uiThread;
+    // Fetch metadata asynchronously from MuPDF worker thread.
+    auto props = std::make_shared<::brink::DocumentProperties>();
+    auto evt = std::make_shared<winrt::handle>(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    s->worker->RequestDocumentProperties(docId, [props, evt](uint64_t, ::brink::DocumentProperties&& p)
+    {
+        *props = std::move(p);
+        SetEvent(evt->get());
+    });
+    co_await winrt::resume_background();
+    WaitForSingleObject(evt->get(), 2000);
+    co_await uiThread;
+    auto self = weak.get();
+    if (!self) co_return;
+
+    ContentDialog dlg;
+    dlg.XamlRoot(self->RootGrid().XamlRoot());
+    dlg.Title(box_value(L"Document properties"));
+    dlg.CloseButtonText(L"Close");
+
+    StackPanel info;
+    info.Spacing(6);
+    auto addRow = [&](wchar_t const* k, const std::wstring& v)
+    {
+        if (v.empty()) return;
+        Grid r;
+        ColumnDefinition c0, c1;
+        c0.Width(GridLengthHelper::FromPixels(110));
+        c1.Width(GridLengthHelper::FromValueAndType(1.0, GridUnitType::Star));
+        r.ColumnDefinitions().Append(c0);
+        r.ColumnDefinitions().Append(c1);
+        TextBlock kl; kl.Text(k); kl.Opacity(0.65); kl.FontSize(12);
+        TextBlock vl; vl.Text(v); vl.FontSize(12); vl.TextWrapping(TextWrapping::Wrap);
+        Grid::SetColumn(vl, 1);
+        r.Children().Append(kl);
+        r.Children().Append(vl);
+        info.Children().Append(r);
+    };
+
+    addRow(L"File", fileName);
+    addRow(L"Path", filePath);
+    addRow(L"Title", Utf8ToWide(props->title));
+    addRow(L"Author", Utf8ToWide(props->author));
+    addRow(L"Subject", Utf8ToWide(props->subject));
+    addRow(L"Pages", std::to_wstring(props->pageCount));
+    if (props->firstPageWidthPt > 0.0f)
+    {
+        wchar_t sbuf[64]{};
+        swprintf_s(sbuf, L"%.1f × %.1f in", props->firstPageWidthPt / 72.0f, props->firstPageHeightPt / 72.0f);
+        addRow(L"Page size", sbuf);
+    }
+    addRow(L"File size", FormatFileSizeCompact(props->fileSizeBytes));
+    addRow(L"Format", Utf8ToWide(props->pdfVersion));
+    addRow(L"Signatures", props->hasDigitalSignatures ? L"Digitally signed" : L"None");
+    dlg.Content(info);
+    co_await dlg.ShowAsync();
 }
 
 } // namespace winrt::brink::implementation

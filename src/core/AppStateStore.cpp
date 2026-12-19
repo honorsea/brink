@@ -4,6 +4,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 
@@ -119,6 +120,13 @@ bool AppStateStore::Load(const std::wstring& path, PersistedAppState& outState)
             outState.toolPresets.highlighterMode = (hlMode == 1)
                 ? HighlighterMode::Freehand
                 : HighlighterMode::SmartText;
+            const int shKind = t.value("shapeKind", 0);
+            if (shKind >= 0 && shKind <= 4)
+            {
+                outState.toolPresets.shapeKind = static_cast<ShapeKind>(shKind);
+            }
+            if (t.contains("shapeColor")) JsonToColor(t["shapeColor"], outState.toolPresets.shapeColor);
+            outState.toolPresets.shapeWidthPt = std::clamp(t.value("shapeWidthPt", 2.0f), 0.5f, 16.0f);
         }
 
         const int defLayout = root.value("defaultLayout", 0);
@@ -127,6 +135,27 @@ bool AppStateStore::Load(const std::wstring& path, PersistedAppState& outState)
             outState.defaultLayout = static_cast<ReadingLayoutMode>(defLayout);
         }
         outState.defaultTwoPageCoverOffset = root.value("defaultTwoPageCoverOffset", true);
+        const int tm = root.value("themeMode", 0);
+        if (tm >= 0 && tm <= 2)
+        {
+            outState.themeMode = static_cast<AppThemeMode>(tm);
+        }
+        outState.darkPaperInDarkMode = root.value("darkPaperInDarkMode", false);
+        outState.verticalTabs = root.value("verticalTabs", false);
+
+        if (root.contains("recentMeta") && root["recentMeta"].is_object())
+        {
+            for (auto it = root["recentMeta"].begin(); it != root["recentMeta"].end(); ++it)
+            {
+                if (!it.value().is_object()) continue;
+                RecentFileMeta meta{};
+                meta.filePath = Utf8ToWide(it.value().value("filePath", std::string{}));
+                meta.pageCount = it.value().value("pageCount", 0u);
+                meta.fileSizeBytes = it.value().value("fileSizeBytes", 0ull);
+                meta.lastOpenedUnixSec = it.value().value("lastOpenedUnixSec", 0ll);
+                outState.recentMeta[Utf8ToWide(it.key())] = std::move(meta);
+            }
+        }
 
         if (root.contains("recentFiles") && root["recentFiles"].is_array())
         {
@@ -199,11 +228,29 @@ bool AppStateStore::Save(const std::wstring& path, const PersistedAppState& stat
         { "eraserRadiusPt", state.toolPresets.eraserRadiusPt },
         { "pressureSensitive", state.toolPresets.pressureSensitive },
         { "drawWithTouchOrMouse", state.toolPresets.drawWithTouchOrMouse },
-        { "highlighterMode", static_cast<int>(state.toolPresets.highlighterMode) }
+        { "highlighterMode", static_cast<int>(state.toolPresets.highlighterMode) },
+        { "shapeKind", static_cast<int>(state.toolPresets.shapeKind) },
+        { "shapeColor", ColorToJson(state.toolPresets.shapeColor) },
+        { "shapeWidthPt", state.toolPresets.shapeWidthPt }
     };
 
     root["defaultLayout"] = static_cast<int>(state.defaultLayout);
     root["defaultTwoPageCoverOffset"] = state.defaultTwoPageCoverOffset;
+    root["themeMode"] = static_cast<int>(state.themeMode);
+    root["darkPaperInDarkMode"] = state.darkPaperInDarkMode;
+    root["verticalTabs"] = state.verticalTabs;
+
+    json rmeta = json::object();
+    for (const auto& [k, m] : state.recentMeta)
+    {
+        rmeta[WideToUtf8(k)] = {
+            { "filePath", WideToUtf8(m.filePath) },
+            { "pageCount", m.pageCount },
+            { "fileSizeBytes", m.fileSizeBytes },
+            { "lastOpenedUnixSec", m.lastOpenedUnixSec }
+        };
+    }
+    root["recentMeta"] = std::move(rmeta);
 
     json recents = json::array();
     for (size_t i = 0; i < std::min(state.recentFiles.size(), kMaxRecentFiles); ++i)
@@ -294,6 +341,30 @@ void AppStateStore::RecordFileOpened(PersistedAppState& state, const std::wstrin
     {
         state.recentFiles.resize(kMaxRecentFiles);
     }
+    auto& meta = state.recentMeta[key];
+    meta.filePath = filePath;
+    meta.lastOpenedUnixSec = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+void AppStateStore::UpdateRecentMeta(PersistedAppState& state, const std::wstring& filePath, uint32_t pageCount, uint64_t fileSizeBytes)
+{
+    if (filePath.empty()) return;
+    auto& meta = state.recentMeta[NormalizePathKey(filePath)];
+    meta.filePath = filePath;
+    meta.pageCount = pageCount;
+    meta.fileSizeBytes = fileSizeBytes;
+    meta.lastOpenedUnixSec = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+bool AppStateStore::TryGetRecentMeta(const PersistedAppState& state, const std::wstring& filePath, RecentFileMeta& outMeta)
+{
+    if (filePath.empty()) return false;
+    auto it = state.recentMeta.find(NormalizePathKey(filePath));
+    if (it == state.recentMeta.end()) return false;
+    outMeta = it->second;
+    return true;
 }
 
 void AppStateStore::UpdateFileState(PersistedAppState& state, const std::wstring& filePath, const FileReadingState& reading)

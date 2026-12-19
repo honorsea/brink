@@ -110,6 +110,20 @@ public:
     void SetPreviewHighlightQuads(uint32_t pageIndex, const std::vector<TextQuad>& quads, InkColor color);
     void ClearPreviewHighlightQuads();
 
+    // Milestone 4: Targeted invalidation & subtle AcroForm field hints
+    void InvalidatePage(uint32_t pageIndex);
+    void InvalidateAllPagesAndSetSizes(const std::vector<PageSize>& newPageSizes);
+    void SetPageFormOverlays(uint32_t pageIndex, const std::vector<FormFieldInfo>& fields);
+    void ClearFormOverlays();
+    void SetEditingFormWidget(uint32_t pageIndex, uint32_t widgetIndex, bool active) noexcept;
+
+    // Milestone 5: Dark paper GPU effect, Vector Shapes, Read Aloud highlight
+    void SetDarkPaperEnabled(bool enabled) noexcept;
+    bool DarkPaperEnabled() const noexcept;
+    void SetPreviewShape(bool active, const ShapeAnnot& shape);
+    void SetReadAloudHighlight(uint32_t pageIndex, const std::vector<TextQuad>& quads);
+    void ClearReadAloudHighlight();
+
     // Live wet-ink streaming API (callable from Thread 3 independent input or UI thread).
     void BeginWetStroke(
         GraphicsDevice& gfx,
@@ -177,6 +191,7 @@ private:
         std::vector<HighlightAnnot> smartHighlights;
         std::vector<FreeTextAnnot> freeTexts;
         std::vector<StickyNoteAnnot> stickyNotes;
+        std::vector<ShapeAnnot> shapes;
     };
 
     void RecomputeLayoutLocked();
@@ -223,6 +238,15 @@ private:
         ID2D1DeviceContext3* ctx,
         const VisiblePageRenderInfo& info,
         float zoom);
+    void DrawFormFieldHints(
+        ID2D1DeviceContext3* ctx,
+        const VisiblePageRenderInfo& info,
+        float zoom);
+    void DrawShapes(
+        ID2D1DeviceContext3* ctx,
+        const VisiblePageRenderInfo& info,
+        float zoom);
+    bool EnsureDarkPaperEffect(GraphicsDevice& gfx);
 
     DocumentWorker* m_worker = nullptr;
     AnnotationStore* m_annotationStore = nullptr;
@@ -267,6 +291,21 @@ private:
     std::vector<TextQuad> m_previewHighlightQuads;
     InkColor m_previewHighlightColor{ 1.0f, 0.91f, 0.22f, 0.45f };
 
+    // Subtle AcroForm editable-field highlight rectangles (populated strictly for pages with widgets)
+    std::unordered_map<uint32_t, std::vector<std::pair<uint32_t, PdfRect>>> m_formRectsByPage;
+    bool m_hasEditingFormWidget = false;
+    uint32_t m_editingFormPage = 0;
+    uint32_t m_editingFormWidget = 0;
+
+    // Milestone 5: Dark paper, live shape preview, Read Aloud sentence highlight
+    bool m_darkPaperEnabled = false;
+    winrt::com_ptr<ID2D1Effect> m_darkPaperEffect;
+    bool m_hasPreviewShape = false;
+    ShapeAnnot m_previewShape{};
+    bool m_hasReadAloudHighlight = false;
+    uint32_t m_readAloudPage = 0;
+    std::vector<TextQuad> m_readAloudQuads;
+
     // Active wet ink stroke
     bool m_wetActive = false;
     InkStroke m_wetStroke{};
@@ -288,6 +327,9 @@ private:
     winrt::com_ptr<ID2D1SolidColorBrush> m_selectionBrush;
     winrt::com_ptr<ID2D1SolidColorBrush> m_searchBrush;
     winrt::com_ptr<ID2D1SolidColorBrush> m_searchActiveBrush;
+    winrt::com_ptr<ID2D1SolidColorBrush> m_formFillBrush;
+    winrt::com_ptr<ID2D1SolidColorBrush> m_formBorderBrush;
+    winrt::com_ptr<ID2D1SolidColorBrush> m_readAloudBrush;
     winrt::com_ptr<ID2D1InkStyle> m_inkStyle;
 
     // Lazily created DirectWrite factory (only if a visible page has /FreeText)

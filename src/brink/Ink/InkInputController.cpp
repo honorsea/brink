@@ -231,7 +231,8 @@ bool InkInputController::BeginGesture(
 
     if (effectiveTool == InkTool::Pan ||
         effectiveTool == InkTool::TextBox ||
-        effectiveTool == InkTool::StickyNote)
+        effectiveTool == InkTool::StickyNote ||
+        effectiveTool == InkTool::Shape)
     {
         return false;
     }

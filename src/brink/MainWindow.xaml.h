@@ -86,6 +86,98 @@ namespace winrt::brink::implementation
         void OnSearchButtonClicked(
             winrt::Windows::Foundation::IInspectable const& sender,
             winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnOrganizePagesClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnShareClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnSaveAsClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnPrintClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnDocumentPropertiesClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnThemeOptionClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnDarkPaperToggled(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+
+        // Mode-swapping Command Bar events
+        void OnPageJumpKeyDown(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& args);
+        void OnPageJumpLostFocus(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnZoomOutClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnZoomInClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnZoomPresetClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnRotateCurrentPageCwClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnEnterMarkupModeClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnExitMarkupModeClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnEnterReadAloudClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnExitReadAloudClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+
+        // Markup flyouts & tools
+        void OnOpenPenFlyoutClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnOpenHighlighterFlyoutClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnSelectWholeEraserClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnSelectPrecisionEraserClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnOpenShapesFlyoutClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+
+        // Read Aloud controls
+        void OnReadAloudPrevClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnReadAloudPlayPauseClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnReadAloudNextClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+        void OnOpenVoiceOptionsClicked(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
+
+        // Context menus
+        void OnTitleBarRightTapped(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::Input::RightTappedRoutedEventArgs const& args);
+        void OnCanvasRightTapped(
+            winrt::Windows::Foundation::IInspectable const& sender,
+            winrt::Microsoft::UI::Xaml::Input::RightTappedRoutedEventArgs const& args);
         void OnToolSelected(
             winrt::Windows::Foundation::IInspectable const& sender,
             winrt::Microsoft::UI::Xaml::RoutedEventArgs const& args);
@@ -294,27 +386,88 @@ namespace winrt::brink::implementation
 
         // Lazy sidebar UI controls
         winrt::Microsoft::UI::Xaml::Controls::Border m_sidebarPanel{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_sideTabsBtn{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_sideOutlineBtn{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_sideThumbsBtn{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_sideSearchBtn{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_sideMarksBtn{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Grid m_tabsPanel{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::StackPanel m_verticalTabsList{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Grid m_outlinePanel{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_outlineEmptyText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ListView m_outlineListView{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::GridView m_thumbnailsGridView{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Grid m_searchPanel{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBox m_searchInputBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_searchMatchCaseBtn{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_searchStatusText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ListView m_searchResultsListView{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Grid m_annotationsPanel{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBlock m_annotationsEmptyText{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::ListView m_annotationsListView{ nullptr };
 
-        // Lazy inline editor controls
+        // Lazy inline editor controls (FreeText transparent + micro format strip)
+        winrt::Microsoft::UI::Xaml::Controls::Grid m_freeTextWrapper{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Border m_freeTextBorder{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBox m_freeTextInputBox{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::Border m_stickyPopupBorder{ nullptr };
         winrt::Microsoft::UI::Xaml::Controls::TextBox m_stickyNoteInputBox{ nullptr };
+        ::brink::FreeTextAnnot m_freeTextStyle{};
+        bool m_freeTextDraggingMove = false;
+        float m_freeTextMoveStartX = 0.0f;
+        float m_freeTextMoveStartY = 0.0f;
+        ::brink::PdfRect m_freeTextMoveOrigRect{};
+
+        // Milestone 5: Command bar mode & chrome tint state
+        enum class BarMode : uint8_t { Reading = 0, Markup = 1, ReadAloud = 2 };
+        BarMode m_barMode = BarMode::Reading;
+        bool m_verticalTabs = false;
+        std::vector<std::wstring> m_closedTabPaths;
+        void SetBarMode(BarMode mode);
+        void ApplyThemeAndChromeColors();
+        void ApplyVerticalTabsMode(bool enabled, bool openPanel = true);
+        void RefreshVerticalTabsList();
+        void CommitPageJump();
+        void TriggerShareActiveFile();
+        void TriggerPrintActiveFile();
+        winrt::fire_and_forget ShowDocumentPropertiesDialogAsync();
+        void ShowInkFlyout(bool isHighlighter, winrt::Microsoft::UI::Xaml::FrameworkElement const& anchor);
+        void ShowShapesFlyout(winrt::Microsoft::UI::Xaml::FrameworkElement const& anchor);
+        void ReopenLastClosedTab();
+
+        // Shape drag preview state
+        bool m_shapeDragActive = false;
+        uint32_t m_shapeDragPointerId = 0;
+        ::brink::ShapeAnnot m_shapeDragCurrent{};
+
+        // Middle-mouse pan state
+        bool m_midPanActive = false;
+        uint32_t m_midPanPointerId = 0;
+        float m_midPanLastX = 0.0f;
+        float m_midPanLastY = 0.0f;
+
+        // Read Aloud state (WinRT SpeechSynthesizer + MediaPlayer, 0% CPU when idle)
+        struct ReadAloudSentence
+        {
+            uint32_t pageIndex = 0;
+            std::wstring text;
+            std::vector<::brink::TextQuad> quads;
+        };
+        bool m_readAloudPlaying = false;
+        bool m_readAloudPaused = false;
+        uint32_t m_readAloudPage = 0;
+        size_t m_readAloudIndex = 0;
+        double m_readAloudRate = 1.0;
+        std::wstring m_readAloudVoiceId;
+        std::vector<ReadAloudSentence> m_readAloudSentences;
+        winrt::Windows::Media::Playback::MediaPlayer m_mediaPlayer{ nullptr };
+        winrt::Windows::Media::SpeechSynthesis::SpeechSynthesizer m_synthesizer{ nullptr };
+        winrt::event_token m_mediaEndedToken{};
+        uint64_t m_readAloudGeneration = 0;
+        void BuildReadAloudSentences(uint32_t pageIndex, const ::brink::PageTextData& data, uint32_t startChar = 0);
+        winrt::fire_and_forget SpeakCurrentSentenceAsync(uint64_t gen);
+        void StopReadAloudSpeech();
+        void StartReadAloudFrom(uint32_t pageIndex, uint32_t startChar = 0);
 
         // Accessor shims matching existing code paths
         winrt::Microsoft::UI::Xaml::Controls::Border SidebarPanel() const { return m_sidebarPanel; }
@@ -367,6 +520,47 @@ namespace winrt::brink::implementation
         uint32_t m_stickyPage = 0;
         float m_stickyXPt = 0.0f;
         float m_stickyYPt = 0.0f;
+
+        // Milestone 4: Deferred Page Organizer overlay (materialized strictly on demand into PageOrganizerHost)
+        void OpenPageOrganizer();
+        void ClosePageOrganizer();
+        void RefreshPageOrganizerGrid();
+        std::vector<uint32_t> GetOrganizerSelectedPages() const;
+        void OnOrganizerRotateSelected(int deltaCW);
+        void OnOrganizerDeleteSelected();
+        void OnOrganizerMoveSelected(int delta);
+        void OnOrganizerDragCompleted();
+        winrt::fire_and_forget OnOrganizerMergePickerAsync();
+        winrt::fire_and_forget OnOrganizerExtractPickerAsync();
+
+        bool m_organizerOpen = false;
+        winrt::Microsoft::UI::Xaml::Controls::Grid m_organizerRoot{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_organizerCountText{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_organizerSelText{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBlock m_organizerSignedText{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::GridView m_organizerGrid{ nullptr };
+        std::unordered_map<uint32_t, winrt::Microsoft::UI::Xaml::Controls::Image> m_organizerImages;
+        std::vector<uint32_t> m_organizerPageOrder; // Track order across GridView drag reorder
+
+        // Milestone 4: Lazy AcroForm inspection & floating inline editor
+        void EnsureFormFieldsForVisiblePages();
+        bool TryHitTestEditableFormField(uint32_t pageIndex, float xPt, float yPt, ::brink::FormFieldInfo& outField) const;
+        void OpenFormFieldEditor(const ::brink::FormFieldInfo& field);
+        void CommitFormFieldEditor();
+        void HideFormFieldEditor();
+        bool IsSessionDirty(const ::brink::DocumentSession& s) const noexcept;
+
+        bool m_formEditorActive = false;
+        bool m_formEditorSyncing = false;
+        uint32_t m_formEditorPage = 0;
+        uint32_t m_formEditorWidget = 0;
+        ::brink::FormFieldKind m_formEditorKind = ::brink::FormFieldKind::Unknown;
+        bool m_formEditorIsPassword = false;
+        std::vector<std::string> m_formEditorExportOptions;
+        winrt::Microsoft::UI::Xaml::Controls::Border m_formEditorBorder{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::TextBox m_formTextBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::PasswordBox m_formPasswordBox{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ComboBox m_formComboBox{ nullptr };
 
         std::atomic<bool> m_renderScheduled{ false };
         bool m_canvasReady = false;

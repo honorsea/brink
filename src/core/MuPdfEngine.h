@@ -55,12 +55,35 @@ public:
     bool SearchPageText(
         uint32_t pageIndex,
         const std::string& queryUtf8,
-        std::vector<SearchMatch>& outMatches) override;
+        std::vector<SearchMatch>& outMatches,
+        bool matchCase = false) override;
 
     bool GetOutline(std::vector<OutlineItem>& outOutline) override;
 
     bool SaveWithAnnotations(const SaveRequest& request, SaveResult& outResult) override;
     void SetHiddenAnnotNames(std::unordered_set<std::string> names) override;
+
+    // Structural page ops
+    bool ReorderPages(const std::vector<uint32_t>& newToOld, std::string& outError) override;
+    bool RotatePages(const std::vector<uint32_t>& pageIndices, int deltaDegreesCW, std::string& outError) override;
+    bool DeletePages(const std::vector<uint32_t>& pageIndices, std::string& outError) override;
+    bool MergePdf(const std::wstring& srcPath, uint32_t insertAtIndex, uint32_t& outInsertedCount, std::string& outError) override;
+    bool ExtractPages(const std::vector<uint32_t>& pageIndices, const std::wstring& targetPath, std::string& outError) override;
+    bool DuplicatePages(const std::vector<uint32_t>& pageIndices, std::string& outError) override;
+    bool InsertBlankPage(uint32_t insertAtIndex, float widthPt, float heightPt, std::string& outError) override;
+    bool GetDocumentProperties(DocumentProperties& outProps) const override;
+
+    // Lightweight AcroForms
+    bool GetPageFormFields(uint32_t pageIndex, std::vector<FormFieldInfo>& outFields) override;
+    bool SetFormFieldValue(
+        uint32_t pageIndex,
+        uint32_t widgetIndex,
+        const std::string& valueUtf8,
+        bool isToggle,
+        std::vector<uint32_t>& outAffectedPages,
+        std::string& outError) override;
+
+    bool HasUnsavedStructuralOrFormEdits() const override { return m_structureDirty || m_formsDirty; }
 
     size_t DisplayListCacheBytes() const override;
     void TrimDisplayListCache(size_t maxBytes) override;
@@ -80,6 +103,8 @@ private:
     };
 
     bool OpenInternal(const std::wstring& filePath, bool preserveSessionState, std::string& outError);
+    void RefreshPageMetrics();
+    void InvalidatePageCaches(uint32_t pageIndex);
     bool DetectDigitalSignatures(pdf_document* pdfDoc) const;
     fz_display_list* GetOrCreateDisplayList(uint32_t pageIndex);
     const PageTextData* GetOrCreateTextPage(uint32_t pageIndex);
@@ -90,6 +115,8 @@ private:
     fz_document* m_doc = nullptr;
     std::wstring m_filePath;
     bool m_hasDigitalSignatures = false;
+    bool m_structureDirty = false;
+    bool m_formsDirty = false;
     std::vector<PageSize> m_pageSizes;
     std::vector<std::pair<float, float>> m_pageOrigins; // MediaBox/CropBox (x0, y0) per page
 

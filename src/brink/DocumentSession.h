@@ -19,10 +19,11 @@ namespace brink
 
 enum class SidebarTab : uint8_t
 {
-    Outline = 0,
-    Thumbnails = 1,
-    Search = 2,
-    Annotations = 3
+    Tabs = 0,
+    Outline = 1,
+    Thumbnails = 2,
+    Search = 3,
+    Annotations = 4
 };
 
 // Encapsulates all per-tab document state so background tabs drop GPU tiles
@@ -39,6 +40,7 @@ struct DocumentSession
     bool isOpen = false;
     bool isOpening = false;
     bool hasDigitalSignatures = false;
+    bool hasStructuralOrFormEdits = false;
     bool saveInProgress = false;
     std::wstring transientStatusSuffix;
 
@@ -71,6 +73,7 @@ struct DocumentSession
 
     // Full-text search state.
     std::string searchQuery;
+    bool searchMatchCase = false;
     uint64_t activeSearchId = 0;
     bool searchInProgress = false;
     bool searchFinished = false;
@@ -80,6 +83,10 @@ struct DocumentSession
 
     // Current text selection.
     TextSelectionSpan selection{};
+
+    // Lazy AcroForm widget cache (populated strictly on demand per visible page).
+    std::unordered_map<uint32_t, std::vector<FormFieldInfo>> formFieldsByPage;
+    std::unordered_set<uint32_t> formFieldsPending;
 
     // TabView header UI handles (owned by TabView visual tree).
     winrt::Microsoft::UI::Xaml::Controls::TabViewItem tabItem{ nullptr };

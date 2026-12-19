@@ -578,6 +578,8 @@ void MuPdfEngine::Close()
     m_hiddenAnnotNames.clear();
     m_filePath.clear();
     m_hasDigitalSignatures = false;
+    m_structureDirty = false;
+    m_formsDirty = false;
     if (m_doc && m_ctx)
     {
         fz_drop_document(m_ctx, m_doc);
@@ -930,7 +932,8 @@ bool MuPdfEngine::ExtractPageText(uint32_t pageIndex, PageTextData& outText)
 bool MuPdfEngine::SearchPageText(
     uint32_t pageIndex,
     const std::string& queryUtf8,
-    std::vector<SearchMatch>& outMatches)
+    std::vector<SearchMatch>& outMatches,
+    bool matchCase)
 {
     outMatches.clear();
     if (queryUtf8.empty() || pageIndex >= m_pageSizes.size())
@@ -938,7 +941,26 @@ bool MuPdfEngine::SearchPageText(
         return false;
     }
 
-    const std::vector<uint32_t> needle = DecodeUtf8Lower(queryUtf8);
+    auto decodeRaw = [](const std::string& s) -> std::vector<uint32_t>
+    {
+        std::vector<uint32_t> out;
+        out.reserve(s.size());
+        size_t i = 0;
+        while (i < s.size())
+        {
+            const unsigned char b0 = static_cast<unsigned char>(s[i]);
+            uint32_t cp = b0;
+            size_t adv = 1;
+            if ((b0 & 0xE0) == 0xC0 && i + 1 < s.size()) { cp = ((b0 & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F); adv = 2; }
+            else if ((b0 & 0xF0) == 0xE0 && i + 2 < s.size()) { cp = ((b0 & 0x0F) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) | (static_cast<unsigned char>(s[i + 2]) & 0x3F); adv = 3; }
+            else if ((b0 & 0xF8) == 0xF0 && i + 3 < s.size()) { cp = ((b0 & 0x07) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 12) | ((static_cast<unsigned char>(s[i + 2]) & 0x3F) << 6) | (static_cast<unsigned char>(s[i + 3]) & 0x3F); adv = 4; }
+            out.push_back(cp);
+            i += adv;
+        }
+        return out;
+    };
+
+    const std::vector<uint32_t> needle = matchCase ? decodeRaw(queryUtf8) : DecodeUtf8Lower(queryUtf8);
     if (needle.empty())
     {
         return false;
@@ -950,13 +972,12 @@ bool MuPdfEngine::SearchPageText(
         return true;
     }
 
-    // Build lowered flat codepoint array mapping index -> char index.
     const size_t nChars = data->chars.size();
     std::vector<uint32_t> hay;
     hay.reserve(nChars);
     for (const auto& c : data->chars)
     {
-        hay.push_back(AsciiLower(c.codepoint));
+        hay.push_back(matchCase ? c.codepoint : AsciiLower(c.codepoint));
     }
 
     const size_t nLen = needle.size();
@@ -1085,6 +1106,7 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
     std::unordered_map<uint32_t, std::vector<const HighlightAnnot*>> highlightsByPage;
     std::unordered_map<uint32_t, std::vector<const FreeTextAnnot*>> freeTextsByPage;
     std::unordered_map<uint32_t, std::vector<const StickyNoteAnnot*>> notesByPage;
+    std::unordered_map<uint32_t, std::vector<const ShapeAnnot*>> shapesByPage;
     std::set<uint32_t> touchedPages;
 
     for (const auto& stroke : request.payload.strokesToAdd)
@@ -1117,6 +1139,14 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
         {
             notesByPage[note.pageIndex].push_back(&note);
             touchedPages.insert(note.pageIndex);
+        }
+    }
+    for (const auto& sh : request.payload.shapesToAdd)
+    {
+        if (sh.pageIndex < m_pageSizes.size())
+        {
+            shapesByPage[sh.pageIndex].push_back(&sh);
+            touchedPages.insert(sh.pageIndex);
         }
     }
 
@@ -1522,11 +1552,16 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
                                 char rbuf[96]{};
                                 std::snprintf(rbuf, sizeof(rbuf), "0 0 %.3f %.3f re f\n", boxW, boxH);
                                 apStream.append(rbuf);
+                                apStream.append("0.75 0.75 0.78 RG 0.5 w ");
+                                char bbuf[96]{};
+                                std::snprintf(bbuf, sizeof(bbuf), "0.25 0.25 %.3f %.3f re S\n", std::max(1.0f, boxW - 0.5f), std::max(1.0f, boxH - 0.5f));
+                                apStream.append(bbuf);
                             }
-                            apStream.append("0.75 0.75 0.78 RG 0.5 w ");
-                            char bbuf[96]{};
-                            std::snprintf(bbuf, sizeof(bbuf), "0.25 0.25 %.3f %.3f re S\n", std::max(1.0f, boxW - 0.5f), std::max(1.0f, boxH - 0.5f));
-                            apStream.append(bbuf);
+
+                            const char* baseFontName = "Helvetica";
+                            if (ft.bold && ft.italic) baseFontName = "Helvetica-BoldOblique";
+                            else if (ft.bold) baseFontName = "Helvetica-Bold";
+                            else if (ft.italic) baseFontName = "Helvetica-Oblique";
 
                             apStream.append("BT\n");
                             char fbuf[64]{};
@@ -1588,7 +1623,7 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
                                     pdf_obj* helv = pdf_dict_puts_dict(m_ctx, fontDict, "Helv", 4);
                                     pdf_dict_put_name(m_ctx, helv, PDF_NAME(Type), "Font");
                                     pdf_dict_put_name(m_ctx, helv, PDF_NAME(Subtype), "Type1");
-                                    pdf_dict_put_name(m_ctx, helv, PDF_NAME(BaseFont), "Helvetica");
+                                    pdf_dict_put_name(m_ctx, helv, PDF_NAME(BaseFont), baseFontName);
                                     pdf_dict_put_name(m_ctx, helv, PDF_NAME(Encoding), "WinAnsiEncoding");
 
                                     stmBuf = fz_new_buffer_from_copied_data(
@@ -1677,6 +1712,191 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
                             }
                         }
                     }
+
+                    // 6. Vector Shape annotations (/Square, /Circle, /Line with custom /AP /N)
+                    auto shIt = shapesByPage.find(pageIndex);
+                    if (shIt != shapesByPage.end())
+                    {
+                        fz_rect fitzBounds = pdf_bound_page(m_ctx, pdfPage, FZ_CROP_BOX);
+                        fz_rect pageBox{};
+                        fz_matrix pageCtm = fz_identity;
+                        pdf_page_transform(m_ctx, pdfPage, &pageBox, &pageCtm);
+                        const fz_matrix fitzToPdf = fz_invert_matrix(pageCtm);
+
+                        for (const ShapeAnnot* shPtr : shIt->second)
+                        {
+                            const ShapeAnnot& sh = *shPtr;
+                            const float sw = std::max(0.5f, sh.strokeWidthPt);
+                            const float pad = sw + 6.0f;
+                            const PdfRect sb = sh.Bounds();
+                            const fz_rect fitzRect{
+                                sb.x0 + fitzBounds.x0 - pad,
+                                sb.y0 + fitzBounds.y0 - pad,
+                                sb.x1 + fitzBounds.x0 + pad,
+                                sb.y1 + fitzBounds.y0 + pad
+                            };
+                            fz_rect rawPdfRect = fz_transform_rect(fitzRect, fitzToPdf);
+                            if (rawPdfRect.x1 < rawPdfRect.x0) std::swap(rawPdfRect.x0, rawPdfRect.x1);
+                            if (rawPdfRect.y1 < rawPdfRect.y0) std::swap(rawPdfRect.y0, rawPdfRect.y1);
+
+                            const fz_point p0 = fz_transform_point(fz_point{ sh.x0 + fitzBounds.x0, sh.y0 + fitzBounds.y0 }, fitzToPdf);
+                            const fz_point p1 = fz_transform_point(fz_point{ sh.x1 + fitzBounds.x0, sh.y1 + fitzBounds.y0 }, fitzToPdf);
+                            const float lx0 = p0.x - rawPdfRect.x0, ly0 = p0.y - rawPdfRect.y0;
+                            const float lx1 = p1.x - rawPdfRect.x0, ly1 = p1.y - rawPdfRect.y0;
+                            const float boxW = std::max(2.0f, rawPdfRect.x1 - rawPdfRect.x0);
+                            const float boxH = std::max(2.0f, rawPdfRect.y1 - rawPdfRect.y0);
+
+                            char sbuf[256]{};
+                            std::string apStream = "q\n";
+                            std::snprintf(sbuf, sizeof(sbuf), "%.4f %.4f %.4f RG %.2f w 1 J 1 j\n",
+                                std::clamp(sh.strokeColor.r, 0.0f, 1.0f),
+                                std::clamp(sh.strokeColor.g, 0.0f, 1.0f),
+                                std::clamp(sh.strokeColor.b, 0.0f, 1.0f),
+                                sw);
+                            apStream.append(sbuf);
+
+                            const float rx0 = std::min(lx0, lx1), ry0 = std::min(ly0, ly1);
+                            const float rw = std::max(0.5f, std::abs(lx1 - lx0));
+                            const float rh = std::max(0.5f, std::abs(ly1 - ly0));
+
+                            if (sh.kind == ShapeKind::Rectangle)
+                            {
+                                std::snprintf(sbuf, sizeof(sbuf), "%.3f %.3f %.3f %.3f re S\n", rx0, ry0, rw, rh);
+                                apStream.append(sbuf);
+                            }
+                            else if (sh.kind == ShapeKind::RoundedRect)
+                            {
+                                const float rr = std::min({ 10.0f, rw * 0.25f, rh * 0.25f });
+                                const float k = rr * 0.5522847f;
+                                std::snprintf(sbuf, sizeof(sbuf),
+                                    "%.3f %.3f m %.3f %.3f l %.3f %.3f %.3f %.3f %.3f %.3f c "
+                                    "%.3f %.3f l %.3f %.3f %.3f %.3f %.3f %.3f c "
+                                    "%.3f %.3f l %.3f %.3f %.3f %.3f %.3f %.3f c "
+                                    "%.3f %.3f l %.3f %.3f %.3f %.3f %.3f %.3f c h S\n",
+                                    rx0 + rr, ry0,
+                                    rx0 + rw - rr, ry0,
+                                    rx0 + rw - rr + k, ry0, rx0 + rw, ry0 + rr - k, rx0 + rw, ry0 + rr,
+                                    rx0 + rw, ry0 + rh - rr,
+                                    rx0 + rw, ry0 + rh - rr + k, rx0 + rw - rr + k, ry0 + rh, rx0 + rw - rr, ry0 + rh,
+                                    rx0 + rr, ry0 + rh,
+                                    rx0 + rr - k, ry0 + rh, rx0, ry0 + rh - rr + k, rx0, ry0 + rh - rr,
+                                    rx0, ry0 + rr,
+                                    rx0, ry0 + rr - k, rx0 + rr - k, ry0, rx0 + rr, ry0);
+                                apStream.append(sbuf);
+                            }
+                            else if (sh.kind == ShapeKind::Ellipse)
+                            {
+                                const float cx = rx0 + rw * 0.5f, cy = ry0 + rh * 0.5f;
+                                const float ex = rw * 0.5f, ey = rh * 0.5f;
+                                const float kx = ex * 0.5522847f, ky = ey * 0.5522847f;
+                                std::snprintf(sbuf, sizeof(sbuf),
+                                    "%.3f %.3f m "
+                                    "%.3f %.3f %.3f %.3f %.3f %.3f c "
+                                    "%.3f %.3f %.3f %.3f %.3f %.3f c "
+                                    "%.3f %.3f %.3f %.3f %.3f %.3f c "
+                                    "%.3f %.3f %.3f %.3f %.3f %.3f c h S\n",
+                                    cx + ex, cy,
+                                    cx + ex, cy + ky, cx + kx, cy + ey, cx, cy + ey,
+                                    cx - kx, cy + ey, cx - ex, cy + ky, cx - ex, cy,
+                                    cx - ex, cy - ky, cx - kx, cy - ey, cx, cy - ey,
+                                    cx + kx, cy - ey, cx + ex, cy - ky, cx + ex, cy);
+                                apStream.append(sbuf);
+                            }
+                            else
+                            {
+                                std::snprintf(sbuf, sizeof(sbuf), "%.3f %.3f m %.3f %.3f l S\n", lx0, ly0, lx1, ly1);
+                                apStream.append(sbuf);
+                                if (sh.kind == ShapeKind::Arrow)
+                                {
+                                    const float dx = lx1 - lx0, dy = ly1 - ly0;
+                                    const float len = std::hypot(dx, dy);
+                                    if (len > 1.0f)
+                                    {
+                                        const float ux = dx / len, uy = dy / len;
+                                        const float hl = std::max(8.0f, sw * 4.0f);
+                                        const float hw = hl * 0.45f;
+                                        const float bx = lx1 - ux * hl, by = ly1 - uy * hl;
+                                        std::snprintf(sbuf, sizeof(sbuf),
+                                            "%.3f %.3f m %.3f %.3f l %.3f %.3f l S\n",
+                                            bx - uy * hw, by + ux * hw,
+                                            lx1, ly1,
+                                            bx + uy * hw, by - ux * hw);
+                                        apStream.append(sbuf);
+                                    }
+                                }
+                            }
+                            apStream.append("Q\n");
+
+                            const std::string annotName = sh.PdfAnnotName();
+                            const enum pdf_annot_type aType =
+                                (sh.kind == ShapeKind::Ellipse) ? PDF_ANNOT_CIRCLE :
+                                ((sh.kind == ShapeKind::Line || sh.kind == ShapeKind::Arrow) ? PDF_ANNOT_LINE : PDF_ANNOT_SQUARE);
+
+                            pdf_annot* annot = pdf_create_annot(m_ctx, pdfPage, aType);
+                            fz_try(m_ctx)
+                            {
+                                pdf_set_annot_flags(m_ctx, annot, PDF_ANNOT_IS_PRINT);
+                                pdf_set_annot_name(m_ctx, annot, annotName.c_str());
+                                const float rgb[3] = {
+                                    std::clamp(sh.strokeColor.r, 0.0f, 1.0f),
+                                    std::clamp(sh.strokeColor.g, 0.0f, 1.0f),
+                                    std::clamp(sh.strokeColor.b, 0.0f, 1.0f)
+                                };
+                                pdf_set_annot_color(m_ctx, annot, 3, rgb);
+                                pdf_obj* annotObj = pdf_annot_obj(m_ctx, annot);
+                                pdf_dict_put_rect(m_ctx, annotObj, PDF_NAME(Rect), rawPdfRect);
+                                if (aType == PDF_ANNOT_LINE)
+                                {
+                                    pdf_obj* larr = pdf_new_array(m_ctx, pdfDoc, 4);
+                                    pdf_array_push_real(m_ctx, larr, p0.x);
+                                    pdf_array_push_real(m_ctx, larr, p0.y);
+                                    pdf_array_push_real(m_ctx, larr, p1.x);
+                                    pdf_array_push_real(m_ctx, larr, p1.y);
+                                    pdf_dict_put_drop(m_ctx, annotObj, PDF_NAME(L), larr);
+                                    if (sh.kind == ShapeKind::Arrow)
+                                    {
+                                        pdf_obj* le = pdf_new_array(m_ctx, pdfDoc, 2);
+                                        pdf_array_push_name(m_ctx, le, "None");
+                                        pdf_array_push_name(m_ctx, le, "OpenArrow");
+                                        pdf_dict_put_drop(m_ctx, annotObj, PDF_NAME(LE), le);
+                                    }
+                                }
+
+                                pdf_obj* apDict = pdf_new_dict(m_ctx, pdfDoc, 6);
+                                pdf_obj* apRef = nullptr;
+                                fz_buffer* stmBuf = nullptr;
+                                fz_try(m_ctx)
+                                {
+                                    pdf_dict_put_name(m_ctx, apDict, PDF_NAME(Type), "XObject");
+                                    pdf_dict_put_name(m_ctx, apDict, PDF_NAME(Subtype), "Form");
+                                    pdf_dict_put_int(m_ctx, apDict, PDF_NAME(FormType), 1);
+                                    pdf_dict_put_rect(m_ctx, apDict, PDF_NAME(BBox), fz_rect{ 0.0f, 0.0f, boxW, boxH });
+                                    pdf_dict_put_matrix(m_ctx, apDict, PDF_NAME(Matrix), fz_identity);
+                                    stmBuf = fz_new_buffer_from_copied_data(
+                                        m_ctx,
+                                        reinterpret_cast<const unsigned char*>(apStream.data()),
+                                        apStream.size());
+                                    apRef = pdf_add_stream(m_ctx, pdfDoc, stmBuf, apDict, 0);
+                                    pdf_obj* apEntry = pdf_new_dict(m_ctx, pdfDoc, 1);
+                                    pdf_dict_put_drop(m_ctx, apEntry, PDF_NAME(N), apRef);
+                                    apRef = nullptr;
+                                    pdf_dict_put_drop(m_ctx, annotObj, PDF_NAME(AP), apEntry);
+                                    pdf_set_annot_resynthesised(m_ctx, annot);
+                                    pdf_dirty_obj(m_ctx, annotObj);
+                                }
+                                fz_always(m_ctx)
+                                {
+                                    if (stmBuf) fz_drop_buffer(m_ctx, stmBuf);
+                                    if (apRef) pdf_drop_obj(m_ctx, apRef);
+                                    pdf_drop_obj(m_ctx, apDict);
+                                }
+                                fz_catch(m_ctx) { fz_rethrow(m_ctx); }
+                                newlyAddedMap[annotName] = pageIndex;
+                            }
+                            fz_always(m_ctx) { pdf_drop_annot(m_ctx, annot); }
+                            fz_catch(m_ctx) { fz_rethrow(m_ctx); }
+                        }
+                    }
                 }
             }
             fz_always(m_ctx)
@@ -1692,12 +1912,22 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
             }
         }
 
-        // Write atomically to sibling temporary file (incremental whenever supported).
+        // Write atomically to sibling temporary file (full clean rewrite after structural page edits,
+        // otherwise incremental whenever supported).
         pdf_write_options writeOpts = pdf_default_write_options;
         writeOpts.do_appearance = 0; // Preserve custom variable-width /AP streams!
         writeOpts.do_compress = 1;
-        incrementalUsed = (pdf_can_be_saved_incrementally(m_ctx, pdfDoc) != 0);
-        writeOpts.do_incremental = incrementalUsed ? 1 : 0;
+        if (m_structureDirty)
+        {
+            incrementalUsed = false;
+            writeOpts.do_incremental = 0;
+            writeOpts.do_garbage = 1;
+        }
+        else
+        {
+            incrementalUsed = (pdf_can_be_saved_incrementally(m_ctx, pdfDoc) != 0);
+            writeOpts.do_incremental = incrementalUsed ? 1 : 0;
+        }
 
         pdf_save_document(m_ctx, pdfDoc, tmpUtf8.c_str(), &writeOpts);
         wroteTemp = true;
@@ -1779,6 +2009,8 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
             m_savedAnnotPages[name] = pageIdx;
         }
         m_hiddenAnnotNames = request.payload.allLiveAnnotNames;
+        m_structureDirty = false;
+        m_formsDirty = false;
 
         std::string reopenErr;
         if (!OpenInternal(targetPath, true, reopenErr))
@@ -1789,7 +2021,7 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
     }
     else
     {
-        // Save a Copy: atomically place copy at targetPath, then restore pristine open original.
+        // Save a Copy: atomically place copy at targetPath.
         const bool targetExists = (GetFileAttributesW(targetPath.c_str()) != INVALID_FILE_ATTRIBUTES);
         BOOL swapped = FALSE;
         DWORD swapErr = 0;
@@ -1819,9 +2051,50 @@ bool MuPdfEngine::SaveWithAnnotations(const SaveRequest& request, SaveResult& ou
             }
         }
 
-        // Re-open original unmodified file cleanly so in-memory pdf_document stays pristine.
-        std::string reopenErr;
-        OpenInternal(originalPath, true, reopenErr);
+        if (m_structureDirty || m_formsDirty)
+        {
+            // Keep the live in-memory structural/form edits intact; remove the temporary
+            // copy-only annotations added above so the open doc isn't duplicated.
+            fz_try(m_ctx)
+            {
+                pdf_document* curPdf = pdf_specifics(m_ctx, m_doc);
+                if (curPdf && !newlyAddedMap.empty())
+                {
+                    std::unordered_map<uint32_t, std::unordered_set<std::string>> removeByPage;
+                    for (const auto& [name, p] : newlyAddedMap)
+                    {
+                        removeByPage[p].insert(name);
+                    }
+                    for (const auto& [p, names] : removeByPage)
+                    {
+                        pdf_page* pg = nullptr;
+                        fz_try(m_ctx)
+                        {
+                            pg = pdf_load_page(m_ctx, curPdf, static_cast<int>(p));
+                            std::vector<pdf_annot*> toDel;
+                            for (pdf_annot* a = pdf_first_annot(m_ctx, pg); a != nullptr; a = pdf_next_annot(m_ctx, a))
+                            {
+                                const char* nm = pdf_annot_name(m_ctx, a);
+                                if (nm && names.find(nm) != names.end()) toDel.push_back(a);
+                            }
+                            for (pdf_annot* a : toDel) pdf_delete_annot(m_ctx, pg, a);
+                        }
+                        fz_always(m_ctx)
+                        {
+                            if (pg) pdf_drop_page(m_ctx, pg);
+                        }
+                        fz_catch(m_ctx) {}
+                    }
+                }
+            }
+            fz_catch(m_ctx) {}
+        }
+        else
+        {
+            // Re-open original unmodified file cleanly so in-memory pdf_document stays pristine.
+            std::string reopenErr;
+            OpenInternal(originalPath, true, reopenErr);
+        }
 
         if (!swapped)
         {
@@ -1878,6 +2151,898 @@ void MuPdfEngine::ClearCache()
     m_lruList.clear();
     m_lruMap.clear();
     m_cachedBytes = 0;
+}
+
+void MuPdfEngine::InvalidatePageCaches(uint32_t pageIndex)
+{
+    auto dlIt = m_lruMap.find(pageIndex);
+    if (dlIt != m_lruMap.end())
+    {
+        if (dlIt->second->list && m_ctx)
+        {
+            fz_drop_display_list(m_ctx, dlIt->second->list);
+        }
+        const size_t est = dlIt->second->estimatedBytes;
+        m_cachedBytes = (m_cachedBytes >= est) ? (m_cachedBytes - est) : 0;
+        m_lruList.erase(dlIt->second);
+        m_lruMap.erase(dlIt);
+    }
+
+    auto txIt = m_textLruMap.find(pageIndex);
+    if (txIt != m_textLruMap.end())
+    {
+        m_textLruList.erase(txIt->second);
+        m_textLruMap.erase(txIt);
+    }
+}
+
+void MuPdfEngine::RefreshPageMetrics()
+{
+    ClearCache();
+    m_textLruList.clear();
+    m_textLruMap.clear();
+
+    if (!m_ctx || !m_doc)
+    {
+        m_pageSizes.clear();
+        m_pageOrigins.clear();
+        return;
+    }
+
+    int count = 0;
+    fz_try(m_ctx)
+    {
+        count = fz_count_pages(m_ctx, m_doc);
+    }
+    fz_catch(m_ctx)
+    {
+        count = 0;
+    }
+    if (count < 0) count = 0;
+
+    m_pageSizes.clear();
+    m_pageSizes.reserve(static_cast<size_t>(count));
+    m_pageOrigins.clear();
+    m_pageOrigins.reserve(static_cast<size_t>(count));
+
+    for (int i = 0; i < count; ++i)
+    {
+        PageSize ps{};
+        float ox = 0.0f;
+        float oy = 0.0f;
+        fz_page* page = nullptr;
+        fz_try(m_ctx)
+        {
+            page = fz_load_page(m_ctx, m_doc, i);
+            fz_rect bounds = fz_bound_page(m_ctx, page);
+            ox = bounds.x0;
+            oy = bounds.y0;
+            ps.widthPt = std::max(1.0f, bounds.x1 - bounds.x0);
+            ps.heightPt = std::max(1.0f, bounds.y1 - bounds.y0);
+        }
+        fz_always(m_ctx)
+        {
+            if (page) fz_drop_page(m_ctx, page);
+        }
+        fz_catch(m_ctx)
+        {
+            ps = PageSize{};
+            ox = 0.0f;
+            oy = 0.0f;
+        }
+        m_pageSizes.push_back(ps);
+        m_pageOrigins.emplace_back(ox, oy);
+    }
+}
+
+bool MuPdfEngine::ReorderPages(const std::vector<uint32_t>& newToOld, std::string& outError)
+{
+    if (!m_ctx || !m_doc)
+    {
+        outError = "No document is open.";
+        return false;
+    }
+    pdf_document* pdfDoc = pdf_specifics(m_ctx, m_doc);
+    if (!pdfDoc)
+    {
+        outError = "Document is not a PDF.";
+        return false;
+    }
+
+    const uint32_t count = static_cast<uint32_t>(m_pageSizes.size());
+    if (newToOld.size() != count)
+    {
+        outError = "Reorder permutation length mismatch.";
+        return false;
+    }
+    std::vector<uint8_t> seen(count, 0);
+    for (uint32_t idx : newToOld)
+    {
+        if (idx >= count || seen[idx])
+        {
+            outError = "Invalid reorder permutation.";
+            return false;
+        }
+        seen[idx] = 1;
+    }
+
+    bool noOp = true;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (newToOld[i] != i)
+        {
+            noOp = false;
+            break;
+        }
+    }
+    if (noOp) return true;
+
+    std::vector<pdf_obj*> keptPages;
+    keptPages.resize(count, nullptr);
+    bool ok = false;
+
+    fz_try(m_ctx)
+    {
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            keptPages[i] = pdf_keep_obj(m_ctx, pdf_lookup_page_obj(m_ctx, pdfDoc, static_cast<int>(i)));
+        }
+        for (int i = static_cast<int>(count) - 1; i >= 0; --i)
+        {
+            pdf_delete_page(m_ctx, pdfDoc, i);
+        }
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            pdf_insert_page(m_ctx, pdfDoc, -1, keptPages[newToOld[i]]);
+        }
+        ok = true;
+    }
+    fz_always(m_ctx)
+    {
+        for (pdf_obj* obj : keptPages)
+        {
+            if (obj) pdf_drop_obj(m_ctx, obj);
+        }
+    }
+    fz_catch(m_ctx)
+    {
+        outError = fz_caught_message(m_ctx) ? fz_caught_message(m_ctx) : "Failed to reorder pages.";
+        ok = false;
+    }
+
+    if (!ok) return false;
+
+    // Remap m_savedAnnotPages.
+    std::unordered_map<uint32_t, uint32_t> oldToNew;
+    for (uint32_t n = 0; n < count; ++n) oldToNew[newToOld[n]] = n;
+    for (auto& [nm, p] : m_savedAnnotPages)
+    {
+        auto it = oldToNew.find(p);
+        if (it != oldToNew.end()) p = it->second;
+    }
+
+    m_structureDirty = true;
+    RefreshPageMetrics();
+    return true;
+}
+
+bool MuPdfEngine::RotatePages(const std::vector<uint32_t>& pageIndices, int deltaDegreesCW, std::string& outError)
+{
+    if (!m_ctx || !m_doc)
+    {
+        outError = "No document is open.";
+        return false;
+    }
+    pdf_document* pdfDoc = pdf_specifics(m_ctx, m_doc);
+    if (!pdfDoc)
+    {
+        outError = "Document is not a PDF.";
+        return false;
+    }
+
+    const int normDelta = ((deltaDegreesCW % 360) + 360) % 360;
+    if (normDelta == 0) return true;
+    if (normDelta != 90 && normDelta != 180 && normDelta != 270)
+    {
+        outError = "Page rotation must be a multiple of 90 degrees.";
+        return false;
+    }
+
+    std::set<uint32_t> uniquePages;
+    for (uint32_t p : pageIndices)
+    {
+        if (p < m_pageSizes.size()) uniquePages.insert(p);
+    }
+    if (uniquePages.empty()) return true;
+
+    bool ok = false;
+    fz_try(m_ctx)
+    {
+        for (uint32_t p : uniquePages)
+        {
+            pdf_obj* pageObj = pdf_lookup_page_obj(m_ctx, pdfDoc, static_cast<int>(p));
+            const int curRot = pdf_dict_get_inheritable_int(m_ctx, pageObj, PDF_NAME(Rotate));
+            const int newRot = ((curRot + normDelta) % 360 + 360) % 360;
+            pdf_dict_put_int(m_ctx, pageObj, PDF_NAME(Rotate), newRot);
+            pdf_dirty_obj(m_ctx, pageObj);
+        }
+        ok = true;
+    }
+    fz_catch(m_ctx)
+    {
+        outError = fz_caught_message(m_ctx) ? fz_caught_message(m_ctx) : "Failed to rotate pages.";
+        ok = false;
+    }
+
+    if (!ok) return false;
+
+    m_structureDirty = true;
+    // Update metrics for the rotated pages & drop their cached display lists / text.
+    for (uint32_t p : uniquePages)
+    {
+        InvalidatePageCaches(p);
+        fz_page* page = nullptr;
+        fz_try(m_ctx)
+        {
+            page = fz_load_page(m_ctx, m_doc, static_cast<int>(p));
+            fz_rect bounds = fz_bound_page(m_ctx, page);
+            m_pageOrigins[p] = { bounds.x0, bounds.y0 };
+            m_pageSizes[p] = {
+                std::max(1.0f, bounds.x1 - bounds.x0),
+                std::max(1.0f, bounds.y1 - bounds.y0)
+            };
+        }
+        fz_always(m_ctx)
+        {
+            if (page) fz_drop_page(m_ctx, page);
+        }
+        fz_catch(m_ctx) {}
+    }
+    return true;
+}
+
+bool MuPdfEngine::DeletePages(const std::vector<uint32_t>& pageIndices, std::string& outError)
+{
+    if (!m_ctx || !m_doc)
+    {
+        outError = "No document is open.";
+        return false;
+    }
+    pdf_document* pdfDoc = pdf_specifics(m_ctx, m_doc);
+    if (!pdfDoc)
+    {
+        outError = "Document is not a PDF.";
+        return false;
+    }
+
+    const uint32_t count = static_cast<uint32_t>(m_pageSizes.size());
+    std::set<uint32_t> toDelete;
+    for (uint32_t p : pageIndices)
+    {
+        if (p < count) toDelete.insert(p);
+    }
+    if (toDelete.empty()) return true;
+    if (toDelete.size() >= count)
+    {
+        outError = "Cannot delete all pages from a document.";
+        return false;
+    }
+
+    std::vector<uint32_t> desc(toDelete.begin(), toDelete.end());
+    std::sort(desc.begin(), desc.end(), std::greater<uint32_t>());
+
+    bool ok = false;
+    fz_try(m_ctx)
+    {
+        for (uint32_t p : desc)
+        {
+            pdf_delete_page(m_ctx, pdfDoc, static_cast<int>(p));
+        }
+        ok = true;
+    }
+    fz_catch(m_ctx)
+    {
+        outError = fz_caught_message(m_ctx) ? fz_caught_message(m_ctx) : "Failed to delete pages.";
+        ok = false;
+    }
+
+    if (!ok) return false;
+
+    // Build old -> new map and prune deleted pages from session tracking maps.
+    std::unordered_map<uint32_t, uint32_t> oldToNew;
+    uint32_t newIdx = 0;
+    for (uint32_t oldIdx = 0; oldIdx < count; ++oldIdx)
+    {
+        if (toDelete.find(oldIdx) == toDelete.end())
+        {
+            oldToNew[oldIdx] = newIdx++;
+        }
+    }
+    for (auto it = m_savedAnnotPages.begin(); it != m_savedAnnotPages.end(); )
+    {
+        auto mapIt = oldToNew.find(it->second);
+        if (mapIt == oldToNew.end())
+        {
+            m_hiddenAnnotNames.erase(it->first);
+            it = m_savedAnnotPages.erase(it);
+        }
+        else
+        {
+            it->second = mapIt->second;
+            ++it;
+        }
+    }
+
+    m_structureDirty = true;
+    RefreshPageMetrics();
+    return true;
+}
+
+bool MuPdfEngine::MergePdf(
+    const std::wstring& srcPath,
+    uint32_t insertAtIndex,
+    uint32_t& outInsertedCount,
+    std::string& outError)
+{
+    outInsertedCount = 0;
+    if (!m_ctx || !m_doc)
+    {
+        outError = "No document is open.";
+        return false;
+    }
+    pdf_document* dstDoc = pdf_specifics(m_ctx, m_doc);
+    if (!dstDoc)
+    {
+        outError = "Current document is not a PDF.";
+        return false;
+    }
+
+    const std::string srcUtf8 = WideToUtf8(srcPath);
+    if (srcUtf8.empty())
+    {
+        outError = "Invalid merge file path.";
+        return false;
+    }
+
+    const uint32_t curCount = static_cast<uint32_t>(m_pageSizes.size());
+    const uint32_t insertAt = std::min(insertAtIndex, curCount);
+
+    pdf_document* srcDoc = nullptr;
+    pdf_graft_map* map = nullptr;
+    int inserted = 0;
+    bool ok = false;
+
+    fz_try(m_ctx)
+    {
+        srcDoc = pdf_open_document(m_ctx, srcUtf8.c_str());
+        const int srcCount = pdf_count_pages(m_ctx, srcDoc);
+        if (srcCount > 0)
+        {
+            map = pdf_new_graft_map(m_ctx, dstDoc);
+            for (int i = 0; i < srcCount; ++i)
+            {
+                pdf_graft_mapped_page(m_ctx, map, static_cast<int>(insertAt) + i, srcDoc, i);
+                ++inserted;
+            }
+        }
+        ok = true;
+    }
+    fz_always(m_ctx)
+    {
+        if (map) pdf_drop_graft_map(m_ctx, map);
+        if (srcDoc) pdf_drop_document(m_ctx, srcDoc);
+    }
+    fz_catch(m_ctx)
+    {
+        outError = fz_caught_message(m_ctx) ? fz_caught_message(m_ctx) : "Failed to merge PDF.";
+        ok = false;
+    }
+
+    if (!ok) return false;
+
+    outInsertedCount = static_cast<uint32_t>(inserted);
+    if (inserted > 0)
+    {
+        for (auto& [nm, p] : m_savedAnnotPages)
+        {
+            if (p >= insertAt)
+            {
+                p += static_cast<uint32_t>(inserted);
+            }
+        }
+        m_structureDirty = true;
+        RefreshPageMetrics();
+    }
+    return true;
+}
+
+bool MuPdfEngine::ExtractPages(
+    const std::vector<uint32_t>& pageIndices,
+    const std::wstring& targetPath,
+    std::string& outError)
+{
+    if (!m_ctx || !m_doc)
+    {
+        outError = "No document is open.";
+        return false;
+    }
+    pdf_document* srcDoc = pdf_specifics(m_ctx, m_doc);
+    if (!srcDoc)
+    {
+        outError = "Document is not a PDF.";
+        return false;
+    }
+    if (pageIndices.empty())
+    {
+        outError = "No pages selected for extraction.";
+        return false;
+    }
+    for (uint32_t p : pageIndices)
+    {
+        if (p >= m_pageSizes.size())
+        {
+            outError = "Page index out of range.";
+            return false;
+        }
+    }
+
+    const std::wstring tmpPath = targetPath + L".tmp";
+    const std::string tmpUtf8 = WideToUtf8(tmpPath);
+    if (tmpUtf8.empty())
+    {
+        outError = "Invalid output file path.";
+        return false;
+    }
+
+    pdf_document* dstDoc = nullptr;
+    pdf_graft_map* map = nullptr;
+    bool ok = false;
+
+    fz_try(m_ctx)
+    {
+        dstDoc = pdf_create_document(m_ctx);
+        map = pdf_new_graft_map(m_ctx, dstDoc);
+        for (uint32_t p : pageIndices)
+        {
+            pdf_graft_mapped_page(m_ctx, map, -1, srcDoc, static_cast<int>(p));
+        }
+
+        pdf_write_options opts = pdf_default_write_options;
+        opts.do_compress = 1;
+        opts.do_garbage = 1;
+        opts.do_incremental = 0;
+        opts.do_appearance = 0;
+        pdf_save_document(m_ctx, dstDoc, tmpUtf8.c_str(), &opts);
+        ok = true;
+    }
+    fz_always(m_ctx)
+    {
+        if (map) pdf_drop_graft_map(m_ctx, map);
+        if (dstDoc) pdf_drop_document(m_ctx, dstDoc);
+    }
+    fz_catch(m_ctx)
+    {
+        outError = fz_caught_message(m_ctx) ? fz_caught_message(m_ctx) : "Failed to extract pages.";
+        ok = false;
+    }
+
+    if (!ok)
+    {
+        DeleteFileW(tmpPath.c_str());
+        return false;
+    }
+
+    FlushFileToDisk(tmpPath);
+    const bool targetExists = (GetFileAttributesW(targetPath.c_str()) != INVALID_FILE_ATTRIBUTES);
+    BOOL swapped = FALSE;
+    DWORD swapErr = 0;
+    if (targetExists)
+    {
+        swapped = ReplaceFileW(targetPath.c_str(), tmpPath.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr);
+        if (!swapped) swapErr = GetLastError();
+    }
+    else
+    {
+        swapped = MoveFileExW(tmpPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        if (!swapped) swapErr = GetLastError();
+    }
+    if (!swapped)
+    {
+        DeleteFileW(tmpPath.c_str());
+        outError = "Failed to finalize extracted PDF: " + FormatWin32Error(swapErr);
+        return false;
+    }
+    return true;
+}
+
+bool MuPdfEngine::DuplicatePages(const std::vector<uint32_t>& pageIndices, std::string& outError)
+{
+    if (!m_ctx || !m_doc) { outError = "No document is open."; return false; }
+    pdf_document* pdfDoc = pdf_specifics(m_ctx, m_doc);
+    if (!pdfDoc) { outError = "Document is not a PDF."; return false; }
+
+    std::vector<uint32_t> sorted;
+    for (uint32_t p : pageIndices) if (p < m_pageSizes.size()) sorted.push_back(p);
+    if (sorted.empty()) return true;
+    std::sort(sorted.begin(), sorted.end());
+    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+
+    pdf_graft_map* map = nullptr;
+    bool ok = false;
+    fz_try(m_ctx)
+    {
+        map = pdf_new_graft_map(m_ctx, pdfDoc);
+        for (auto it = sorted.rbegin(); it != sorted.rend(); ++it)
+        {
+            const int srcIdx = static_cast<int>(*it);
+            pdf_graft_mapped_page(m_ctx, map, srcIdx + 1, pdfDoc, srcIdx);
+        }
+        ok = true;
+    }
+    fz_always(m_ctx) { if (map) pdf_drop_graft_map(m_ctx, map); }
+    fz_catch(m_ctx) { outError = fz_caught_message(m_ctx) ? fz_caught_message(m_ctx) : "Failed to duplicate pages."; ok = false; }
+    if (!ok) return false;
+
+    for (auto it = sorted.rbegin(); it != sorted.rend(); ++it)
+    {
+        const uint32_t insertAt = *it + 1;
+        for (auto& [nm, p] : m_savedAnnotPages) if (p >= insertAt) p += 1;
+    }
+    m_structureDirty = true;
+    RefreshPageMetrics();
+    return true;
+}
+
+bool MuPdfEngine::InsertBlankPage(uint32_t insertAtIndex, float widthPt, float heightPt, std::string& outError)
+{
+    if (!m_ctx || !m_doc) { outError = "No document is open."; return false; }
+    pdf_document* pdfDoc = pdf_specifics(m_ctx, m_doc);
+    if (!pdfDoc) { outError = "Document is not a PDF."; return false; }
+
+    const uint32_t count = static_cast<uint32_t>(m_pageSizes.size());
+    const uint32_t insertAt = std::min(insertAtIndex, count);
+    const float w = std::max(72.0f, widthPt > 0.0f ? widthPt : 595.28f);
+    const float h = std::max(72.0f, heightPt > 0.0f ? heightPt : 841.89f);
+
+    pdf_obj* pageObj = nullptr;
+    pdf_obj* resDict = nullptr;
+    fz_buffer* contentBuf = nullptr;
+    bool ok = false;
+    fz_try(m_ctx)
+    {
+        resDict = pdf_new_dict(m_ctx, pdfDoc, 1);
+        contentBuf = fz_new_buffer(m_ctx, 1);
+        pageObj = pdf_add_page(m_ctx, pdfDoc, fz_rect{ 0.0f, 0.0f, w, h }, 0, resDict, contentBuf);
+        pdf_insert_page(m_ctx, pdfDoc, static_cast<int>(insertAt), pageObj);
+        ok = true;
+    }
+    fz_always(m_ctx)
+    {
+        if (pageObj) pdf_drop_obj(m_ctx, pageObj);
+        if (resDict) pdf_drop_obj(m_ctx, resDict);
+        if (contentBuf) fz_drop_buffer(m_ctx, contentBuf);
+    }
+    fz_catch(m_ctx) { outError = fz_caught_message(m_ctx) ? fz_caught_message(m_ctx) : "Failed to insert blank page."; ok = false; }
+    if (!ok) return false;
+
+    for (auto& [nm, p] : m_savedAnnotPages) if (p >= insertAt) p += 1;
+    m_structureDirty = true;
+    RefreshPageMetrics();
+    return true;
+}
+
+bool MuPdfEngine::GetDocumentProperties(DocumentProperties& outProps) const
+{
+    outProps = DocumentProperties{};
+    outProps.pageCount = static_cast<uint32_t>(m_pageSizes.size());
+    outProps.hasDigitalSignatures = m_hasDigitalSignatures;
+    if (!m_pageSizes.empty())
+    {
+        outProps.firstPageWidthPt = m_pageSizes[0].widthPt;
+        outProps.firstPageHeightPt = m_pageSizes[0].heightPt;
+    }
+    if (!m_filePath.empty())
+    {
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (GetFileAttributesExW(m_filePath.c_str(), GetFileExInfoStandard, &fad))
+        {
+            outProps.fileSizeBytes = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+        }
+    }
+    if (!m_ctx || !m_doc) return true;
+    fz_try(m_ctx)
+    {
+        char buf[256]{};
+        if (fz_lookup_metadata(m_ctx, m_doc, FZ_META_INFO_TITLE, buf, sizeof(buf)) > 0) outProps.title = buf;
+        buf[0] = '\0';
+        if (fz_lookup_metadata(m_ctx, m_doc, FZ_META_INFO_AUTHOR, buf, sizeof(buf)) > 0) outProps.author = buf;
+        buf[0] = '\0';
+        if (fz_lookup_metadata(m_ctx, m_doc, FZ_META_INFO_SUBJECT, buf, sizeof(buf)) > 0) outProps.subject = buf;
+        buf[0] = '\0';
+        if (fz_lookup_metadata(m_ctx, m_doc, FZ_META_INFO_CREATOR, buf, sizeof(buf)) > 0) outProps.creator = buf;
+        buf[0] = '\0';
+        if (fz_lookup_metadata(m_ctx, m_doc, FZ_META_INFO_PRODUCER, buf, sizeof(buf)) > 0) outProps.producer = buf;
+        buf[0] = '\0';
+        if (fz_lookup_metadata(m_ctx, m_doc, FZ_META_FORMAT, buf, sizeof(buf)) > 0) outProps.pdfVersion = buf;
+    }
+    fz_catch(m_ctx) {}
+    return true;
+}
+
+bool MuPdfEngine::GetPageFormFields(uint32_t pageIndex, std::vector<FormFieldInfo>& outFields)
+{
+    outFields.clear();
+    if (!m_ctx || !m_doc || pageIndex >= m_pageSizes.size())
+    {
+        return false;
+    }
+    pdf_document* pdfDoc = pdf_specifics(m_ctx, m_doc);
+    if (!pdfDoc)
+    {
+        return true; // Non-PDF document has no AcroForms
+    }
+
+    pdf_page* pdfPage = nullptr;
+    fz_try(m_ctx)
+    {
+        pdfPage = pdf_load_page(m_ctx, pdfDoc, static_cast<int>(pageIndex));
+        const fz_rect pageBounds = pdf_bound_page(m_ctx, pdfPage, FZ_CROP_BOX);
+
+        uint32_t idx = 0;
+        for (pdf_annot* widget = pdf_first_widget(m_ctx, pdfPage);
+             widget != nullptr;
+             widget = pdf_next_widget(m_ctx, widget), ++idx)
+        {
+            FormFieldInfo info{};
+            info.pageIndex = pageIndex;
+            info.widgetIndex = idx;
+
+            const enum pdf_widget_type wtype = pdf_widget_type(m_ctx, widget);
+            switch (wtype)
+            {
+            case PDF_WIDGET_TYPE_TEXT: info.kind = FormFieldKind::Text; break;
+            case PDF_WIDGET_TYPE_CHECKBOX: info.kind = FormFieldKind::Checkbox; break;
+            case PDF_WIDGET_TYPE_RADIOBUTTON: info.kind = FormFieldKind::RadioButton; break;
+            case PDF_WIDGET_TYPE_COMBOBOX: info.kind = FormFieldKind::ComboBox; break;
+            case PDF_WIDGET_TYPE_LISTBOX: info.kind = FormFieldKind::ListBox; break;
+            case PDF_WIDGET_TYPE_SIGNATURE: info.kind = FormFieldKind::Signature; break;
+            default: info.kind = FormFieldKind::Unknown; break;
+            }
+
+            const fz_rect wr = pdf_bound_widget(m_ctx, widget);
+            info.rect = PdfRect{
+                wr.x0 - pageBounds.x0,
+                wr.y0 - pageBounds.y0,
+                wr.x1 - pageBounds.x0,
+                wr.y1 - pageBounds.y0
+            };
+
+            pdf_obj* wobj = pdf_annot_obj(m_ctx, widget);
+            char* namePtr = nullptr;
+            fz_try(m_ctx)
+            {
+                namePtr = pdf_load_field_name(m_ctx, wobj);
+                if (namePtr) info.fieldName = namePtr;
+            }
+            fz_always(m_ctx)
+            {
+                if (namePtr) fz_free(m_ctx, namePtr);
+            }
+            fz_catch(m_ctx) {}
+
+            if (const char* lbl = pdf_annot_field_label(m_ctx, widget))
+            {
+                info.label = lbl;
+            }
+
+            const int flags = pdf_annot_field_flags(m_ctx, widget);
+            info.readOnly = (pdf_widget_is_readonly(m_ctx, widget) != 0) || ((flags & PDF_FIELD_IS_READ_ONLY) != 0);
+            info.multiline = (flags & PDF_TX_FIELD_IS_MULTILINE) != 0;
+            info.password = (flags & PDF_TX_FIELD_IS_PASSWORD) != 0;
+
+            if (info.kind == FormFieldKind::Text)
+            {
+                info.maxLength = pdf_text_widget_max_len(m_ctx, widget);
+                if (const char* val = pdf_annot_field_value(m_ctx, widget))
+                {
+                    info.value = val;
+                }
+            }
+            else if (info.kind == FormFieldKind::Checkbox || info.kind == FormFieldKind::RadioButton)
+            {
+                pdf_obj* onObj = pdf_button_field_on_state(m_ctx, wobj);
+                if (onObj)
+                {
+                    const char* onName = pdf_to_name(m_ctx, onObj);
+                    if (onName && onName[0]) info.onStateName = onName;
+                }
+                if (info.onStateName.empty()) info.onStateName = "Yes";
+
+                pdf_obj* asObj = pdf_dict_get(m_ctx, wobj, PDF_NAME(AS));
+                const char* asName = asObj ? pdf_to_name(m_ctx, asObj) : "";
+                if (asName && asName[0])
+                {
+                    info.checked = (std::strcmp(asName, "Off") != 0);
+                    info.value = asName;
+                }
+                else if (const char* val = pdf_annot_field_value(m_ctx, widget))
+                {
+                    info.value = val;
+                    info.checked = (val[0] != '\0' && std::strcmp(val, "Off") != 0 &&
+                                    (info.kind == FormFieldKind::Checkbox || info.onStateName == val));
+                }
+            }
+            else if (info.kind == FormFieldKind::ComboBox || info.kind == FormFieldKind::ListBox)
+            {
+                const int optCount = pdf_choice_widget_options(m_ctx, widget, 0, nullptr);
+                if (optCount > 0 && optCount <= 512)
+                {
+                    std::vector<const char*> disp(static_cast<size_t>(optCount), nullptr);
+                    std::vector<const char*> exp(static_cast<size_t>(optCount), nullptr);
+                    pdf_choice_widget_options(m_ctx, widget, 0, disp.data());
+                    pdf_choice_widget_options(m_ctx, widget, 1, exp.data());
+                    for (int oi = 0; oi < optCount; ++oi)
+                    {
+                        info.options.emplace_back(disp[oi] ? disp[oi] : "");
+                        info.exportOptions.emplace_back(exp[oi] ? exp[oi] : (disp[oi] ? disp[oi] : ""));
+                    }
+                }
+                const int valCount = pdf_choice_widget_value(m_ctx, widget, nullptr);
+                if (valCount > 0 && valCount <= 64)
+                {
+                    std::vector<const char*> vals(static_cast<size_t>(valCount), nullptr);
+                    pdf_choice_widget_value(m_ctx, widget, vals.data());
+                    if (vals[0]) info.value = vals[0];
+                }
+                else if (const char* val = pdf_annot_field_value(m_ctx, widget))
+                {
+                    info.value = val;
+                }
+            }
+
+            outFields.push_back(std::move(info));
+        }
+    }
+    fz_always(m_ctx)
+    {
+        if (pdfPage) pdf_drop_page(m_ctx, pdfPage);
+    }
+    fz_catch(m_ctx)
+    {
+        return false;
+    }
+
+    return true;
+}
+
+bool MuPdfEngine::SetFormFieldValue(
+    uint32_t pageIndex,
+    uint32_t widgetIndex,
+    const std::string& valueUtf8,
+    bool isToggle,
+    std::vector<uint32_t>& outAffectedPages,
+    std::string& outError)
+{
+    outAffectedPages.clear();
+    if (!m_ctx || !m_doc || pageIndex >= m_pageSizes.size())
+    {
+        outError = "Invalid page index.";
+        return false;
+    }
+    pdf_document* pdfDoc = pdf_specifics(m_ctx, m_doc);
+    if (!pdfDoc)
+    {
+        outError = "Document is not a PDF.";
+        return false;
+    }
+
+    std::string targetFieldName;
+    bool isRadio = false;
+    bool ok = false;
+
+    pdf_page* pdfPage = nullptr;
+    fz_try(m_ctx)
+    {
+        pdfPage = pdf_load_page(m_ctx, pdfDoc, static_cast<int>(pageIndex));
+        pdf_annot* target = nullptr;
+        uint32_t idx = 0;
+        for (pdf_annot* w = pdf_first_widget(m_ctx, pdfPage); w != nullptr; w = pdf_next_widget(m_ctx, w), ++idx)
+        {
+            if (idx == widgetIndex)
+            {
+                target = w;
+                break;
+            }
+        }
+        if (!target)
+        {
+            fz_throw(m_ctx, FZ_ERROR_GENERIC, "Form widget not found.");
+        }
+        if (pdf_widget_is_readonly(m_ctx, target))
+        {
+            fz_throw(m_ctx, FZ_ERROR_GENERIC, "Form field is read-only.");
+        }
+
+        const enum pdf_widget_type wtype = pdf_widget_type(m_ctx, target);
+        isRadio = (wtype == PDF_WIDGET_TYPE_RADIOBUTTON);
+        pdf_obj* wobj = pdf_annot_obj(m_ctx, target);
+        char* namePtr = pdf_load_field_name(m_ctx, wobj);
+        if (namePtr)
+        {
+            targetFieldName = namePtr;
+            fz_free(m_ctx, namePtr);
+        }
+
+        if (wtype == PDF_WIDGET_TYPE_TEXT)
+        {
+            // ignore_trigger_events = 1 => strictly NO JavaScript execution.
+            pdf_set_annot_field_value(m_ctx, pdfDoc, target, valueUtf8.c_str(), 1);
+            pdf_update_widget(m_ctx, target);
+            pdf_dirty_obj(m_ctx, wobj);
+            ok = true;
+        }
+        else if (wtype == PDF_WIDGET_TYPE_CHECKBOX || wtype == PDF_WIDGET_TYPE_RADIOBUTTON)
+        {
+            if (isToggle)
+            {
+                pdf_toggle_widget(m_ctx, target);
+            }
+            else
+            {
+                pdf_set_annot_field_value(m_ctx, pdfDoc, target, valueUtf8.c_str(), 1);
+            }
+            pdf_update_widget(m_ctx, target);
+            pdf_dirty_obj(m_ctx, wobj);
+            ok = true;
+        }
+        else if (wtype == PDF_WIDGET_TYPE_COMBOBOX || wtype == PDF_WIDGET_TYPE_LISTBOX)
+        {
+            const char* opts[1] = { valueUtf8.c_str() };
+            pdf_choice_widget_set_value(m_ctx, target, 1, opts);
+            pdf_update_widget(m_ctx, target);
+            pdf_dirty_obj(m_ctx, wobj);
+            ok = true;
+        }
+        else
+        {
+            fz_throw(m_ctx, FZ_ERROR_GENERIC, "Unsupported form widget type.");
+        }
+    }
+    fz_always(m_ctx)
+    {
+        if (pdfPage) pdf_drop_page(m_ctx, pdfPage);
+    }
+    fz_catch(m_ctx)
+    {
+        outError = fz_caught_message(m_ctx) ? fz_caught_message(m_ctx) : "Failed to update form field.";
+        ok = false;
+    }
+
+    if (!ok) return false;
+
+    m_formsDirty = true;
+    outAffectedPages.push_back(pageIndex);
+
+    // If a radio button changed, also update its sibling pages (bounded scan of cached display lists).
+    if (isRadio && !targetFieldName.empty())
+    {
+        // Only invalidate cached display lists on other pages so we don't scan 500 untouched pages.
+        std::vector<uint32_t> cachedPages;
+        for (const auto& entry : m_lruList)
+        {
+            if (entry.pageIndex != pageIndex) cachedPages.push_back(entry.pageIndex);
+        }
+        for (uint32_t p : cachedPages)
+        {
+            outAffectedPages.push_back(p);
+        }
+    }
+
+    for (uint32_t p : outAffectedPages)
+    {
+        InvalidatePageCaches(p);
+    }
+    return true;
 }
 
 } // namespace brink

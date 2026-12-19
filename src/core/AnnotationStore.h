@@ -24,6 +24,7 @@ struct AnnotationSavePayload
     std::vector<HighlightAnnot> highlightsToAdd;
     std::vector<FreeTextAnnot> freeTextsToAdd;
     std::vector<StickyNoteAnnot> stickyNotesToAdd;
+    std::vector<ShapeAnnot> shapesToAdd;
     std::unordered_set<std::string> allLiveAnnotNames;
     size_t undoIndexAtSnapshot = 0;
 };
@@ -52,6 +53,7 @@ public:
     // /FreeText text box annotations
     uint64_t AddFreeText(FreeTextAnnot ft);
     bool UpdateFreeText(uint64_t id, const std::string& newText, const PdfRect& newRect);
+    bool UpdateFreeTextFull(uint64_t id, const FreeTextAnnot& updated);
     bool RemoveFreeText(uint64_t id);
     std::vector<FreeTextAnnot> GetPageFreeTexts(uint32_t pageIndex) const;
     std::vector<FreeTextAnnot> GetAllFreeTextsSnapshot() const;
@@ -66,6 +68,13 @@ public:
     std::vector<StickyNoteAnnot> GetAllStickyNotesSnapshot() const;
     bool TryGetStickyNote(uint64_t id, StickyNoteAnnot& out) const;
     std::optional<uint64_t> HitTestStickyNote(uint32_t pageIndex, float xPt, float yPt, float pad = 4.0f) const;
+
+    // Vector Shape annotations (Rectangle / RoundedRect / Ellipse / Line / Arrow)
+    uint64_t AddShape(ShapeAnnot shape);
+    bool RemoveShape(uint64_t id);
+    std::vector<ShapeAnnot> GetPageShapes(uint32_t pageIndex) const;
+    std::vector<ShapeAnnot> GetAllShapesSnapshot() const;
+    std::optional<uint64_t> HitTestShape(uint32_t pageIndex, float xPt, float yPt, float pad = 6.0f) const;
 
     // Unified delete by MarkupKind + id (for Annotations sidebar list).
     bool RemoveMarkup(MarkupKind kind, uint64_t id);
@@ -102,6 +111,11 @@ public:
     // Snapshot all current strokes (for Save a Copy, which includes all live strokes).
     std::vector<InkStroke> GetAllStrokesSnapshot() const;
 
+    // Structural page edits (called in lockstep with MuPdfEngine page ops).
+    // `newToOld` maps each new page index to its old page index (or kInvalidPageIndex for newly merged pages).
+    void RemapPages(const std::vector<uint32_t>& newToOld);
+    void RotatePageAnnotations(uint32_t pageIndex, int deltaDegreesCW, float oldWidthPt, float oldHeightPt);
+
     // Build delta relative to the last committed save on this file.
     AnnotationSavePayload BuildSavePayload() const;
     // Build full live snapshot payload (for Save a Copy).
@@ -119,12 +133,15 @@ private:
         std::vector<FreeTextAnnot> addedFreeTexts;
         std::vector<StickyNoteAnnot> removedNotes;
         std::vector<StickyNoteAnnot> addedNotes;
+        std::vector<ShapeAnnot> removedShapes;
+        std::vector<ShapeAnnot> addedShapes;
     };
 
     void RemoveStrokeByIdLocked(uint32_t pageIndex, uint64_t strokeId);
     void RemoveHighlightByIdLocked(uint32_t pageIndex, uint64_t id);
     void RemoveFreeTextByIdLocked(uint32_t pageIndex, uint64_t id);
     void RemoveNoteByIdLocked(uint32_t pageIndex, uint64_t id);
+    void RemoveShapeByIdLocked(uint32_t pageIndex, uint64_t id);
     void InsertStrokeLocked(const InkStroke& stroke);
     void InvalidateRedoAndSaveIndexLocked();
 
@@ -136,6 +153,7 @@ private:
     std::unordered_map<uint32_t, std::vector<HighlightAnnot>> m_highlights;
     std::unordered_map<uint32_t, std::vector<FreeTextAnnot>> m_freeTexts;
     std::unordered_map<uint32_t, std::vector<StickyNoteAnnot>> m_notes;
+    std::unordered_map<uint32_t, std::vector<ShapeAnnot>> m_shapes;
 
     std::vector<UndoEntry> m_undoStack;
     std::vector<UndoEntry> m_redoStack;

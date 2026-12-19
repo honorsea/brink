@@ -953,6 +953,540 @@ int RunMilestone3Tests()
     return 1;
 }
 
+// =========================================================================
+// Milestone 4 Tests: Page Ops, Annotation Remapping, AcroForms & Resilience
+// =========================================================================
+
+bool GenerateAcroFormPdf(const std::filesystem::path& outPath)
+{
+    std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+
+    std::vector<size_t> offsets(1, 0);
+    auto writeStr = [&](const std::string& s) { out.write(s.data(), static_cast<std::streamsize>(s.size())); };
+    auto beginObj = [&](int objNum)
+    {
+        offsets.resize(std::max(offsets.size(), static_cast<size_t>(objNum + 1)), 0);
+        offsets[objNum] = static_cast<size_t>(out.tellp());
+        writeStr(std::to_string(objNum) + " 0 obj\n");
+    };
+
+    writeStr("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+
+    // 1: Catalog, 2: Pages, 3: Helvetica Font, 4: Page 1, 5: Content stream
+    // 6: Text field widget, 7: Checkbox widget, 8: Radio parent, 9: Radio opt A, 10: Radio opt B, 11: ComboBox widget
+    // 12: Checkbox AP Off, 13: Checkbox AP Yes
+    beginObj(1);
+    writeStr("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R 11 0 R] /NeedAppearances true /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 3 0 R >> >> >> >>\nendobj\n");
+
+    beginObj(2);
+    writeStr("<< /Type /Pages /Count 1 /Kids [4 0 R] >>\nendobj\n");
+
+    beginObj(3);
+    writeStr("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n");
+
+    const std::string content =
+        "0.1 0.1 0.15 rg BT /F1 16 Tf 50 740 Td (brink AcroForm Test) Tj ET\n"
+        "BT /F1 11 Tf 50 690 Td (Full Name:) Tj ET\n"
+        "BT /F1 11 Tf 50 640 Td (Subscribe:) Tj ET\n"
+        "BT /F1 11 Tf 50 590 Td (Plan:  [A] Basic   [B] Pro) Tj ET\n"
+        "BT /F1 11 Tf 50 540 Td (Country:) Tj ET\n";
+
+    beginObj(4);
+    writeStr("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R /Annots [6 0 R 7 0 R 9 0 R 10 0 R 11 0 R] >>\nendobj\n");
+
+    beginObj(5);
+    writeStr("<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "endstream\nendobj\n");
+
+    // 6: Text field
+    beginObj(6);
+    writeStr("<< /Type /Annot /Subtype /Widget /FT /Tx /T (full_name) /V () /Rect [140 680 380 706] /DA (/Helv 12 Tf 0 g) /F 4 /P 4 0 R >>\nendobj\n");
+
+    // 7: Checkbox
+    const std::string apOff = "q 0.3 G 1 w 0.5 0.5 17 17 re S Q\n";
+    const std::string apYes = "q 0.3 G 1 w 0.5 0.5 17 17 re S 0 0.45 0.85 RG 2 w 3 9 m 7 4 l 15 14 l S Q\n";
+    beginObj(7);
+    writeStr("<< /Type /Annot /Subtype /Widget /FT /Btn /T (subscribe) /V /Off /AS /Off /Rect [140 632 158 650] /AP << /N << /Off 12 0 R /Yes 13 0 R >> >> /F 4 /P 4 0 R >>\nendobj\n");
+
+    // 8: Radio group parent
+    beginObj(8);
+    writeStr("<< /FT /Btn /Ff 49152 /T (plan) /V /Off /Kids [9 0 R 10 0 R] >>\nendobj\n");
+
+    // 9: Radio A
+    beginObj(9);
+    writeStr("<< /Type /Annot /Subtype /Widget /Parent 8 0 R /AS /Off /Rect [140 584 158 602] /AP << /N << /Off 12 0 R /Basic 13 0 R >> >> /F 4 /P 4 0 R >>\nendobj\n");
+
+    // 10: Radio B
+    beginObj(10);
+    writeStr("<< /Type /Annot /Subtype /Widget /Parent 8 0 R /AS /Off /Rect [220 584 238 602] /AP << /N << /Off 12 0 R /Pro 13 0 R >> >> /F 4 /P 4 0 R >>\nendobj\n");
+
+    // 11: ComboBox (Ff = 131072 = Combo)
+    beginObj(11);
+    writeStr("<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (country) /Opt [(Turkey) (Germany) (Japan)] /V (Turkey) /Rect [140 530 320 556] /DA (/Helv 12 Tf 0 g) /F 4 /P 4 0 R >>\nendobj\n");
+
+    beginObj(12);
+    writeStr("<< /Type /XObject /Subtype /Form /BBox [0 0 18 18] /Length " + std::to_string(apOff.size()) + " >>\nstream\n" + apOff + "endstream\nendobj\n");
+
+    beginObj(13);
+    writeStr("<< /Type /XObject /Subtype /Form /BBox [0 0 18 18] /Length " + std::to_string(apYes.size()) + " >>\nstream\n" + apYes + "endstream\nendobj\n");
+
+    const size_t xrefPos = static_cast<size_t>(out.tellp());
+    writeStr("xref\n0 " + std::to_string(offsets.size()) + "\n");
+    writeStr("0000000000 65535 f \n");
+    for (size_t i = 1; i < offsets.size(); ++i)
+    {
+        char entry[32]{};
+        std::snprintf(entry, sizeof(entry), "%010zu 00000 n \n", offsets[i]);
+        writeStr(entry);
+    }
+    writeStr("trailer\n<< /Size " + std::to_string(offsets.size()) + " /Root 1 0 R >>\nstartxref\n" + std::to_string(xrefPos) + "\n%%EOF\n");
+    return true;
+}
+
+bool TestPageOpsAndRemapping()
+{
+    std::cout << "[M4] TestPageOpsAndRemapping... ";
+    const auto dir = std::filesystem::temp_directory_path() / "brink_m4_tests";
+    std::filesystem::create_directories(dir);
+    const auto mainPdf = dir / "main_4p.pdf";
+    const auto mergePdf = dir / "merge_2p.pdf";
+    const auto extractPdf = dir / "extracted.pdf";
+
+    if (!GenerateSyntheticPdf(mainPdf, 4) || !GenerateSyntheticPdf(mergePdf, 2))
+    {
+        std::cerr << "FAIL: synthetic PDF generation\n";
+        return false;
+    }
+
+    brink::MuPdfEngine engine;
+    std::string err;
+    if (!engine.Open(mainPdf.wstring(), err) || engine.PageCount() != 4)
+    {
+        std::cerr << "FAIL: open mainPdf (" << err << ")\n";
+        return false;
+    }
+
+    brink::AnnotationStore store;
+    brink::InkStroke s0{};
+    s0.pageIndex = 0;
+    s0.color = { 0.9f, 0.1f, 0.1f, 1.0f };
+    s0.baseWidthPt = 3.0f;
+    s0.points = { { 100.0f, 100.0f, 0.5f }, { 200.0f, 120.0f, 0.6f } };
+    const uint64_t id0 = store.AddStroke(s0);
+
+    brink::FreeTextAnnot ft{};
+    ft.pageIndex = 1;
+    ft.rect = { 50.0f, 60.0f, 200.0f, 96.0f };
+    ft.text = "Keep me on moved page";
+    const uint64_t ftId = store.AddFreeText(ft);
+
+    // 1. Reorder: [2, 0, 3, 1] => old page 0 moves to new page 1; old page 1 moves to new page 3.
+    std::vector<uint32_t> order = { 2, 0, 3, 1 };
+    if (!engine.ReorderPages(order, err))
+    {
+        std::cerr << "FAIL: ReorderPages (" << err << ")\n";
+        return false;
+    }
+    store.RemapPages(order);
+    if (store.GetPageStrokes(1).size() != 1 || store.GetPageStrokes(1)[0].id != id0 ||
+        store.GetPageFreeTexts(3).size() != 1 || store.GetPageFreeTexts(3)[0].id != ftId)
+    {
+        std::cerr << "FAIL: annotation remap after ReorderPages\n";
+        return false;
+    }
+
+    // 2. Rotate page 1 (which is 612x792) by +90 CW => becomes 792x612.
+    const auto oldPs = engine.GetPageSize(1);
+    if (!engine.RotatePages({ 1 }, 90, err))
+    {
+        std::cerr << "FAIL: RotatePages (" << err << ")\n";
+        return false;
+    }
+    store.RotatePageAnnotations(1, 90, oldPs.widthPt, oldPs.heightPt);
+    const auto newPs = engine.GetPageSize(1);
+    if (std::abs(newPs.widthPt - 792.0f) > 1.0f || std::abs(newPs.heightPt - 612.0f) > 1.0f)
+    {
+        std::cerr << "FAIL: rotated page dimensions " << newPs.widthPt << "x" << newPs.heightPt << "\n";
+        return false;
+    }
+    const auto rotStrokes = store.GetPageStrokes(1);
+    if (rotStrokes.empty() || std::abs(rotStrokes[0].points[0].xPt - (oldPs.heightPt - 100.0f)) > 0.5f ||
+        std::abs(rotStrokes[0].points[0].yPt - 100.0f) > 0.5f)
+    {
+        std::cerr << "FAIL: rotated stroke coords\n";
+        return false;
+    }
+
+    // 3. Merge 2 pages at index 2 => total 6 pages; old page 3 (with ftId) shifts to page 5.
+    uint32_t inserted = 0;
+    if (!engine.MergePdf(mergePdf.wstring(), 2, inserted, err) || inserted != 2 || engine.PageCount() != 6)
+    {
+        std::cerr << "FAIL: MergePdf (" << err << ")\n";
+        return false;
+    }
+    store.RemapPages({ 0, 1, brink::kInvalidPageIndex, brink::kInvalidPageIndex, 2, 3 });
+    if (store.GetPageFreeTexts(5).size() != 1 || store.GetPageFreeTexts(5)[0].id != ftId)
+    {
+        std::cerr << "FAIL: annotation remap after MergePdf\n";
+        return false;
+    }
+
+    // 4. Delete page 0 => total 5 pages; stroke on 1 moves to 0; ft on 5 moves to 4.
+    if (!engine.DeletePages({ 0 }, err) || engine.PageCount() != 5)
+    {
+        std::cerr << "FAIL: DeletePages (" << err << ")\n";
+        return false;
+    }
+    store.RemapPages({ 1, 2, 3, 4, 5 });
+    if (store.GetPageStrokes(0).size() != 1 || store.GetPageFreeTexts(4).size() != 1)
+    {
+        std::cerr << "FAIL: annotation remap after DeletePages\n";
+        return false;
+    }
+
+    // 5. Extract pages {0, 4} into a standalone 2-page PDF.
+    if (!engine.ExtractPages({ 0, 4 }, extractPdf.wstring(), err))
+    {
+        std::cerr << "FAIL: ExtractPages (" << err << ")\n";
+        return false;
+    }
+    {
+        brink::MuPdfEngine extCheck;
+        if (!extCheck.Open(extractPdf.wstring(), err) || extCheck.PageCount() != 2)
+        {
+            std::cerr << "FAIL: reopen extracted PDF\n";
+            return false;
+        }
+        const auto extP0 = extCheck.GetPageSize(0);
+        if (std::abs(extP0.widthPt - 792.0f) > 1.0f || std::abs(extP0.heightPt - 612.0f) > 1.0f)
+        {
+            std::cerr << "FAIL: extracted rotated page dims\n";
+            return false;
+        }
+    }
+
+    // 6. Save full modified main PDF atomically and reload cleanly.
+    brink::SaveRequest req{};
+    req.payload = store.BuildSavePayload();
+    brink::SaveResult sres{};
+    if (!engine.SaveWithAnnotations(req, sres) || !sres.success || sres.incremental)
+    {
+        std::cerr << "FAIL: SaveWithAnnotations after structural edits (ok=" << sres.success
+                  << " inc=" << sres.incremental << " err=" << sres.error << ")\n";
+        return false;
+    }
+    engine.Close();
+
+    brink::MuPdfEngine reload;
+    if (!reload.Open(mainPdf.wstring(), err) || reload.PageCount() != 5)
+    {
+        std::cerr << "FAIL: reload saved mainPdf\n";
+        return false;
+    }
+    const auto reloadedP0 = reload.GetPageSize(0);
+    if (std::abs(reloadedP0.widthPt - 792.0f) > 1.0f || std::abs(reloadedP0.heightPt - 612.0f) > 1.0f)
+    {
+        std::cerr << "FAIL: reloaded rotated page dims\n";
+        return false;
+    }
+    std::string page4Text;
+    brink::PageTextData p4Data{};
+    if (!reload.ExtractPageText(4, p4Data) || p4Data.Empty())
+    {
+        std::cerr << "FAIL: text extract on reloaded page 4\n";
+        return false;
+    }
+
+    std::cout << "PASS\n";
+    return true;
+}
+
+bool TestAcroFormsRoundTrip()
+{
+    std::cout << "[M4] TestAcroFormsRoundTrip... ";
+    const auto dir = std::filesystem::temp_directory_path() / "brink_m4_tests";
+    std::filesystem::create_directories(dir);
+    const auto formPdf = dir / "acroform_test.pdf";
+    if (!GenerateAcroFormPdf(formPdf))
+    {
+        std::cerr << "FAIL: GenerateAcroFormPdf\n";
+        return false;
+    }
+
+    brink::MuPdfEngine engine;
+    std::string err;
+    if (!engine.Open(formPdf.wstring(), err))
+    {
+        std::cerr << "FAIL: open formPdf (" << err << ")\n";
+        return false;
+    }
+
+    std::vector<brink::FormFieldInfo> fields;
+    if (!engine.GetPageFormFields(0, fields) || fields.size() < 5)
+    {
+        std::cerr << "FAIL: expected 5 widgets, got " << fields.size() << "\n";
+        return false;
+    }
+
+    uint32_t textIdx = UINT32_MAX, checkIdx = UINT32_MAX, radioBIdx = UINT32_MAX, comboIdx = UINT32_MAX;
+    for (const auto& f : fields)
+    {
+        if (f.kind == brink::FormFieldKind::Text) textIdx = f.widgetIndex;
+        else if (f.kind == brink::FormFieldKind::Checkbox) checkIdx = f.widgetIndex;
+        else if (f.kind == brink::FormFieldKind::RadioButton && f.rect.x0 > 200.0f) radioBIdx = f.widgetIndex;
+        else if (f.kind == brink::FormFieldKind::ComboBox) comboIdx = f.widgetIndex;
+    }
+    if (textIdx == UINT32_MAX || checkIdx == UINT32_MAX || radioBIdx == UINT32_MAX || comboIdx == UINT32_MAX)
+    {
+        std::cerr << "FAIL: missing expected widget kind(s)\n";
+        return false;
+    }
+
+    brink::PixelBuffer before{};
+    engine.RenderLowResPage(0, 512, before);
+
+    std::vector<uint32_t> affected;
+    if (!engine.SetFormFieldValue(0, textIdx, "Onur Tester", false, affected, err) ||
+        !engine.SetFormFieldValue(0, checkIdx, "", true, affected, err) ||
+        !engine.SetFormFieldValue(0, radioBIdx, "", true, affected, err) ||
+        !engine.SetFormFieldValue(0, comboIdx, "Japan", false, affected, err))
+    {
+        std::cerr << "FAIL: SetFormFieldValue (" << err << ")\n";
+        return false;
+    }
+
+    brink::PixelBuffer after{};
+    engine.RenderLowResPage(0, 512, after);
+    if (before.bgra == after.bgra)
+    {
+        std::cerr << "FAIL: rendered pixels did not change after form edit\n";
+        return false;
+    }
+
+    brink::AnnotationStore store;
+    brink::InkStroke sigStroke{};
+    sigStroke.pageIndex = 0;
+    sigStroke.color = { 0.1f, 0.3f, 0.95f, 1.0f };
+    sigStroke.baseWidthPt = 2.0f;
+    sigStroke.points = { { 60.0f, 450.0f, 0.5f }, { 180.0f, 460.0f, 0.8f } };
+    store.AddStroke(sigStroke);
+
+    brink::SaveRequest req{};
+    req.payload = store.BuildSavePayload();
+    brink::SaveResult sres{};
+    if (!engine.SaveWithAnnotations(req, sres) || !sres.success)
+    {
+        std::cerr << "FAIL: SaveWithAnnotations on form PDF (" << sres.error << ")\n";
+        return false;
+    }
+    engine.Close();
+
+    // Reopen fresh engine and verify every field persisted!
+    brink::MuPdfEngine check;
+    if (!check.Open(formPdf.wstring(), err))
+    {
+        std::cerr << "FAIL: reopen formPdf\n";
+        return false;
+    }
+    std::vector<brink::FormFieldInfo> reloaded;
+    if (!check.GetPageFormFields(0, reloaded))
+    {
+        std::cerr << "FAIL: GetPageFormFields on reload\n";
+        return false;
+    }
+
+    bool sawText = false, sawCheck = false, sawRadioB = false, sawCombo = false;
+    for (const auto& f : reloaded)
+    {
+        if (f.kind == brink::FormFieldKind::Text && f.value == "Onur Tester") sawText = true;
+        if (f.kind == brink::FormFieldKind::Checkbox && f.checked) sawCheck = true;
+        if (f.kind == brink::FormFieldKind::RadioButton && f.rect.x0 > 200.0f && f.checked) sawRadioB = true;
+        if (f.kind == brink::FormFieldKind::ComboBox && f.value == "Japan") sawCombo = true;
+    }
+    if (!sawText || !sawCheck || !sawRadioB || !sawCombo)
+    {
+        std::cerr << "FAIL: form round-trip mismatch text=" << sawText
+                  << " check=" << sawCheck << " radioB=" << sawRadioB << " combo=" << sawCombo << "\n";
+        return false;
+    }
+
+    std::cout << "PASS\n";
+    return true;
+}
+
+int RunMilestone4Tests()
+{
+    std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
+    bool ok = true;
+    ok = TestPageOpsAndRemapping() && ok;
+    ok = TestAcroFormsRoundTrip() && ok;
+    if (ok)
+    {
+        std::cout << "ALL MILESTONE 4 TESTS PASSED!\n";
+        return 0;
+    }
+    std::cerr << "ONE OR MORE MILESTONE 4 TESTS FAILED.\n";
+    return 1;
+}
+
+bool TestMilestone5Features()
+{
+    std::cout << "[M5] TestMilestone5Features... ";
+    const auto dir = std::filesystem::temp_directory_path() / "brink_m5_tests";
+    std::filesystem::create_directories(dir);
+    const auto pdfPath = dir / "m5_test.pdf";
+    if (!GenerateSyntheticPdf(pdfPath, 2))
+    {
+        std::cerr << "FAIL: generate PDF\n";
+        return false;
+    }
+
+    brink::MuPdfEngine engine;
+    std::string err;
+    if (!engine.Open(pdfPath.wstring(), err) || engine.PageCount() != 2)
+    {
+        std::cerr << "FAIL: open PDF (" << err << ")\n";
+        return false;
+    }
+
+    // 1. Case-sensitive vs case-insensitive search ("brink" vs "BRINK")
+    std::vector<brink::SearchMatch> mInsens, mSensUpper, mSensExact;
+    engine.SearchPageText(0, "BRINK", mInsens, false);
+    engine.SearchPageText(0, "BRINK", mSensUpper, true);
+    engine.SearchPageText(0, "brink", mSensExact, true);
+    if (mInsens.empty() || !mSensUpper.empty() || mSensExact.empty())
+    {
+        std::cerr << "FAIL: case-sensitive search insens=" << mInsens.size()
+                  << " upper=" << mSensUpper.size() << " exact=" << mSensExact.size() << "\n";
+        return false;
+    }
+
+    // 2. Duplicate page 0 => 3 pages; Insert blank page at index 1 => 4 pages.
+    if (!engine.DuplicatePages({ 0 }, err) || engine.PageCount() != 3)
+    {
+        std::cerr << "FAIL: DuplicatePages (" << err << ")\n";
+        return false;
+    }
+    if (!engine.InsertBlankPage(1, 595.28f, 841.89f, err) || engine.PageCount() != 4)
+    {
+        std::cerr << "FAIL: InsertBlankPage (" << err << ")\n";
+        return false;
+    }
+
+    // 3. Shapes (Rect, RoundedRect, Ellipse, Line, Arrow) + Transparent Bold/Italic FreeText round-trip
+    brink::PixelBuffer before{};
+    engine.RenderLowResPage(1, 512, before);
+
+    brink::AnnotationStore store;
+    const brink::ShapeKind kinds[] = {
+        brink::ShapeKind::Rectangle,
+        brink::ShapeKind::RoundedRect,
+        brink::ShapeKind::Ellipse,
+        brink::ShapeKind::Line,
+        brink::ShapeKind::Arrow
+    };
+    for (int i = 0; i < 5; ++i)
+    {
+        brink::ShapeAnnot sh{};
+        sh.pageIndex = 1;
+        sh.kind = kinds[i];
+        sh.x0 = 60.0f + i * 80.0f;
+        sh.y0 = 100.0f;
+        sh.x1 = sh.x0 + 60.0f;
+        sh.y1 = 160.0f;
+        sh.strokeColor = { 0.86f, 0.15f, 0.15f, 1.0f };
+        sh.strokeWidthPt = 2.5f;
+        store.AddShape(sh);
+    }
+
+    brink::FreeTextAnnot ft{};
+    ft.pageIndex = 1;
+    ft.rect = { 60.0f, 220.0f, 280.0f, 270.0f };
+    ft.text = "Transparent Bold Italic";
+    ft.hasBackground = false;
+    ft.bold = true;
+    ft.italic = true;
+    ft.fontSizePt = 16.0f;
+    store.AddFreeText(ft);
+
+    brink::SaveRequest req{};
+    req.payload = store.BuildSavePayload();
+    brink::SaveResult sres{};
+    if (!engine.SaveWithAnnotations(req, sres) || !sres.success)
+    {
+        std::cerr << "FAIL: SaveWithAnnotations M5 (" << sres.error << ")\n";
+        return false;
+    }
+
+    brink::DocumentProperties props{};
+    if (!engine.GetDocumentProperties(props) || props.pageCount != 4 || props.fileSizeBytes == 0)
+    {
+        std::cerr << "FAIL: GetDocumentProperties\n";
+        return false;
+    }
+    engine.Close();
+
+    brink::MuPdfEngine reload;
+    if (!reload.Open(pdfPath.wstring(), err) || reload.PageCount() != 4)
+    {
+        std::cerr << "FAIL: reload M5 PDF\n";
+        return false;
+    }
+    brink::PixelBuffer after{};
+    reload.RenderLowResPage(1, 512, after);
+    if (before.bgra == after.bgra)
+    {
+        std::cerr << "FAIL: blank page rendered pixels unchanged after shapes/freetext save\n";
+        return false;
+    }
+
+    // 4. AppStateStore M5 fields round-trip
+    const auto stateFile = dir / "state_m5.json";
+    brink::PersistedAppState st{};
+    st.themeMode = brink::AppThemeMode::Dark;
+    st.darkPaperInDarkMode = true;
+    st.verticalTabs = true;
+    st.toolPresets.shapeKind = brink::ShapeKind::Arrow;
+    st.toolPresets.shapeWidthPt = 4.0f;
+    brink::AppStateStore::RecordFileOpened(st, pdfPath.wstring());
+    brink::AppStateStore::UpdateRecentMeta(st, pdfPath.wstring(), 4, 12345);
+    if (!brink::AppStateStore::Save(stateFile.wstring(), st))
+    {
+        std::cerr << "FAIL: AppStateStore::Save\n";
+        return false;
+    }
+    brink::PersistedAppState loaded{};
+    brink::RecentFileMeta meta{};
+    if (!brink::AppStateStore::Load(stateFile.wstring(), loaded) ||
+        loaded.themeMode != brink::AppThemeMode::Dark ||
+        !loaded.darkPaperInDarkMode ||
+        !loaded.verticalTabs ||
+        loaded.toolPresets.shapeKind != brink::ShapeKind::Arrow ||
+        !brink::AppStateStore::TryGetRecentMeta(loaded, pdfPath.wstring(), meta) ||
+        meta.pageCount != 4 || meta.fileSizeBytes != 12345)
+    {
+        std::cerr << "FAIL: AppStateStore M5 round-trip\n";
+        return false;
+    }
+
+    std::cout << "PASS\n";
+    return true;
+}
+
+int RunMilestone5Tests()
+{
+    std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
+    if (TestMilestone5Features())
+    {
+        std::cout << "ALL MILESTONE 5 TESTS PASSED!\n";
+        return 0;
+    }
+    std::cerr << "ONE OR MORE MILESTONE 5 TESTS FAILED.\n";
+    return 1;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t* argv[])
@@ -974,6 +1508,14 @@ int wmain(int argc, wchar_t* argv[])
     if (arg1 == L"--test-m3")
     {
         return RunMilestone3Tests();
+    }
+    if (arg1 == L"--test-m4")
+    {
+        return RunMilestone4Tests();
+    }
+    if (arg1 == L"--test-m5")
+    {
+        return RunMilestone5Tests();
     }
     if (arg1 == L"--generate")
     {

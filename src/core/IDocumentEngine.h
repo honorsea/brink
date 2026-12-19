@@ -91,11 +91,12 @@ public:
     // On-demand structured text extraction (never parsed eagerly on open).
     virtual bool ExtractPageText(uint32_t pageIndex, PageTextData& outText) = 0;
 
-    // Case-insensitive substring search on a single page (returns quads + context snippets).
+    // Substring search on a single page (returns quads + context snippets).
     virtual bool SearchPageText(
         uint32_t pageIndex,
         const std::string& queryUtf8,
-        std::vector<SearchMatch>& outMatches) = 0;
+        std::vector<SearchMatch>& outMatches,
+        bool matchCase = false) = 0;
 
     // Load PDF Table of Contents (outline) flattened with depth.
     virtual bool GetOutline(std::vector<OutlineItem>& outOutline) = 0;
@@ -106,6 +107,81 @@ public:
     // Hide in-session live-edited annotations by /NM name during page display-list rendering
     // so saved markups remain editable/undoable without double-rendering.
     virtual void SetHiddenAnnotNames(std::unordered_set<std::string> names) = 0;
+
+    // --- Milestone 4: Structural Page Operations ---
+    // `newToOld` must be a permutation of [0, PageCount()).
+    virtual bool ReorderPages(const std::vector<uint32_t>& /*newToOld*/, std::string& outError)
+    {
+        outError = "Page reordering is not supported for this document format.";
+        return false;
+    }
+
+    virtual bool RotatePages(const std::vector<uint32_t>& /*pageIndices*/, int /*deltaDegreesCW*/, std::string& outError)
+    {
+        outError = "Page rotation is not supported for this document format.";
+        return false;
+    }
+
+    virtual bool DeletePages(const std::vector<uint32_t>& /*pageIndices*/, std::string& outError)
+    {
+        outError = "Page deletion is not supported for this document format.";
+        return false;
+    }
+
+    virtual bool MergePdf(const std::wstring& /*srcPath*/, uint32_t /*insertAtIndex*/, uint32_t& outInsertedCount, std::string& outError)
+    {
+        outInsertedCount = 0;
+        outError = "PDF merging is not supported for this document format.";
+        return false;
+    }
+
+    virtual bool ExtractPages(const std::vector<uint32_t>& /*pageIndices*/, const std::wstring& /*targetPath*/, std::string& outError)
+    {
+        outError = "Page extraction is not supported for this document format.";
+        return false;
+    }
+
+    virtual bool DuplicatePages(const std::vector<uint32_t>& /*pageIndices*/, std::string& outError)
+    {
+        outError = "Page duplication is not supported for this document format.";
+        return false;
+    }
+
+    virtual bool InsertBlankPage(uint32_t /*insertAtIndex*/, float /*widthPt*/, float /*heightPt*/, std::string& outError)
+    {
+        outError = "Inserting blank pages is not supported for this document format.";
+        return false;
+    }
+
+    virtual bool GetDocumentProperties(DocumentProperties& outProps) const
+    {
+        outProps = DocumentProperties{};
+        outProps.pageCount = PageCount();
+        outProps.hasDigitalSignatures = HasDigitalSignatures();
+        return true;
+    }
+
+    // --- Milestone 4: Lightweight AcroForms (No JS / XFA) ---
+    virtual bool GetPageFormFields(uint32_t /*pageIndex*/, std::vector<FormFieldInfo>& outFields)
+    {
+        outFields.clear();
+        return true;
+    }
+
+    virtual bool SetFormFieldValue(
+        uint32_t /*pageIndex*/,
+        uint32_t /*widgetIndex*/,
+        const std::string& /*valueUtf8*/,
+        bool /*isToggle*/,
+        std::vector<uint32_t>& outAffectedPages,
+        std::string& outError)
+    {
+        outAffectedPages.clear();
+        outError = "Form editing is not supported for this document format.";
+        return false;
+    }
+
+    virtual bool HasUnsavedStructuralOrFormEdits() const { return false; }
 
     virtual size_t DisplayListCacheBytes() const = 0;
     virtual void TrimDisplayListCache(size_t maxBytes) = 0;

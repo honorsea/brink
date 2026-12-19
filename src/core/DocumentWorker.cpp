@@ -42,6 +42,17 @@ void DocumentWorker::SetAuxiliaryCallbacks(
     m_onSearch = std::move(onSearch);
 }
 
+void DocumentWorker::SetMilestone4Callbacks(
+    PageOpCallback onPageOp,
+    PageWidgetsCallback onPageWidgets,
+    FormUpdateCallback onFormUpdate)
+{
+    std::lock_guard lock(m_mutex);
+    m_onPageOp = std::move(onPageOp);
+    m_onPageWidgets = std::move(onPageWidgets);
+    m_onFormUpdate = std::move(onFormUpdate);
+}
+
 uint64_t DocumentWorker::RequestOpen(const std::wstring& filePath)
 {
     const uint64_t newDocId = m_activeDocId.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -211,7 +222,7 @@ void DocumentWorker::RequestOutline(uint64_t docId)
     m_cv.notify_one();
 }
 
-uint64_t DocumentWorker::RequestSearch(uint64_t docId, const std::string& queryUtf8)
+uint64_t DocumentWorker::RequestSearch(uint64_t docId, const std::string& queryUtf8, bool matchCase)
 {
     const uint64_t sid = m_searchId.fetch_add(1, std::memory_order_acq_rel) + 1;
     if (queryUtf8.empty())
@@ -232,6 +243,7 @@ uint64_t DocumentWorker::RequestSearch(uint64_t docId, const std::string& queryU
         job.docId = docId;
         job.searchId = sid;
         job.searchQuery = queryUtf8;
+        job.searchMatchCase = matchCase;
         job.searchNextPage = 0;
         job.searchTotalMatches = 0;
         m_queue.push(std::move(job));
@@ -240,9 +252,99 @@ uint64_t DocumentWorker::RequestSearch(uint64_t docId, const std::string& queryU
     return sid;
 }
 
+void DocumentWorker::RequestDocumentProperties(uint64_t docId, PropertiesCallback cb)
+{
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        Job job{};
+        job.priority = RenderPriority::TextExtract;
+        job.sequence = m_nextSequence++;
+        job.kind = JobKind::DocProperties;
+        job.docId = docId;
+        job.propertiesCallback = std::move(cb);
+        m_queue.push(std::move(job));
+    }
+    m_cv.notify_one();
+}
+
 void DocumentWorker::CancelSearch()
 {
     m_searchId.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void DocumentWorker::RequestPageOp(uint64_t docId, PageOpRequest request)
+{
+    // Bump generation & cancel search on mutating ops so stale renders don't race past structural edits.
+    if (request.kind != PageOpKind::Extract)
+    {
+        m_generation.fetch_add(1, std::memory_order_acq_rel);
+        m_searchId.fetch_add(1, std::memory_order_acq_rel);
+    }
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        Job job{};
+        job.priority = RenderPriority::Save;
+        job.sequence = m_nextSequence++;
+        job.kind = JobKind::PageOp;
+        job.docId = docId;
+        job.pageOpRequest = std::move(request);
+        m_queue.push(std::move(job));
+    }
+    m_cv.notify_one();
+}
+
+void DocumentWorker::RequestPageWidgets(uint64_t docId, uint32_t pageIndex)
+{
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        Job job{};
+        job.priority = RenderPriority::TextExtract;
+        job.sequence = m_nextSequence++;
+        job.kind = JobKind::PageWidgets;
+        job.docId = docId;
+        job.pageIndex = pageIndex;
+        m_queue.push(std::move(job));
+    }
+    m_cv.notify_one();
+}
+
+void DocumentWorker::RequestSetWidgetValue(
+    uint64_t docId,
+    uint32_t pageIndex,
+    uint32_t widgetIndex,
+    std::string valueUtf8,
+    bool isToggle)
+{
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop || docId != m_activeDocId.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        Job job{};
+        job.priority = RenderPriority::Save;
+        job.sequence = m_nextSequence++;
+        job.kind = JobKind::SetWidgetValue;
+        job.docId = docId;
+        job.pageIndex = pageIndex;
+        job.widgetIndex = widgetIndex;
+        job.widgetValue = std::move(valueUtf8);
+        job.widgetIsToggle = isToggle;
+        m_queue.push(std::move(job));
+    }
+    m_cv.notify_one();
 }
 
 void DocumentWorker::Shutdown()
@@ -275,6 +377,9 @@ void DocumentWorker::WorkerLoop()
         OutlineCallback onOutline;
         ThumbnailCallback onThumbnail;
         SearchCallback onSearch;
+        PageOpCallback onPageOp;
+        PageWidgetsCallback onPageWidgets;
+        FormUpdateCallback onFormUpdate;
 
         {
             std::unique_lock lock(m_mutex);
@@ -293,6 +398,9 @@ void DocumentWorker::WorkerLoop()
             onOutline = m_onOutline;
             onThumbnail = m_onThumbnail;
             onSearch = m_onSearch;
+            onPageOp = m_onPageOp;
+            onPageWidgets = m_onPageWidgets;
+            onFormUpdate = m_onFormUpdate;
         }
 
         if (job.docId != m_activeDocId.load(std::memory_order_acquire))
@@ -447,7 +555,7 @@ void DocumentWorker::WorkerLoop()
                     break;
                 }
                 std::vector<SearchMatch> pageMatches;
-                m_engine->SearchPageText(p, job.searchQuery, pageMatches);
+                m_engine->SearchPageText(p, job.searchQuery, pageMatches, job.searchMatchCase);
                 for (auto& m : pageMatches)
                 {
                     if (totalMatches >= kMaxMatches) break;
@@ -484,10 +592,99 @@ void DocumentWorker::WorkerLoop()
                     next.docId = job.docId;
                     next.searchId = job.searchId;
                     next.searchQuery = std::move(job.searchQuery);
+                    next.searchMatchCase = job.searchMatchCase;
                     next.searchNextPage = p;
                     next.searchTotalMatches = totalMatches;
                     m_queue.push(std::move(next));
                 }
+            }
+        }
+        else if (job.kind == JobKind::PageOp)
+        {
+            const auto& req = job.pageOpRequest;
+            PageOpResult res{};
+            res.docId = job.docId;
+            res.kind = req.kind;
+            res.pageIndices = req.pageIndices;
+            res.rotateDeltaCW = req.rotateDeltaCW;
+            res.insertAtIndex = req.insertAtIndex;
+            res.path = req.path;
+            res.oldPageSizes = m_engine->GetAllPageSizes();
+
+            switch (req.kind)
+            {
+            case PageOpKind::Reorder:
+                res.success = m_engine->ReorderPages(req.pageIndices, res.error);
+                break;
+            case PageOpKind::Rotate:
+                res.success = m_engine->RotatePages(req.pageIndices, req.rotateDeltaCW, res.error);
+                break;
+            case PageOpKind::Delete:
+                res.success = m_engine->DeletePages(req.pageIndices, res.error);
+                break;
+            case PageOpKind::Merge:
+                res.success = m_engine->MergePdf(req.path, req.insertAtIndex, res.insertedCount, res.error);
+                break;
+            case PageOpKind::Extract:
+                res.success = m_engine->ExtractPages(req.pageIndices, req.path, res.error);
+                break;
+            case PageOpKind::Duplicate:
+                res.success = m_engine->DuplicatePages(req.pageIndices, res.error);
+                break;
+            case PageOpKind::InsertBlank:
+                res.success = m_engine->InsertBlankPage(req.insertAtIndex, req.blankWidthPt, req.blankHeightPt, res.error);
+                break;
+            }
+
+            res.newPageCount = m_engine->PageCount();
+            res.newPageSizes = m_engine->GetAllPageSizes();
+            res.structureDirty = m_engine->HasUnsavedStructuralOrFormEdits();
+            if (onPageOp)
+            {
+                onPageOp(std::move(res));
+            }
+        }
+        else if (job.kind == JobKind::PageWidgets)
+        {
+            PageWidgetsResult res{};
+            res.docId = job.docId;
+            res.pageIndex = job.pageIndex;
+            m_engine->GetPageFormFields(job.pageIndex, res.fields);
+            if (onPageWidgets)
+            {
+                onPageWidgets(std::move(res));
+            }
+        }
+        else if (job.kind == JobKind::SetWidgetValue)
+        {
+            FormUpdateResult res{};
+            res.docId = job.docId;
+            res.pageIndex = job.pageIndex;
+            res.widgetIndex = job.widgetIndex;
+            res.success = m_engine->SetFormFieldValue(
+                job.pageIndex,
+                job.widgetIndex,
+                job.widgetValue,
+                job.widgetIsToggle,
+                res.affectedPages,
+                res.error);
+            if (res.success)
+            {
+                m_engine->GetPageFormFields(job.pageIndex, res.refreshedPageFields);
+            }
+            res.formsDirty = m_engine->HasUnsavedStructuralOrFormEdits();
+            if (onFormUpdate)
+            {
+                onFormUpdate(std::move(res));
+            }
+        }
+        else if (job.kind == JobKind::DocProperties)
+        {
+            DocumentProperties props{};
+            m_engine->GetDocumentProperties(props);
+            if (job.propertiesCallback)
+            {
+                job.propertiesCallback(job.docId, std::move(props));
             }
         }
     }

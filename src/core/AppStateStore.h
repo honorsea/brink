@@ -29,13 +29,32 @@ struct FileReadingState
     bool twoPageCoverOffset = true;
 };
 
+enum class AppThemeMode : uint8_t
+{
+    System = 0,
+    Light = 1,
+    Dark = 2
+};
+
+struct RecentFileMeta
+{
+    std::wstring filePath;
+    uint32_t pageCount = 0;
+    uint64_t fileSizeBytes = 0;
+    int64_t lastOpenedUnixSec = 0;
+};
+
 struct PersistedAppState
 {
     WindowPlacementState window{};
     InkToolSettings toolPresets{};
     ReadingLayoutMode defaultLayout = ReadingLayoutMode::Continuous;
     bool defaultTwoPageCoverOffset = true;
+    AppThemeMode themeMode = AppThemeMode::System;
+    bool darkPaperInDarkMode = false;
+    bool verticalTabs = false;
     std::vector<std::wstring> recentFiles;
+    std::unordered_map<std::wstring, RecentFileMeta> recentMeta;
     std::unordered_map<std::wstring, FileReadingState> fileStates;
 };
 
@@ -53,6 +72,8 @@ public:
     static bool Save(const std::wstring& path, const PersistedAppState& state);
 
     static void RecordFileOpened(PersistedAppState& state, const std::wstring& filePath);
+    static void UpdateRecentMeta(PersistedAppState& state, const std::wstring& filePath, uint32_t pageCount, uint64_t fileSizeBytes);
+    static bool TryGetRecentMeta(const PersistedAppState& state, const std::wstring& filePath, RecentFileMeta& outMeta);
     static void UpdateFileState(PersistedAppState& state, const std::wstring& filePath, const FileReadingState& reading);
     static bool TryGetFileState(const PersistedAppState& state, const std::wstring& filePath, FileReadingState& outReading);
 };

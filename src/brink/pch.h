@@ -5,6 +5,8 @@
 #include <restrictederrorinfo.h>
 #include <hstring.h>
 #include <shobjidl_core.h>
+#include <shobjidl.h>
+#include <shellapi.h>
 
 // Undefine GetCurrentTime macro to prevent conflict with Storyboard::GetCurrentTime
 #undef GetCurrentTime
@@ -24,6 +26,10 @@
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.Storage.Pickers.h>
+#include <winrt/Windows.Media.Core.h>
+#include <winrt/Windows.Media.Playback.h>
+#include <winrt/Windows.Media.SpeechSynthesis.h>
+#include <winrt/Microsoft.UI.Xaml.Shapes.h>
 
 #include <winrt/Microsoft.UI.h>
 #include <winrt/Microsoft.UI.Composition.h>

@@ -1,0 +1,135 @@
+# brink — Design Specification
+
+**Product:** brink — Native Windows 11 Fluent 2 PDF Viewer & Markup Application  
+**Design Inspiration:** Legacy Microsoft Edge PDF Viewer, reimagined with Windows 11 / Fluent Design 2 principles  
+**Core Philosophy:** Content-first, calm computing, strict two-bar spatial economy, tactile responsiveness; and zero visual clutter, bloat, and AI slop design elements.
+
+---
+
+## 1. Visual Language & Material System
+
+### 1.1 Mica & Acrylic Materiality
+brink uses a layered translucent surface hierarchy modeled after Windows 11 **Mica**.
+
+### 1.2 Theme Modes
+Three theme preferences are supported: **System** (follows OS `prefers-color-scheme`), **Light**, and **Dark**, plus an independent **Dark paper in dark mode** toggle switch.
+
+---
+
+## 2. Window Architecture & Layout
+
+### 2.1 Strict Two-Bar Chrome
+To maximize vertical reading area, brink never stacks extra toolbars or floating search strips above the document. It uses exactly two horizontal bars:
+
+1. **Bar 1 — WinUI 3 TabView Title Bar**
+   - **No Top-Left App Icon:** Starts directly with the tab strip for clean visual restraint.
+   - **Infinite Uniform Tabs:** Every tab has the same default width. When the strip fills, all tabs shrink uniformly together.
+   - **Active Tab Concave Fillets:** The active tab merges directly into the Command Bar below.
+   - **Inactive Dividers:** Subtle vertical dividers separate adjacent inactive tabs.
+   - **Unified Plum Extension:** When Markup Mode or Read Aloud Mode is active, the active tab **and its concave fillet ears** shift seamlessly to the same tint as the Command Bar below. (plum for Markup and slate-teal for Read Aloud)
+   - **New Tab Button:** (`+`) button immediately following the tab strip.
+   - **Caption Controls:** Native Windows 11 Minimize, Maximize/Restore, and Close buttons.
+
+2. **Bar 2 — Mode-Swapping Command Bar**
+   - **Locked Left Group (Persists across ALL modes):**
+     1. Left Panel Toggle
+     2. Search Button (opens Left Panel directly to the Search tab)
+     3. Page Jump Indicator (`input` box for current page + `of N` total)
+   - **Swapping Center/Right Area:** Crossfades between three distinct modes:
+     - **Reading Mode (Default):**
+       - *Center:* Zoom Out (`-`), Zoom Dropdown (`100% ▾`), Zoom In (`+`), Reading Layout / View Dropdown, Rotate Clockwise, Divider, Read Aloud, Draw & Markup (Pen).
+       - *Right:* Organize Pages, Share, Options (`···`).
+     - **Markup / Ink Mode (Plum Surface):**
+       - *Center:* Select, Pen (active nib color + chevron), Highlighter (active chisel color + chevron), Eraser, Shapes (overlapping circle/rounded square + chevron), Text Box, Divider, Undo, Redo, Draw with Finger toggle.
+       - *Right:* High-contrast white **Done** pill button (white fill, plum text).
+     - **Read Aloud Mode (Slate-Teal Surface):**
+       - *Center:* Previous Sentence, Play/Pause pill button, Next Sentence, Status, Voice Options button.
+       - *Right:* High-contrast white **Close** pill button (white fill, slate-teal text).
+
+---
+
+## 3. Left Panel & Vertical Tabs
+
+The collapsible Left Panel opens and closes with native Windows 11 slide transition and uses a tabbed header bar:
+
+1. **Tabs (Visible when Vertical Tabs mode is enabled):**
+   - Enabled via right-clicking the Title Bar (and click on `Turn on vertical tabs` option from right click context menu) and toggled off via right-clicking either the Title Bar or the Left Panel (from their context menus).
+   - Displays Arc-browser-style tab cards showing document icon, filename, page count, and hover close button.
+   - In Markup Mode, the active vertical tab card adopts the unified plum fill (`--plum-bg`) with white text.
+   - Includes a dashed `+ New tab` button at the bottom of the list.
+2. **Outline (Table of Contents):** Hierarchical chapter list highlighting the current page with an accent pill.
+3. **Pages (Thumbnails):** Vertically centered mini-sheets with page labels; active page uses an accent border.
+4. **Search (MS Word-style Panel):**
+   - Embedded search box with Match Case (`Aa`) toggle and Clear (`×`) button.
+   - Meta row showing match count (`1 of N`) with Previous (`▲`) / Next (`▼`) steppers.
+   - Scrollable result cards displaying a page badge and contextual snippet with the matching term highlighted.
+5. **Notes (Annotations List):** Unified feed of all Highlights, Sticky Notes, Ink strokes, Shapes, and Text Boxes with color-coded left accent bars.
+
+---
+
+## 4. Document Canvas & Viewing Modes
+
+- **PDF Page Surface:** Standard A4 ratio (at `100%` zoom) with editorial padding.
+- **Reading Layout / View Dropdown Options:**
+  - *Continuous scroll:* Single vertical column of pages.
+  - *Single page fit:* Displays only the current page centered in the viewport.
+  - *Two page spread:* Symmetrical 2-column grid.
+  - *Fit to width / Fit to page:* Dynamically computes exact scale from viewport dimensions.
+  - *Full screen presentation:* Hides all chrome and makes the app full-screen.
+- **Zoom & Navigation Gestures:**
+  - Supports `Ctrl + Scroll Wheel`, trackpad pinch-to-zoom, two-finger touch pinch-to-zoom, and middle-mouse drag panning.
+  - Zoom Dropdown presets: `50%`, `75%`, `100%`, `125%`, `150%`, `200%`, `300%`, (horizontal divider), `Fit to width`, `Fit to page`, `Actual size`.
+
+---
+
+## 5. Markup & Annotation Tools
+
+- **Pen Tool & Flyout:**
+  - Icon: Tapered vertical nib whose interior dynamically fills with the selected pen color.
+  - Flyout:
+    - **Colors:** Circular swatches covering grayscale, reds/oranges/yellows, greens/blues/purples, earth tones, and pastels etc. Active swatch has a crisp concentric ring.
+    - **Size:** Real-time wave preview updating color and stroke width live as the slider moves.
+    - **Pressure sensitivity:** Native Windows 11 `ToggleSwitch`.
+- **Highlighter Tool & Flyout:**
+  - Icon: Slanted broad chisel marker filled with active color.
+  - Flyout: Circular color swatches, live wave preview, and size slider.
+- **Eraser Tool:** Eraser icon with ground line; removes individual ink strokes or shapes on pointer click/drag.
+  - Icon: Eraser icon that changes to its current mode.
+  - Flyout: Two options: Whole stroke eraser and precision segment eraser.
+- **Shapes Tool & Flyout:**
+  - Icon: Overlapping circle and rounded square.
+  - Supports Rectangle, Rounded Rectangle, Ellipse, Line, and Arrow with stroke color dots and width slider.
+- **Freeform Transparent Text Box Tool:**
+  - Click anywhere on a page to place a transparent, borderless-at-rest, resizeable text box.
+  - Selecting or focusing reveals a dashed accent outline and a top left **Move** handle.
+  - Anchors a floating micro format strip above the box (3 colors, `A-` / `A+` size, Bold, Italic, Delete).
+- **Draw with Finger Toggle:** Toolbar toggle button allowing touch users to switch between scrolling and finger-drawing.
+
+---
+
+## 6. Secondary Workspaces & Menus
+
+### 6.1 Ultra-Minimal New Tab Page
+Contains zero branding, logo, title, or hero text. Features only:
+- A drop-zone and an open pdf button.
+- A clean `Recent` label above a responsive card grid showing document thumbnails, filename, page count, file size, and last-opened timestamp.
+
+### 6.2 Organize Pages Workspace
+Inline workspace replacing the reading canvas with a drag-and-drop page thumbnail grid supporting:
+- Drag-to-reorder pages.
+- Per-page Rotate (`90°`), Duplicate, and Delete buttons.
+- `+ Insert blank page`,  Merge, Extract, Select All, and primary `Done` action.
+
+### 6.3 Context Menus & Options (`···`) Menu
+- Every menu uses native Fluent Design 2 styling, `w11DropIn` animation, and outline Fluent icons for all actionable items.
+- **Options (`···`) Menu:**
+  - Theme picker: `System` | `Light` | `Dark`.
+  - `Dark paper` row with a native Windows 11 `ToggleSwitch`.
+  - `Save (Ctrl+S)`, `Save As`, `Print (Ctrl+P)`, `Document properties`.
+- **Title Bar Right-Click Menu:** `New tab`, `Reopen closed tab`, `Turn on/off vertical tabs`, `Close tab`.
+- **Left Panel Right-Click Menu:** `Turn on/off vertical tabs`, `New tab`, `Collapse panel`.
+- **PDF Canvas Right-Click Menu:**  `Add text box`, `Add sticky note`, `Rotate clockwise`, `Zoom in`, `Zoom out`, `Fit to page`, `Print`.
+- **Text Selection Right-Click Menu:** `Copy`, `Highlight selection`, `Search in document`, `Read aloud from here`,
+
+### 6.4 Share Popover
+Opens up the native Windows 11 share sheet for the active PDF file.

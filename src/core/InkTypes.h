@@ -18,7 +18,17 @@ enum class InkTool : uint8_t
     WholeStrokeEraser = 3,
     PrecisionEraser = 4,
     TextBox = 5,
-    StickyNote = 6
+    StickyNote = 6,
+    Shape = 7
+};
+
+enum class ShapeKind : uint8_t
+{
+    Rectangle = 0,
+    RoundedRect = 1,
+    Ellipse = 2,
+    Line = 3,
+    Arrow = 4
 };
 
 enum class HighlighterMode : uint8_t
@@ -152,6 +162,10 @@ struct InkToolSettings
     bool pressureSensitive = true;
     bool drawWithTouchOrMouse = false; // Default OFF: automatic palm rejection (touch always pans/zooms)
     HighlighterMode highlighterMode = HighlighterMode::SmartText;
+
+    ShapeKind shapeKind = ShapeKind::Rectangle;
+    InkColor shapeColor{ 0.11f, 0.36f, 1.00f, 1.0f };
+    float shapeWidthPt = 2.0f;
 };
 
 } // namespace brink

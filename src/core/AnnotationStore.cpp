@@ -47,6 +47,7 @@ void AnnotationStore::Clear()
     m_highlights.clear();
     m_freeTexts.clear();
     m_notes.clear();
+    m_shapes.clear();
     m_undoStack.clear();
     m_redoStack.clear();
     m_savedUndoIndex = 0;
@@ -225,6 +226,36 @@ bool AnnotationStore::UpdateFreeText(uint64_t id, const std::string& newText, co
                 UndoEntry entry{};
                 entry.removedFreeTexts.push_back(std::move(oldCopy));
                 entry.addedFreeTexts.push_back(std::move(newCopy));
+                InvalidateRedoAndSaveIndexLocked();
+                m_undoStack.push_back(std::move(entry));
+                m_revision.fetch_add(1, std::memory_order_acq_rel);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool AnnotationStore::UpdateFreeTextFull(uint64_t id, const FreeTextAnnot& updated)
+{
+    std::lock_guard lock(m_mutex);
+    for (auto& [pageIdx, list] : m_freeTexts)
+    {
+        for (auto& ft : list)
+        {
+            if (ft.id == id)
+            {
+                UndoEntry entry{};
+                entry.removedFreeTexts.push_back(ft);
+                ft.text = updated.text;
+                ft.rect = updated.rect;
+                ft.textColor = updated.textColor;
+                ft.bgColor = updated.bgColor;
+                ft.hasBackground = updated.hasBackground;
+                ft.bold = updated.bold;
+                ft.italic = updated.italic;
+                ft.fontSizePt = updated.fontSizePt;
+                entry.addedFreeTexts.push_back(ft);
                 InvalidateRedoAndSaveIndexLocked();
                 m_undoStack.push_back(std::move(entry));
                 m_revision.fetch_add(1, std::memory_order_acq_rel);
@@ -458,6 +489,10 @@ bool AnnotationStore::RemoveMarkup(MarkupKind kind, uint64_t id)
     {
         return RemoveStickyNote(id);
     }
+    if (kind == MarkupKind::Shape)
+    {
+        return RemoveShape(id);
+    }
 
     // InkPen or InkHighlighter
     std::lock_guard lock(m_mutex);
@@ -550,6 +585,30 @@ std::vector<MarkupSummary> AnnotationStore::GetAllMarkupSummaries() const
             item.anchorYPt = n.yPt;
             item.color = n.color;
             item.previewText = n.text.empty() ? "Sticky note" : n.text;
+            out.push_back(std::move(item));
+        }
+    }
+
+    for (const auto& [pageIdx, list] : m_shapes)
+    {
+        for (const auto& sh : list)
+        {
+            const PdfRect b = sh.Bounds();
+            MarkupSummary item{};
+            item.kind = MarkupKind::Shape;
+            item.id = sh.id;
+            item.pageIndex = pageIdx;
+            item.anchorXPt = b.x0;
+            item.anchorYPt = b.y0;
+            item.color = sh.strokeColor;
+            switch (sh.kind)
+            {
+            case ShapeKind::Rectangle: item.previewText = "Rectangle"; break;
+            case ShapeKind::RoundedRect: item.previewText = "Rounded rectangle"; break;
+            case ShapeKind::Ellipse: item.previewText = "Ellipse"; break;
+            case ShapeKind::Line: item.previewText = "Line"; break;
+            case ShapeKind::Arrow: item.previewText = "Arrow"; break;
+            }
             out.push_back(std::move(item));
         }
     }
@@ -678,6 +737,28 @@ bool AnnotationStore::ApplyWholeStrokeErase(
                 m_highlights.erase(hlIt);
             }
         }
+    }
+
+    // 3. Check vector shapes (border hit for closed shapes, segment distance for lines/arrows)
+    auto shIt = m_shapes.find(pageIndex);
+    if (shIt != m_shapes.end() && !shIt->second.empty())
+    {
+        auto& list = shIt->second;
+        for (size_t i = 0; i < list.size(); )
+        {
+            const auto& sh = list[i];
+            const float pad = eraserRadiusPt + sh.strokeWidthPt * 0.5f + 2.0f;
+            const PdfRect b = sh.Bounds();
+            if (SegmentHitsRect(ax, ay, bx, by, b, pad))
+            {
+                erasedAny = true;
+                standaloneEntry.removedShapes.push_back(sh);
+                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
+                continue;
+            }
+            ++i;
+        }
+        if (list.empty()) m_shapes.erase(shIt);
     }
 
     if (!erasedAny)
@@ -883,6 +964,84 @@ void AnnotationStore::RemoveNoteByIdLocked(uint32_t pageIndex, uint64_t id)
     if (list.empty()) m_notes.erase(it);
 }
 
+void AnnotationStore::RemoveShapeByIdLocked(uint32_t pageIndex, uint64_t id)
+{
+    auto it = m_shapes.find(pageIndex);
+    if (it == m_shapes.end()) return;
+    auto& list = it->second;
+    std::erase_if(list, [id](const ShapeAnnot& s) { return s.id == id; });
+    if (list.empty()) m_shapes.erase(it);
+}
+
+uint64_t AnnotationStore::AddShape(ShapeAnnot shape)
+{
+    if (shape.id == 0) shape.id = AllocateStrokeId();
+    std::lock_guard lock(m_mutex);
+    InvalidateRedoAndSaveIndexLocked();
+    const uint64_t id = shape.id;
+    m_shapes[shape.pageIndex].push_back(shape);
+    UndoEntry entry{};
+    entry.addedShapes.push_back(std::move(shape));
+    m_undoStack.push_back(std::move(entry));
+    m_revision.fetch_add(1, std::memory_order_acq_rel);
+    return id;
+}
+
+bool AnnotationStore::RemoveShape(uint64_t id)
+{
+    std::lock_guard lock(m_mutex);
+    for (auto it = m_shapes.begin(); it != m_shapes.end(); ++it)
+    {
+        auto& list = it->second;
+        for (size_t i = 0; i < list.size(); ++i)
+        {
+            if (list[i].id == id)
+            {
+                UndoEntry entry{};
+                entry.removedShapes.push_back(list[i]);
+                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
+                if (list.empty()) m_shapes.erase(it);
+                InvalidateRedoAndSaveIndexLocked();
+                m_undoStack.push_back(std::move(entry));
+                m_revision.fetch_add(1, std::memory_order_acq_rel);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<ShapeAnnot> AnnotationStore::GetPageShapes(uint32_t pageIndex) const
+{
+    std::lock_guard lock(m_mutex);
+    auto it = m_shapes.find(pageIndex);
+    return (it != m_shapes.end()) ? it->second : std::vector<ShapeAnnot>{};
+}
+
+std::vector<ShapeAnnot> AnnotationStore::GetAllShapesSnapshot() const
+{
+    std::lock_guard lock(m_mutex);
+    std::vector<ShapeAnnot> all;
+    for (const auto& [p, list] : m_shapes) all.insert(all.end(), list.begin(), list.end());
+    return all;
+}
+
+std::optional<uint64_t> AnnotationStore::HitTestShape(uint32_t pageIndex, float xPt, float yPt, float pad) const
+{
+    std::lock_guard lock(m_mutex);
+    auto it = m_shapes.find(pageIndex);
+    if (it == m_shapes.end()) return std::nullopt;
+    const auto& list = it->second;
+    for (auto rit = list.rbegin(); rit != list.rend(); ++rit)
+    {
+        if (rit->Bounds().Contains(xPt, yPt, pad + rit->strokeWidthPt * 0.5f))
+        {
+            return rit->id;
+        }
+    }
+    return std::nullopt;
+}
+
 void AnnotationStore::InsertStrokeLocked(const InkStroke& stroke)
 {
     m_pages[stroke.pageIndex].push_back(stroke);
@@ -920,6 +1079,9 @@ bool AnnotationStore::Undo()
     for (const auto& added : entry.addedNotes) RemoveNoteByIdLocked(added.pageIndex, added.id);
     for (const auto& removed : entry.removedNotes) m_notes[removed.pageIndex].push_back(removed);
 
+    for (const auto& added : entry.addedShapes) RemoveShapeByIdLocked(added.pageIndex, added.id);
+    for (const auto& removed : entry.removedShapes) m_shapes[removed.pageIndex].push_back(removed);
+
     m_redoStack.push_back(std::move(entry));
     m_revision.fetch_add(1, std::memory_order_acq_rel);
     return true;
@@ -944,6 +1106,9 @@ bool AnnotationStore::Redo()
 
     for (const auto& removed : entry.removedNotes) RemoveNoteByIdLocked(removed.pageIndex, removed.id);
     for (const auto& added : entry.addedNotes) m_notes[added.pageIndex].push_back(added);
+
+    for (const auto& removed : entry.removedShapes) RemoveShapeByIdLocked(removed.pageIndex, removed.id);
+    for (const auto& added : entry.addedShapes) m_shapes[added.pageIndex].push_back(added);
 
     m_undoStack.push_back(std::move(entry));
     m_revision.fetch_add(1, std::memory_order_acq_rel);
@@ -977,6 +1142,7 @@ size_t AnnotationStore::TotalMarkupCount() const
     for (const auto& [p, list] : m_highlights) count += list.size();
     for (const auto& [p, list] : m_freeTexts) count += list.size();
     for (const auto& [p, list] : m_notes) count += list.size();
+    for (const auto& [p, list] : m_shapes) count += list.size();
     return count;
 }
 
@@ -1003,6 +1169,242 @@ std::vector<InkStroke> AnnotationStore::GetAllStrokesSnapshot() const
         all.insert(all.end(), list.begin(), list.end());
     }
     return all;
+}
+
+void AnnotationStore::RemapPages(const std::vector<uint32_t>& newToOld)
+{
+    std::lock_guard lock(m_mutex);
+
+    // Build reverse map: oldPage -> newPage.
+    std::unordered_map<uint32_t, uint32_t> oldToNew;
+    oldToNew.reserve(newToOld.size());
+    for (uint32_t newIdx = 0; newIdx < static_cast<uint32_t>(newToOld.size()); ++newIdx)
+    {
+        const uint32_t oldIdx = newToOld[newIdx];
+        if (oldIdx != kInvalidPageIndex)
+        {
+            oldToNew[oldIdx] = newIdx;
+        }
+    }
+
+    std::unordered_set<std::string> droppedCommittedNames;
+
+    std::unordered_map<uint32_t, std::vector<InkStroke>> newPages;
+    for (auto& [oldPage, list] : m_pages)
+    {
+        auto it = oldToNew.find(oldPage);
+        if (it == oldToNew.end())
+        {
+            for (const auto& s : list) droppedCommittedNames.insert(s.PdfAnnotName());
+            continue;
+        }
+        const uint32_t np = it->second;
+        for (auto& s : list) s.pageIndex = np;
+        newPages[np] = std::move(list);
+    }
+    m_pages = std::move(newPages);
+
+    std::unordered_map<uint32_t, std::vector<HighlightAnnot>> newHighlights;
+    for (auto& [oldPage, list] : m_highlights)
+    {
+        auto it = oldToNew.find(oldPage);
+        if (it == oldToNew.end())
+        {
+            for (const auto& h : list) droppedCommittedNames.insert(h.PdfAnnotName());
+            continue;
+        }
+        const uint32_t np = it->second;
+        for (auto& h : list) h.pageIndex = np;
+        newHighlights[np] = std::move(list);
+    }
+    m_highlights = std::move(newHighlights);
+
+    std::unordered_map<uint32_t, std::vector<FreeTextAnnot>> newFreeTexts;
+    for (auto& [oldPage, list] : m_freeTexts)
+    {
+        auto it = oldToNew.find(oldPage);
+        if (it == oldToNew.end())
+        {
+            for (const auto& f : list) droppedCommittedNames.insert(f.PdfAnnotName());
+            continue;
+        }
+        const uint32_t np = it->second;
+        for (auto& f : list) f.pageIndex = np;
+        newFreeTexts[np] = std::move(list);
+    }
+    m_freeTexts = std::move(newFreeTexts);
+
+    std::unordered_map<uint32_t, std::vector<StickyNoteAnnot>> newNotes;
+    for (auto& [oldPage, list] : m_notes)
+    {
+        auto it = oldToNew.find(oldPage);
+        if (it == oldToNew.end())
+        {
+            for (const auto& n : list) droppedCommittedNames.insert(n.PdfAnnotName());
+            continue;
+        }
+        const uint32_t np = it->second;
+        for (auto& n : list) n.pageIndex = np;
+        newNotes[np] = std::move(list);
+    }
+    m_notes = std::move(newNotes);
+
+    std::unordered_map<uint32_t, std::vector<ShapeAnnot>> newShapes;
+    for (auto& [oldPage, list] : m_shapes)
+    {
+        auto it = oldToNew.find(oldPage);
+        if (it == oldToNew.end())
+        {
+            for (const auto& sh : list) droppedCommittedNames.insert(sh.PdfAnnotName());
+            continue;
+        }
+        const uint32_t np = it->second;
+        for (auto& sh : list) sh.pageIndex = np;
+        newShapes[np] = std::move(list);
+    }
+    m_shapes = std::move(newShapes);
+
+    for (const auto& nm : droppedCommittedNames)
+    {
+        m_committedPdfNames.erase(nm);
+    }
+
+    // Structural remapping invalidates prior Undo/Redo history to avoid stale page indices.
+    m_undoStack.clear();
+    m_redoStack.clear();
+    m_savedUndoIndex.reset();
+    m_inEraseGesture = false;
+    m_eraseTouchedOriginals.clear();
+    m_eraseTouchedHighlights.clear();
+    m_eraseCreatedIds.clear();
+    m_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void AnnotationStore::RotatePageAnnotations(uint32_t pageIndex, int deltaDegreesCW, float oldWidthPt, float oldHeightPt)
+{
+    const int rot = ((deltaDegreesCW % 360) + 360) % 360;
+    if (rot == 0)
+    {
+        return;
+    }
+
+    auto rotatePt = [rot, oldWidthPt, oldHeightPt](float x, float y, float& outX, float& outY) noexcept
+    {
+        switch (rot)
+        {
+        case 90:
+            outX = oldHeightPt - y;
+            outY = x;
+            break;
+        case 180:
+            outX = oldWidthPt - x;
+            outY = oldHeightPt - y;
+            break;
+        case 270:
+            outX = y;
+            outY = oldWidthPt - x;
+            break;
+        default:
+            outX = x;
+            outY = y;
+            break;
+        }
+    };
+
+    auto rotateRect = [&rotatePt](const PdfRect& r) noexcept -> PdfRect
+    {
+        float x0, y0, x1, y1, x2, y2, x3, y3;
+        rotatePt(r.x0, r.y0, x0, y0);
+        rotatePt(r.x1, r.y0, x1, y1);
+        rotatePt(r.x0, r.y1, x2, y2);
+        rotatePt(r.x1, r.y1, x3, y3);
+        return PdfRect{
+            std::min({ x0, x1, x2, x3 }),
+            std::min({ y0, y1, y2, y3 }),
+            std::max({ x0, x1, x2, x3 }),
+            std::max({ y0, y1, y2, y3 })
+        };
+    };
+
+    std::lock_guard lock(m_mutex);
+    bool touched = false;
+
+    if (auto it = m_pages.find(pageIndex); it != m_pages.end())
+    {
+        for (auto& stroke : it->second)
+        {
+            for (auto& pt : stroke.points)
+            {
+                float nx = 0.0f, ny = 0.0f;
+                rotatePt(pt.xPt, pt.yPt, nx, ny);
+                pt.xPt = nx;
+                pt.yPt = ny;
+            }
+            stroke.RecomputeBounds();
+            touched = true;
+        }
+    }
+
+    if (auto it = m_highlights.find(pageIndex); it != m_highlights.end())
+    {
+        for (auto& hl : it->second)
+        {
+            for (auto& q : hl.quads)
+            {
+                float ulX, ulY, urX, urY, llX, llY, lrX, lrY;
+                rotatePt(q.ulX, q.ulY, ulX, ulY);
+                rotatePt(q.urX, q.urY, urX, urY);
+                rotatePt(q.llX, q.llY, llX, llY);
+                rotatePt(q.lrX, q.lrY, lrX, lrY);
+                q = TextQuad{ ulX, ulY, urX, urY, llX, llY, lrX, lrY };
+            }
+            hl.RecomputeBounds();
+            touched = true;
+        }
+    }
+
+    if (auto it = m_freeTexts.find(pageIndex); it != m_freeTexts.end())
+    {
+        for (auto& ft : it->second)
+        {
+            ft.rect = rotateRect(ft.rect);
+            touched = true;
+        }
+    }
+
+    if (auto it = m_notes.find(pageIndex); it != m_notes.end())
+    {
+        for (auto& note : it->second)
+        {
+            const PdfRect rotated = rotateRect(note.PinRect());
+            note.xPt = rotated.x0;
+            note.yPt = rotated.y0;
+            touched = true;
+        }
+    }
+
+    if (auto it = m_shapes.find(pageIndex); it != m_shapes.end())
+    {
+        for (auto& sh : it->second)
+        {
+            float nx0, ny0, nx1, ny1;
+            rotatePt(sh.x0, sh.y0, nx0, ny0);
+            rotatePt(sh.x1, sh.y1, nx1, ny1);
+            sh.x0 = nx0;
+            sh.y0 = ny0;
+            sh.x1 = nx1;
+            sh.y1 = ny1;
+            touched = true;
+        }
+    }
+
+    if (touched)
+    {
+        m_undoStack.clear();
+        m_redoStack.clear();
+        m_savedUndoIndex.reset();
+        m_revision.fetch_add(1, std::memory_order_acq_rel);
+    }
 }
 
 AnnotationSavePayload AnnotationStore::BuildSavePayload() const
@@ -1059,6 +1461,18 @@ AnnotationSavePayload AnnotationStore::BuildSavePayload() const
             }
         }
     }
+    for (const auto& [pageIdx, list] : m_shapes)
+    {
+        for (const auto& sh : list)
+        {
+            const std::string name = sh.PdfAnnotName();
+            payload.allLiveAnnotNames.insert(name);
+            if (m_committedPdfNames.find(name) == m_committedPdfNames.end())
+            {
+                payload.shapesToAdd.push_back(sh);
+            }
+        }
+    }
 
     for (const auto& committedName : m_committedPdfNames)
     {
@@ -1107,6 +1521,14 @@ AnnotationSavePayload AnnotationStore::BuildFullCopyPayload() const
         {
             payload.allLiveAnnotNames.insert(n.PdfAnnotName());
             payload.stickyNotesToAdd.push_back(n);
+        }
+    }
+    for (const auto& [pageIdx, list] : m_shapes)
+    {
+        for (const auto& sh : list)
+        {
+            payload.allLiveAnnotNames.insert(sh.PdfAnnotName());
+            payload.shapesToAdd.push_back(sh);
         }
     }
 
