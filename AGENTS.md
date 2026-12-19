@@ -9,11 +9,11 @@ brink: A blazing-fast, lightweight, native Windows 11 PDF reader & markup app.
 | **App startup, single-instance, `.pdf` file activation, multi-window exit** | `src/brink/App.xaml.h`, `src/brink/App.xaml.cpp`, `src/brink/Package.appxmanifest` |
 | **Window lifecycle, HWND titlebar right-click subclass, frame render, clean shutdown** | `src/brink/MainWindow.xaml.h`, `src/brink/MainWindow.xaml.cpp` |
 | **Top-level XAML layout (Bar 1 tabs, Bar 2 Reading/Markup/ReadAloud, hosts)** | `src/brink/MainWindow.xaml`, `src/brink/UI/BrinkStyles.xaml` |
-| **Reusable WinUI helpers, Snipping-Tool color palettes, wave preview, bold snippets** | `src/brink/UI/UiHelpers.h` |
-| **Tabs, New Tab recents, tear-out, session switching, worker callbacks** | `src/brink/UI/MainWindow_Tabs.cpp`, `src/brink/DocumentSession.h` |
-| **Themes (System/Light/Dark), Dark Paper, Vertical Tabs Bar 1→2 merge, Print, Share, Save, Menus** | `src/brink/UI/MainWindow_Chrome.cpp` |
-| **Pointer/pen/shape drawing, text selection, keyboard shortcuts & arrow navigation** | `src/brink/UI/MainWindow_Input.cpp` |
-| **Deferred Left Panel (`Tabs`, `Contents`, `Pages`, `Search`, `Notes`)** | `src/brink/UI/MainWindow_Sidebar.cpp` |
+| **Reusable WinUI helpers, concentric Ellipse swatches, wave preview, cursors, bold snippets** | `src/brink/UI/UiHelpers.h`, `src/brink/UI/Localization.h` |
+| **Tabs, New Tab recents, tear-out, session switching, unsaved close prompts, worker callbacks** | `src/brink/UI/MainWindow_Tabs.cpp`, `src/brink/DocumentSession.h` |
+| **Themes (System/Light/Dark), Language (EN/TR), Dark Paper, centered toolbar, Vertical Tabs merge, Print, Share, Save, Menus** | `src/brink/UI/MainWindow_Chrome.cpp` |
+| **Pointer/pen/shape/TextBox drag, Ctrl+A, text selection, Copy link, keyboard shortcuts** | `src/brink/UI/MainWindow_Input.cpp` |
+| **Deferred Left Panel (`Tabs`, `Contents`, `Pages`, `Search`, `Notes`) + Thread-2 slide-in** | `src/brink/UI/MainWindow_Sidebar.cpp` |
 | **Deferred Organize Pages (incremental grid ops, drag-reorder, rotate, duplicate, merge/extract)** | `src/brink/UI/MainWindow_Organizer.cpp` |
 | **Inline overlays: transparent FreeText + mini toolbar, Sticky Note, AcroForm editor, Windows OCR** | `src/brink/UI/MainWindow_Overlays.cpp` |
 | **Deferred Split-Screen dual-pane reader (independent worker/renderer/viewport, sync scroll, splitter)** | `src/brink/UI/MainWindow_Split.cpp` |
@@ -53,7 +53,7 @@ Get-ChildItem "x64\Release\brink" -Directory | Where-Object { $_.Name -notin 'Ap
 Copy-Item "src\brink\Assets\*.png","src\brink\Assets\brink.ico" "$relAppX\Assets\" -Force
 foreach ($d in "vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll","msvcp140_1.dll","msvcp140_2.dll","concrt140.dll") { Copy-Item (Join-Path $env:SystemRoot "System32\$d") $relAppX -Force }
 Add-AppxPackage -Register "$relAppX\AppxManifest.xml"
-winapp package "$relAppX" --output "c:\Users\Onur\Desktop\brink\Release\v0.1.9\brink_0.1.9.0_x64.msix" --cert "c:\Users\Onur\Desktop\brink\Release\v0.1.9\private\brink_signing.pfx" --skip-pri
+winapp package "$relAppX" --output "c:\Users\Onur\Desktop\brink\Release\v0.1.9.4\brink_0.1.9.4_x64.msix" --cert "c:\Users\Onur\Desktop\brink\Release\v0.1.9\private\brink_signing.pfx" --skip-pri
 
 # 4. Launch packaged app & inspect (NEVER run AppX\brink.exe directly!)
 Start-Process "brink.exe" -ArgumentList '"test_pdfs\stress_500.pdf"'
@@ -73,7 +73,9 @@ winapp ui screenshot -a brink -o check.png
   - Guard `ResourceDictionary::Remove(k)` with `if (rd.HasKey(k))` (throws `E_BOUNDS` otherwise).
   - Do not copy brushes from `Application::Current().Resources().Lookup(...)` for theme-sensitive UI; use `ClearValue(...)` or `XamlReader::Load` with `{ThemeResource ...}`.
   - `ToggleButton` toggled via UIA fires `Checked`/`Unchecked`, not `Click`; guard handlers with `m_syncingControls`.
-  - Virtualized `GridView`: always pair explicit `ItemsWrapGrid` `ItemWidth`/`ItemHeight` with a `DataTemplate` (see `UI/BrinkStyles.xaml`) and bind in `ContainerContentChanging` without `args.Handled(true)` on `Phase == 0`.
+  - **Native Cursors:** Never rely on top-level `WM_SETCURSOR` (the WinUI 3 XAML island child HWND intercepts it); use `IUIElementProtected::ProtectedCursor` (`SetElementCursor`) and initialize `RootGrid`/`DocumentCanvas` to `Arrow` on startup.
+  - **Zero-Flash Left Panel:** `CanvasWellGrid` spans `Grid.Column="0" Grid.ColumnSpan="2"` beneath `SidebarHost`; toggling/resizing the sidebar updates `ViewportController::SetLeftInset(...)` instead of resizing `SwapChainPanel`.
+  - **Single-Instance Activation:** Extract `IStorageFile` paths synchronously inside `AppInstance::Activated` before returning to `RedirectActivationToAsync`, and call `AllowSetForegroundWindow(mainInst.ProcessId())` in the secondary process.
 - **Direct2D & Input:**
   - Call `SetTarget()` strictly outside `BeginDraw()`/`EndDraw()`.
   - Render PDF tiles with `D2D1_ANTIALIAS_MODE_ALIASED` + snapped physical pixel edges + clamped `sourceRect` to avoid sub-pixel tile seams.

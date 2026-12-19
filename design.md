@@ -11,8 +11,8 @@
 ### 1.1 Mica & Acrylic Materiality
 brink uses a layered translucent surface hierarchy modeled after Windows 11 **Mica**.
 
-### 1.2 Theme Modes
-Three theme preferences are supported: **System** (follows OS `prefers-color-scheme`), **Light**, and **Dark**, plus an independent **Dark paper in dark mode** toggle switch.
+### 1.2 Theme & Language Modes
+Three theme preferences are supported: **System** (follows OS `prefers-color-scheme`), **Light**, and **Dark** (unified `#28282A` active tab & toolbar surface), plus an independent **Invert / Dark paper** toggle and live-switching **Language** (`System`, `English`, `Türkçe`) with zero restart.
 
 ---
 
@@ -37,11 +37,11 @@ To maximize vertical reading area, brink never stacks extra toolbars or floating
      3. Page Jump Indicator (`input` box for current page + `of N` total)
    - **Swapping Center/Right Area:** Crossfades between three distinct modes:
      - **Reading Mode (Default):**
-       - *Center:* Zoom Out (`-`), Zoom Dropdown (`100% ▾`), Zoom In (`+`), Reading Layout / View Dropdown, Rotate Clockwise, Divider, Read Aloud, Draw & Markup (Pen).
-       - *Right:* Organize Pages, Share, Options (`···`).
-     - **Markup / Ink Mode (Plum Surface):**
-       - *Center:* Select, Pen (active nib color + chevron), Highlighter (active chisel color + chevron), Eraser, Shapes (overlapping circle/rounded square + chevron), Text Box, Divider, Undo, Redo, Draw with Finger toggle.
-       - *Right:* High-contrast white **Done** pill button (white fill, plum text).
+       - *Center (true-centered to window, horizontally scrollable at narrow widths):* Zoom Out (`-`), Zoom Dropdown (`100% ▾`), Zoom In (`+`), Reading Layout / View Dropdown, Rotate Clockwise, Divider, Text Actions (OCR), Read Aloud, Draw & Annotate (Pen).
+       - *Right:* Save (with unsaved dot), Organize Pages, Share, Options (`···`).
+     - **Markup / Ink Mode (Plum `#5B3566` Surface):**
+       - *Center:* Select, Pen (`Marker` with colored upper collar, nib tip & bar + Acrylic flyout), Highlighter (`Highlight` + `HighlightFill` & bar + Acrylic flyout), Eraser (Stroke / Precision / Clear Page / Clear Document), Shapes (horizontal bar with Auto-Shape + Acrylic Outline/Fill popups), Text Box (`TextSelect`), Sticky Note, Divider, Undo, Redo, Draw with Touch toggle.
+       - *Right:* Save + High-contrast white **Done** pill button (white fill, plum text).
      - **Read Aloud Mode (Slate-Teal Surface):**
        - *Center:* Previous Sentence, Play/Pause pill button, Next Sentence, Status, Voice Options button.
        - *Right:* High-contrast white **Close** pill button (white fill, slate-teal text).
@@ -100,9 +100,8 @@ The collapsible Left Panel opens and closes with native Windows 11 slide transit
   - Icon: Overlapping circle and rounded square.
   - Supports Rectangle, Rounded Rectangle, Ellipse, Line, and Arrow with stroke color dots and width slider.
 - **Freeform Transparent Text Box Tool:**
-  - Click anywhere on a page to place a transparent, borderless-at-rest, resizeable text box.
-  - Selecting or focusing reveals a dashed accent outline and a top left **Move** handle.
-  - Anchors a floating micro format strip above the box (3 colors, `A-` / `A+` size, Bold, Italic, Delete).
+  - Click (default width) or click-and-drag (custom initial width) anywhere on a page to place a transparent, borderless-at-rest, auto-growing text box with `Segoe UI` 1:1 wrap-width parity.
+  - Selecting or focusing reveals a dashed accent outline, a right-edge width resize grip (`SizeWestEast` cursor), and a floating mini format strip (Move handle, 6 concentric color swatches including White, `A-` / `A+` size, Bold, Italic, Delete, Done).
 - **Draw with Finger Toggle:** Toolbar toggle button allowing touch users to switch between scrolling and finger-drawing.
 
 ---
@@ -123,13 +122,13 @@ Inline workspace replacing the reading canvas with a drag-and-drop page thumbnai
 ### 6.3 Context Menus & Options (`···`) Menu
 - Every menu uses native Fluent Design 2 styling, `w11DropIn` animation, and outline Fluent icons for all actionable items.
 - **Options (`···`) Menu:**
-  - Theme picker: `System` | `Light` | `Dark`.
-  - `Dark paper` row with a native Windows 11 `ToggleSwitch`.
-  - `Save (Ctrl+S)`, `Save As`, `Print (Ctrl+P)`, `Document properties`.
-- **Title Bar Right-Click Menu:** `New tab`, `Reopen closed tab`, `Turn on/off vertical tabs`, `Close tab`.
-- **Left Panel Right-Click Menu:** `Turn on/off vertical tabs`, `New tab`, `Collapse panel`.
-- **PDF Canvas Right-Click Menu:**  `Add text box`, `Add sticky note`, `Rotate clockwise`, `Zoom in`, `Zoom out`, `Fit to page`, `Print`.
-- **Text Selection Right-Click Menu:** `Copy`, `Highlight selection`, `Search in document`, `Read aloud from here`,
+  - `Theme` submenu: `System` | `Light` | `Dark` + `Invert` (Dark paper).
+  - `Language` submenu: `System` | `English` | `Türkçe`.
+  - `Open (Ctrl+O)`, `Save (Ctrl+S)`, `Save as… (Ctrl+Shift+S)`, `Print (Ctrl+P)`, `Document info`.
+- **Title Bar Right-Click Menu:** `New tab`, `Reopen closed tab`, `Turn on/off vertical tabs`, `Open/Close split screen`, `Move tab to new window`, `Close tab`.
+- **Left Panel Right-Click Menu:** `Turn on/off vertical tabs`, `New tab`, `Close pane`.
+- **PDF Canvas Right-Click Menu:** `Copy link` (when right-clicking a hyperlink), `Add text box`, `Add sticky note`, `Rotate clockwise`, `Zoom in`, `Zoom out`, `Fit to page`, `Print`.
+- **Text Selection Right-Click Menu:** `Copy link` (if over a hyperlink), `Copy`, `Copy as plain text`, `Highlight`, `Search in document`, `Read aloud from here`.
 
 ### 6.4 Share Popover
 Opens up the native Windows 11 share sheet for the active PDF file.

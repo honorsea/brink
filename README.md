@@ -89,14 +89,16 @@ brink/
     │   ├── Assets/                   # brink.ico, multi-size Fluent 2 PdfFileIcon*.png, app logos
     │   ├── UI/                       # Modular UI subsystems (~216–784 lines each for fast navigation)
     │   │   ├── BrinkStyles.xaml      # Shared Fluent 2 mode button styles, inline editor & GridView DataTemplates
-    │   │   ├── UiHelpers.h           # Snipping-Tool palettes, swatch grid, transparent wave preview, bold snippets
-    │   │   ├── MainWindow_Tabs.cpp   # Equal-width tabs, lazy workers, memoized recents, tear-out, worker callbacks
-    │   │   ├── MainWindow_Chrome.cpp # Themes, Dark Paper, Vertical Tabs Bar 1→2 merge, Print, Share, Save, Menus
-    │   │   ├── MainWindow_Input.cpp  # Pointer/pen/shape interaction, text selection & full arrow-key navigation
-    │   │   ├── MainWindow_Sidebar.cpp# Deferred underline-tab Left Panel (Tabs, Contents, Pages, Search, Notes)
+    │   │   ├── Localization.h        # Zero-overhead live English & Turkish (tr-TR) string table + OS detection
+    │   │   ├── UiHelpers.h           # Photos/Snipping-Tool palettes, concentric Ellipse swatches, wave preview, cursors
+    │   │   ├── MainWindow_Tabs.cpp   # Equal-width tabs, lazy workers, memoized recents, tear-out, unsaved close prompts
+    │   │   ├── MainWindow_Chrome.cpp # Themes, Language, Dark Paper, centered toolbar, Vertical Tabs merge, Print, Share, Save
+    │   │   ├── MainWindow_Input.cpp  # Pointer/pen/shape/TextBox drag, Ctrl+A, text selection, Copy link, arrow navigation
+    │   │   ├── MainWindow_Sidebar.cpp# Deferred Left Panel with Thread-2 Compositor slide-in & zero-resize SwapChainPanel
     │   │   ├── MainWindow_Organizer.cpp # Deferred incremental Organize Pages (zero-flicker ops + Duplicate button)
-    │   │   ├── MainWindow_Overlays.cpp  # Transparent FreeText + Fluent mini toolbar, Sticky Note, AcroForm editor
-    │   │   ├── MainWindow_Flyouts.cpp   # Snipping-Tool Pen/Highlighter flyouts & horizontal Shapes bar
+    │   │   ├── MainWindow_Overlays.cpp  # Transparent resizable FreeText + mini toolbar, Sticky Note, AcroForms, Windows OCR
+    │   │   ├── MainWindow_Split.cpp     # Deferred Split-Screen dual-pane reader (independent worker/renderer/viewport)
+    │   │   ├── MainWindow_Flyouts.cpp   # Acrylic Photos-style Pen/Highlighter flyouts & horizontal Shapes bar
     │   │   └── MainWindow_ReadAloud.cpp # OS-native TTS SpeechSynthesizer + MediaPlayer + sentence highlights
     │   ├── Graphics/
     │   │   ├── GraphicsDevice.h/.cpp # iGPU D3D11/D2D 1.3 device, waitable swap chain, Trim() & clean detach
@@ -120,26 +122,27 @@ brink/
   - [x] Single-window Mica Alt WinUI 3 shell with strict two-bar chrome (zero top-left branding), unified elevated active tab + toolbar surface, recessed canvas well, and custom Title Bar right-click menu (via HWND subclassing)
   - [x] Equal-width `TabView` with tear-out to new windows, zero-flash New Tab switching, middle-click close, `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab`, and `Reopen closed tab` (`Ctrl+Shift+T`)
   - [x] Optional **Vertical Tabs** mode that collapses Bar 1 into Bar 2 (keeping left & center controls in place) with Arc-style tab cards inside the collapsible Left Panel
-  - [x] Single-instance activation (`AppInstance::FindOrRegisterForKey`) redirecting Explorer/CLI PDF launches into new tabs, plus clean full-resource shutdown on close (zero lingering background process)
+  - [x] Single-instance activation (`AppInstance::FindOrRegisterForKey`) redirecting Explorer/CLI PDF launches into new tabs (synchronous `IStorageFile` extraction + `AllowSetForegroundWindow`), unsaved-changes confirmation on tab/window close, and clean full-resource shutdown on exit
   - [x] Ultra-minimal New Tab Page (drop zone + `Open PDF` + memoized `Recent` cards with page count, file size, and relative timestamp)
-  - [x] Three theme modes (**System**, **Light**, **Dark**) with synced native Windows 11 title bar caption buttons, plus independent GPU **Dark paper in dark mode** toggle
+  - [x] Three theme modes (**System**, **Light**, **Dark**) with seamless `#28282A` Dark Mode tab-to-toolbar surface & synced native Windows 11 caption buttons, independent GPU **Dark paper** toggle, and live-switching **Localization** (`System` / `English` / `Türkçe`) with zero restart
+  - [x] True-centered responsive Command Bar with crisp `16px` Fluent 2 iconography (`{ThemeResource SymbolThemeFontFamily}`) and right-aligned keyboard accelerators (`Ctrl+\`, `F11`)
   - [x] Native Windows 11 **Default PDF Viewer** registration (`.pdf` `FileTypeAssociation`, distinct multi-size Fluent 2 `PdfFileIcon*.png` & `brink.ico` assets)
-  - [x] Top-toolbar **Save** button (with dirty indicator), native Win32 **Print** dialog (`PrintDlgExW` + GDI PDF page printing, `Ctrl+P`), native Windows 11 **Share** sheet, async **Document properties** dialog, and full Fluent 2 context menus
+  - [x] Top-toolbar **Save** button (with dirty indicator), native Win32 **Print** dialog (`PrintDlgExW` + GDI PDF page printing, `Ctrl+P`), native Windows 11 **Share** sheet, async **Document info** dialog, and full Fluent 2 context menus (including **Copy link** when right-clicking PDF hyperlinks)
 
 - **Reading, Navigation & Gestures**
   - [x] Seam-free two-pass progressive rendering (384px instant previews + aliased pixel-snapped 512×512 crisp tiles + `±1` adjacent crisp prefetch + zero-copy rasterization)
-  - [x] Continuous vertical scroll (with horizontal X-rail lock), Single-page fit, Two-page book spread (with discrete page/spread scroll & swipe turns + full arrow-key navigation across all modes), exact Fit-to-width / Fit-to-page, Zoom presets (`50%`–`300%`), and Full-screen presentation (`F11`)
+  - [x] Continuous vertical scroll (with horizontal X-rail lock), Single-page fit, Two-page book spread (with discrete page/spread scroll & swipe turns + full arrow-key navigation across all modes), **Split-Screen dual-pane view** (`Ctrl+\`, independent worker/renderer/viewport + sync scroll + resizable divider), exact Fit-to-width / Fit-to-page, Zoom presets (`50%`–`300%`), and Full-screen presentation (`F11`)
   - [x] 120Hz compositor-native focal-point pinch-to-zoom (clamped at 19%/600% bounds so zooming stays centered), smooth scroll acceleration, elastic overscroll bounce, and instant 2-finger rest-to-stop braking
-  - [x] Deferred Left Panel with sleek underline tabs (0 live elements until opened): **Contents** (tightened 2-column hierarchy), truly virtualized **Pages** thumbnails, incremental cancellable **Search** (with bolded matched words in snippets, Match Case `Aa`, Clear `×`, and fast zero-quad prefilter), and **Notes**
-  - [x] Mouse text selection (double-click word, triple-click line, `Ctrl+C` copy, `H` highlight selection)
+  - [x] Deferred Left Panel with Thread-2 Compositor slide-in animation and zero-resize `SwapChainPanel` (`ViewportController::SetLeftInset` — zero DWM flash!): **Tabs** (vertical mode), **Contents**, truly virtualized **Pages** thumbnails, incremental cancellable **Search** (bold snippets, Match Case `Aa`, Clear `×`), and **Notes**
+  - [x] Mouse text selection (double-click word, triple-click line, `Ctrl+A` select all on active page, `Ctrl+C` copy, `H` highlight selection) + built-in **Windows 11 OCR Text Actions** (`Windows.Media.Ocr` clickable line overlay)
   - [x] **Read Aloud Mode** (unified Slate-Teal `#26595E` chrome, normal Fluent 2 buttons, OS-native WinRT TTS, Play/Pause/Prev/Next, theme-synced Voice & Speed options, slate-teal sentence highlighting on canvas, automatic page advance)
 
 - **Markup & Annotations (Unified Plum `#5B3566` Mode)**
-  - [x] Off-UI-thread pressure-sensitive **Pen** (`ID2D1Ink`, Snipping-Tool-style 30-color flyout with transparent live wave preview, size slider, pressure toggle, hardware eraser tail, automatic palm rejection, icon-only `Draw with finger` toggle)
-  - [x] Dual-mode **Highlighter** (Snipping-Tool 6-color flyout): Smart text-snapping (`/Highlight` with `/QuadPoints`) and Freehand (`D2D1_BLEND_MODE_MULTIPLY` over crisp text)
-  - [x] Dual-mode **Eraser**: distinct Whole-stroke & Precision segment icons, persisted last eraser mode, plus undoable **Erase all ink on page** and **Erase all ink in document**
-  - [x] Vector **Shapes** (`Rectangle`, `RoundedRect`, `Ellipse`, `Line`, `Arrow`) in a Snipping-Tool horizontal bar with **GoodNotes-style 450ms Hold-to-Snap Auto-Shape** toggle, live drag preview, and spec-compliant `/Square` / `/Circle` / `/Line` + `/AP /N` serialization
-  - [x] Transparent, borderless-at-rest **Text Box (`/FreeText`)** with dashed focus outline and native Fluent 2 floating mini toolbar (5 colors, `A-`/`A+`, **B**, *I*, Delete)
+  - [x] Off-UI-thread pressure-sensitive **Pen** (`ID2D1Ink`, Photos-style Acrylic 30-color flyout with concentric `Ellipse` swatches, vibrant live wave preview, size slider, pressure toggle, hardware eraser tail, automatic palm rejection, `Draw with touch` toggle)
+  - [x] Dual-mode **Highlighter** (Photos-style Acrylic 6-color flyout, two-tone `Highlight` + `HighlightFill` icon): Smart text-snapping (`/Highlight` with `/QuadPoints`) and Freehand (`D2D1_BLEND_MODE_MULTIPLY` over crisp text)
+  - [x] Dual-mode **Eraser**: distinct Whole-stroke & Precision (`PointErase`) icons, persisted last eraser mode, plus undoable **Erase all ink on page** and **Erase all ink in document** (`ClearAllInk`)
+  - [x] Vector **Shapes** (`Rectangle`, `RoundedRect`, `Ellipse`, `Triangle`, `Line`, `Arrow`) in a horizontal bar with Acrylic Outline/Fill popups, **GoodNotes-style 450ms Hold-to-Snap Auto-Shape** (`PenSparkle`), live drag & post-placement move/resize, and spec-compliant `/Square` / `/Circle` / `/Line` + `/AP /N` serialization
+  - [x] Transparent, borderless-at-rest **Text Box (`/FreeText`)** with click-and-drag initial width, live right-edge resize handle, auto-growing wrapped height, 1:1 `Segoe UI` wrap-width parity, immediate keyboard focus, and Fluent 2 floating mini toolbar (6 colors including White, `A-`/`A+`, **B**, *I*, Delete)
   - [x] **Sticky Note (`/Text`)** pin badges with theme-aware popup comment editor
   - [x] Unified gesture-batched **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`) across all annotation types
 
@@ -151,13 +154,11 @@ brink/
 
 ### Planned / Future Roadmap (v2+)
 
+- [ ] **Trusted Store / Azure Signing & ARM64:** Microsoft Store / Azure Trusted Signing (zero manual cert install), auto-updates, and `ARM64` `.msixbundle` for Snapdragon X laptops
 - [ ] **Additional Document Formats:** EPUB, CBZ, and XPS reading behind the existing `IDocumentEngine` adapter boundary
-- [ ] **Split-Screen / Dual-Document View:** Side-by-side pane reading or comparing two tabs/locations within one window
-- [ ] **Auto-Save & Crash-Recovery Drafts:** Optional non-destructive background delta journaling for unsaved ink/annotations
-- [ ] **Advanced Ink & Markup Tools:** Lasso selection/transform/recolor, callouts/stamps, and custom color picker
-- [ ] **Bookmarks & Favorites:** User-authored local/PDF bookmarks in addition to document Contents
-- [ ] **OCR Integration:** Optional Windows.Media.Ocr text layer indexing for scanned PDFs (enabling search & Smart Text highlighting on image-only pages)
-- [ ] **Signed Release Distribution:** Code-signed MSIX installer / Microsoft Store / Winget publishing pipeline & ARM64 (`arm64`) build target
+- [ ] **Pro PDF & Annotation Tools:** Digital signature verification & visual signature stamps, true content-destroying redaction, image insertion, cross-page text selection, PDF size optimization, and export pages to PNG/JPEG
+- [ ] **Auto-Save & Session Restore:** Optional crash-recovery draft journaling and reopen-last-tabs on startup
+- [ ] **User Bookmarks & Additional Languages:** Custom editable bookmarks in Contents, customizable warm/sepia paper tints, and additional UI localizations in `UI/Localization.h`
 
 ---
 
@@ -176,7 +177,7 @@ Measured on a 500-page synthetic stress PDF (`stress_500.pdf`) in `Release|x64`:
 | **Cold 500-Page Working Set (Reading Mode)** | **`154.0 MB`** |
 | **500-Page Organize Pages Open (WS / Delta / UIA)** | **`179.8 MB`** (`+25.8 MB` delta, `210` UIA lines) |
 | **500-Page Sidebar Thumbnails Open (Delta / UIA)** | **`+1.5 MB`** delta, `89` UIA lines |
-| **Distributable MSIX Size (`brink_0.1.0.0_x64.msix`)** | **`29.06 MB`** |
+| **Self-Contained Signed MSIX Size (`brink_0.1.9.4_x64.msix`)** | **`76.41 MB`** (bundles Windows App SDK 2.7.2 + VC++ runtime + MuPDF, zero external deps) |
 
 ---
 
