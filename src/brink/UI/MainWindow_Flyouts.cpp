@@ -208,7 +208,7 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
     oc.Children().Append(swatchDot); oc.Children().Append(olLbl); oc.Children().Append(MakeIcon(L"\xE70D", 9));
     outlineBtn.Content(oc);
 
-    ctrl::StackPanel subPanel; subPanel.Spacing(10); subPanel.Width(258);
+    ctrl::StackPanel subPanel; subPanel.Spacing(10); subPanel.Width(264);
     ctrl::Button noOutlineBtn; noOutlineBtn.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     noOutlineBtn.Content(winrt::box_value(T(Str::NoOutline))); noOutlineBtn.FontSize(12); noOutlineBtn.Height(30);
     noOutlineBtn.Click([this, syncStrokeDot](auto const&, auto const&) {
@@ -236,6 +236,15 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
     });
     subPanel.Children().Append(sl); subPanel.Children().Append(wSlider);
     ctrl::Flyout outlineFlyout; outlineFlyout.Placement(ctrl::Primitives::FlyoutPlacementMode::Bottom); outlineFlyout.Content(subPanel);
+    outlineFlyout.FlyoutPresenterStyle(xaml::Markup::XamlReader::Load(
+        L"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='FlyoutPresenter'>"
+        L"<Setter Property='Background' Value='{ThemeResource AcrylicInAppFillColorDefaultBrush}' />"
+        L"<Setter Property='BorderBrush' Value='{ThemeResource SurfaceStrokeColorFlyoutBrush}' />"
+        L"<Setter Property='BorderThickness' Value='1' />"
+        L"<Setter Property='CornerRadius' Value='8' />"
+        L"<Setter Property='Padding' Value='16,14,16,14' />"
+        L"<Setter Property='MaxWidth' Value='340' />"
+        L"</Style>").as<xaml::Style>());
     ApplyThemeToFlyout(outlineFlyout);
     outlineBtn.Flyout(outlineFlyout);
     bar.Children().Append(outlineBtn);
@@ -260,7 +269,7 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
     fc.Children().Append(fillDot); fc.Children().Append(flLbl); fc.Children().Append(MakeIcon(L"\xE70D", 9));
     fillBtn.Content(fc);
 
-    ctrl::StackPanel fillPanel; fillPanel.Spacing(10); fillPanel.Width(258);
+    ctrl::StackPanel fillPanel; fillPanel.Spacing(10); fillPanel.Width(264);
     ctrl::Button noFillBtn; noFillBtn.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     noFillBtn.Content(winrt::box_value(T(Str::NoFill))); noFillBtn.FontSize(12); noFillBtn.Height(30);
     noFillBtn.Click([this, syncFillDot](auto const&, auto const&) {
@@ -288,6 +297,15 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
     });
     fillPanel.Children().Append(opLbl); fillPanel.Children().Append(opSlider);
     ctrl::Flyout fillFlyout; fillFlyout.Placement(ctrl::Primitives::FlyoutPlacementMode::Bottom); fillFlyout.Content(fillPanel);
+    fillFlyout.FlyoutPresenterStyle(xaml::Markup::XamlReader::Load(
+        L"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='FlyoutPresenter'>"
+        L"<Setter Property='Background' Value='{ThemeResource AcrylicInAppFillColorDefaultBrush}' />"
+        L"<Setter Property='BorderBrush' Value='{ThemeResource SurfaceStrokeColorFlyoutBrush}' />"
+        L"<Setter Property='BorderThickness' Value='1' />"
+        L"<Setter Property='CornerRadius' Value='8' />"
+        L"<Setter Property='Padding' Value='16,14,16,14' />"
+        L"<Setter Property='MaxWidth' Value='340' />"
+        L"</Style>").as<xaml::Style>());
     ApplyThemeToFlyout(fillFlyout);
     fillBtn.Flyout(fillFlyout);
     bar.Children().Append(fillBtn);

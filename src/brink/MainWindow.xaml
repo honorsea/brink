@@ -504,9 +504,8 @@
                 <ColumnDefinition x:Name="SplitPaneCol" Width="0" />
             </Grid.ColumnDefinitions>
 
-            <ContentPresenter x:Name="SidebarHost" Grid.Column="0" Visibility="Collapsed" />
-
-            <Grid x:Name="CanvasWellGrid" Grid.Column="1" Background="Transparent">
+            <!-- Primary Document Well ALWAYS spans Col 0+1 so toggling Left Panel NEVER resizes SwapChainPanel (zero flash!) -->
+            <Grid x:Name="CanvasWellGrid" Grid.Column="0" Grid.ColumnSpan="2" Background="Transparent">
                 <SwapChainPanel
                     x:Name="DocumentCanvas"
                     Visibility="Collapsed"
@@ -556,6 +555,9 @@
                     </StackPanel>
                 </ScrollViewer>
             </Grid>
+
+            <!-- Strictly deferred Left Panel rendered over left inset of CanvasWellGrid (zero SwapChainPanel ResizeBuffers!) -->
+            <ContentPresenter x:Name="SidebarHost" Grid.Column="0" Visibility="Collapsed" />
 
             <!-- Strictly deferred Split-Screen Divider & Secondary Pane (0 live elements until enabled!) -->
             <Border x:Name="SplitPaneSplitter" Grid.Column="2" Width="5" Visibility="Collapsed"

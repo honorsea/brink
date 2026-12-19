@@ -63,9 +63,10 @@ void ViewportController::Initialize(winrt::Microsoft::UI::Xaml::UIElement const&
     m_boundsProps.InsertScalar(L"viewW", 1.0f);
     m_boundsProps.InsertScalar(L"viewH", 1.0f);
     m_boundsProps.InsertScalar(L"scrollGain", 1.0f);
+    m_boundsProps.InsertScalar(L"leftInset", m_leftInsetDip);
 
     // Clamp tracker.Scale inside bounds expressions so rubber-band overscale past 19%/600%
-    // never shifts horizontal/vertical centering off-center!
+    // never shifts horizontal/vertical centering off-center, and respect leftInset without resizing SwapChainPanel!
     auto startExpr = [&](const wchar_t* prop, const wchar_t* expr) {
         auto anim = m_compositor.CreateExpressionAnimation(expr);
         anim.SetReferenceParameter(L"props", m_boundsProps);
@@ -73,11 +74,13 @@ void ViewportController::Initialize(winrt::Microsoft::UI::Xaml::UIElement const&
         m_tracker.StartAnimation(prop, anim);
     };
     startExpr(L"MinPosition",
-        L"Vector3(Min(0.0, (props.contentW * Clamp(tracker.Scale, 0.25, 8.0) - props.viewW) * 0.5), "
+        L"Vector3((props.contentW * Clamp(tracker.Scale, 0.25, 8.0) < Max(1.0, props.viewW - props.leftInset)) ? "
+        L"((props.contentW * Clamp(tracker.Scale, 0.25, 8.0) - Max(1.0, props.viewW - props.leftInset)) * 0.5 - props.leftInset) : "
+        L"-props.leftInset, "
         L"Min(0.0, (props.contentH * Clamp(tracker.Scale, 0.25, 8.0) - props.viewH) * 0.5), 0.0)");
     startExpr(L"MaxPosition",
-        L"Vector3((props.contentW * Clamp(tracker.Scale, 0.25, 8.0) < props.viewW) ? "
-        L"((props.contentW * Clamp(tracker.Scale, 0.25, 8.0) - props.viewW) * 0.5) : "
+        L"Vector3((props.contentW * Clamp(tracker.Scale, 0.25, 8.0) < Max(1.0, props.viewW - props.leftInset)) ? "
+        L"((props.contentW * Clamp(tracker.Scale, 0.25, 8.0) - Max(1.0, props.viewW - props.leftInset)) * 0.5 - props.leftInset) : "
         L"(props.contentW * Clamp(tracker.Scale, 0.25, 8.0) - props.viewW), "
         L"(props.contentH * Clamp(tracker.Scale, 0.25, 8.0) < props.viewH) ? "
         L"((props.contentH * Clamp(tracker.Scale, 0.25, 8.0) - props.viewH) * 0.5) : "
@@ -110,7 +113,7 @@ void ViewportController::Initialize(winrt::Microsoft::UI::Xaml::UIElement const&
         return m;
     };
     m_source.ConfigureDeltaPositionXModifiers({
-        makeMod(L"props.contentW * Clamp(tracker.Scale, 0.25, 8.0) <= props.viewW + 1.0", L"0.0")
+        makeMod(L"props.contentW * Clamp(tracker.Scale, 0.25, 8.0) <= Max(1.0, props.viewW - props.leftInset) + 1.0", L"0.0")
     });
     m_source.ConfigureDeltaPositionYModifiers({
         makeMod(L"tracker.Position.Y >= 0.0 && tracker.Position.Y <= tracker.MaxPosition.Y && props.scrollGain > 1.0",
@@ -146,6 +149,24 @@ void ViewportController::SetViewportSize(float w, float h, float dpiScale)
     }
 }
 
+void ViewportController::SetLeftInset(float leftInsetDip, bool animate)
+{
+    const float next = std::max(0.0f, leftInsetDip);
+    if (std::abs(next - m_leftInsetDip) < 0.25f) return;
+    m_leftInsetDip = next;
+    UpdateBounds();
+    if (m_tracker && !m_state.isInteracting && m_contentWidthPt > 0.0f)
+    {
+        const float cx = ClampScrollX(m_state.scrollX, m_state.zoom);
+        const float cy = ClampScrollY(m_state.scrollY, m_state.zoom);
+        if (std::abs(cx - m_state.scrollX) > 0.5f || std::abs(cy - m_state.scrollY) > 0.5f)
+        {
+            if (animate) AnimatePositionTo(cx, cy, 160);
+            else { m_state.scrollX = cx; m_state.scrollY = cy; m_tracker.TryUpdatePosition({ cx, cy, 0.0f }); }
+        }
+    }
+}
+
 void ViewportController::SetDiscretePageMode(bool enabled, DiscreteStepCallback onStep)
 {
     m_discreteMode = enabled;
@@ -160,6 +181,7 @@ void ViewportController::UpdateBounds()
     m_boundsProps.InsertScalar(L"contentH", m_contentHeightPt);
     m_boundsProps.InsertScalar(L"viewW", std::max(1.0f, m_state.viewportWidthDip));
     m_boundsProps.InsertScalar(L"viewH", std::max(1.0f, m_state.viewportHeightDip));
+    m_boundsProps.InsertScalar(L"leftInset", m_leftInsetDip);
 }
 
 void ViewportController::AnimatePositionTo(float x, float y, int durationMs)
@@ -195,8 +217,18 @@ void ViewportController::ResetMomentum()
     SetScrollGain(1.0f, false);
 }
 
-float ViewportController::MinScrollX(float z) const noexcept { float w = m_contentWidthPt * z; return w < m_state.viewportWidthDip ? (w - m_state.viewportWidthDip) * 0.5f : 0.0f; }
-float ViewportController::MaxScrollX(float z) const noexcept { float w = m_contentWidthPt * z; return w < m_state.viewportWidthDip ? (w - m_state.viewportWidthDip) * 0.5f : (w - m_state.viewportWidthDip); }
+float ViewportController::MinScrollX(float z) const noexcept
+{
+    const float effW = std::max(1.0f, m_state.viewportWidthDip - m_leftInsetDip);
+    const float w = m_contentWidthPt * z;
+    return (w < effW) ? ((w - effW) * 0.5f - m_leftInsetDip) : -m_leftInsetDip;
+}
+float ViewportController::MaxScrollX(float z) const noexcept
+{
+    const float effW = std::max(1.0f, m_state.viewportWidthDip - m_leftInsetDip);
+    const float w = m_contentWidthPt * z;
+    return (w < effW) ? ((w - effW) * 0.5f - m_leftInsetDip) : (w - m_state.viewportWidthDip);
+}
 float ViewportController::MinScrollY(float z) const noexcept { float h = m_contentHeightPt * z; return h < m_state.viewportHeightDip ? (h - m_state.viewportHeightDip) * 0.5f : 0.0f; }
 float ViewportController::MaxScrollY(float z) const noexcept { float h = m_contentHeightPt * z; return h < m_state.viewportHeightDip ? (h - m_state.viewportHeightDip) * 0.5f : (h - m_state.viewportHeightDip); }
 float ViewportController::ClampScrollX(float x, float z) const noexcept { return std::clamp(x, MinScrollX(z), MaxScrollX(z)); }
@@ -369,7 +401,7 @@ void ViewportController::HandleValuesChanged(float3 pos, float scale)
     if (overScaled) m_scaleClampedThisGesture = true;
 
     m_state.zoom = clampedScale;
-    const bool fitsX = (m_contentWidthPt * clampedScale <= m_state.viewportWidthDip + 1.0f);
+    const bool fitsX = (m_contentWidthPt * clampedScale <= std::max(1.0f, m_state.viewportWidthDip - m_leftInsetDip) + 1.0f);
     if (fitsX || overScaled)
     {
         m_state.scrollX = ClampScrollX(pos.x, clampedScale);

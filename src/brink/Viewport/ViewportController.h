@@ -34,6 +34,7 @@ public:
 
     void SetContentSize(float contentWidthPt, float contentHeightPt);
     void SetViewportSize(float widthDip, float heightDip, float dpiScale);
+    void SetLeftInset(float leftInsetDip, bool animate = true);
     void SetDiscretePageMode(bool enabled, DiscreteStepCallback onStep = nullptr);
 
     void SetZoomAndScroll(float zoom, float scrollX, float scrollY, bool animate = false);
@@ -78,6 +79,7 @@ private:
     ChangedCallback m_onChanged;
     DiscreteStepCallback m_onDiscreteStep;
     ViewportState m_state{};
+    float m_leftInsetDip = 0.0f;
     float m_contentWidthPt = 0.0f, m_contentHeightPt = 0.0f;
     float m_pendingWheelTargetY = 0.0f;
     bool m_wheelAnimating = false;

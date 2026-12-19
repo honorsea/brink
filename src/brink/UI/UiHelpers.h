@@ -160,6 +160,7 @@ ctrl::Grid MakeSwatchGrid(const std::array<InkColor, N>& palette, const InkColor
                           double ringSize = 40.0, double dotSize = 30.0, double spacing = 6.0)
 {
     ctrl::Grid grid;
+    grid.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     grid.ColumnSpacing(spacing); grid.RowSpacing(spacing);
     const int rows = static_cast<int>((N + cols - 1) / cols);
     for (int c = 0; c < cols; ++c) { ctrl::ColumnDefinition cd; cd.Width({ 1, xaml::GridUnitType::Auto }); grid.ColumnDefinitions().Append(cd); }

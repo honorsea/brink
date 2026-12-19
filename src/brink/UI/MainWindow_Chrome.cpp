@@ -65,7 +65,7 @@ void MainWindow::SyncTabThemeAndColors()
     const auto plum = winrt::Windows::UI::ColorHelper::FromArgb(255, 0x5B, 0x35, 0x66);
     const auto teal = winrt::Windows::UI::ColorHelper::FromArgb(255, 0x26, 0x59, 0x5E);
     const auto surfCol = dark
-        ? winrt::Windows::UI::ColorHelper::FromArgb(255, 0x28, 0x28, 0x28)
+        ? winrt::Windows::UI::ColorHelper::FromArgb(255, 0x28, 0x28, 0x2A)
         : winrt::Windows::UI::ColorHelper::FromArgb(255, 0xF9, 0xF9, 0xF9);
     const auto selBgCol = colored ? ((m_barMode == BarMode::Markup) ? plum : teal) : surfCol;
     const auto selFgCol = (colored || dark)
@@ -162,7 +162,7 @@ void MainWindow::ApplyThemeAndChromeColors()
         else
         {
             const auto surfCol = dark
-                ? winrt::Windows::UI::ColorHelper::FromArgb(255, 0x2A, 0x2A, 0x2C)
+                ? winrt::Windows::UI::ColorHelper::FromArgb(255, 0x28, 0x28, 0x2A)
                 : winrt::Windows::UI::ColorHelper::FromArgb(255, 0xF9, 0xF9, 0xF9);
             TopToolbar().Background(media::SolidColorBrush(surfCol));
             CanvasWellGrid().Background(media::SolidColorBrush(dark

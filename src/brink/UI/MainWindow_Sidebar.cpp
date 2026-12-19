@@ -231,6 +231,8 @@ void MainWindow::EnsureSidebarLoaded()
         const double dx = e.GetCurrentPoint(RootGrid()).Position().X - m_sidebarResizeStartX;
         m_sidebarWidth = std::clamp(m_sidebarResizeStartW + dx, 240.0, 480.0);
         m_sidebarPanel.Width(m_sidebarWidth);
+        if (m_viewport) { m_viewport->SetLeftInset(static_cast<float>(m_sidebarWidth), false); RequestRender(); }
+        EmptyStatePanel().Margin({ m_sidebarWidth, 0, 0, 0 });
         e.Handled(true);
     });
     grip.PointerReleased([this, grip](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
@@ -252,8 +254,8 @@ void MainWindow::SetSidebarVisible(bool visible, ::brink::SidebarTab tab)
     m_sidebarOpen = visible;
     if (visible) { EnsureSidebarLoaded(); m_sidebarTab = tab; }
     SidebarHost().Visibility(visible ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
-    // Force synchronous Measure+Arrange+SwapChainPanel resize+RenderFrame in the SAME DWM frame so PDF never flashes left!
-    WorkspaceGrid().UpdateLayout();
+    EmptyStatePanel().Margin({ visible ? m_sidebarWidth : 0.0, 0, 0, 0 });
+    if (m_viewport) m_viewport->SetLeftInset(visible ? static_cast<float>(m_sidebarWidth) : 0.0f, true);
     if (visible)
     {
         UpdateSidebarTabVisuals();
