@@ -38,7 +38,7 @@ void MainWindow::OpenPageOrganizer()
         SetCols(barGrid, { { 0, xaml::GridUnitType::Auto }, { 1, xaml::GridUnitType::Star }, { 0, xaml::GridUnitType::Auto } });
 
         ctrl::StackPanel titleGrp; titleGrp.Orientation(ctrl::Orientation::Horizontal); titleGrp.Spacing(10); titleGrp.VerticalAlignment(xaml::VerticalAlignment::Center);
-        ctrl::TextBlock ttl; ttl.Text(L"Organize Pages"); ttl.FontSize(14); ttl.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
+        ctrl::TextBlock ttl; ttl.Text(T(Str::OrganizePagesTitle)); ttl.FontSize(14); ttl.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
         m_organizerStatusText = ctrl::TextBlock{}; m_organizerStatusText.FontSize(12); m_organizerStatusText.Opacity(0.65); m_organizerStatusText.VerticalAlignment(xaml::VerticalAlignment::Center);
         titleGrp.Children().Append(ttl); titleGrp.Children().Append(m_organizerStatusText);
 
@@ -54,27 +54,27 @@ void MainWindow::OpenPageOrganizer()
             DispatchPageOp({ ::brink::PageOpKind::Reorder, std::move(order), 0, {}, 0, 0, 0 });
         };
 
-        m_orgMoveLeftBtn  = MakeIconBtn(L"\xE72B", L"Move left", [moveSelected]() { moveSelected(-1); });
-        m_orgMoveRightBtn = MakeIconBtn(L"\xE72A", L"Move right", [moveSelected]() { moveSelected(1); });
-        m_orgRotCcwBtn    = MakeIconBtn(L"\xE7A7", L"Rotate left 90°", [this]() { DispatchPageOp({ ::brink::PageOpKind::Rotate, GetSelectedOrganizerPages(), 270, {}, 0, 0, 0 }); });
-        m_orgRotCwBtn     = MakeIconBtn(L"\xE7AD", L"Rotate right 90°", [this]() { DispatchPageOp({ ::brink::PageOpKind::Rotate, GetSelectedOrganizerPages(), 90, {}, 0, 0, 0 }); });
-        m_orgDuplicateBtn = MakeIconBtn(L"\xE8C8", L"Duplicate selected", [this]() { DispatchPageOp({ ::brink::PageOpKind::Duplicate, GetSelectedOrganizerPages(), 0, {}, 0, 0, 0 }); });
-        m_orgDeleteBtn    = MakeIconBtn(L"\xE74D", L"Delete selected", [this]() { DispatchPageOp({ ::brink::PageOpKind::Delete, GetSelectedOrganizerPages(), 0, {}, 0, 0, 0 }); });
-        auto blankBtn     = MakeLabeledBtn(L"\xE710", L"Blank", [this]() {
+        m_orgMoveLeftBtn  = MakeIconBtn(L"\xE72B", T(Str::MoveLeftTip), [moveSelected]() { moveSelected(-1); });
+        m_orgMoveRightBtn = MakeIconBtn(L"\xE72A", T(Str::MoveRightTip), [moveSelected]() { moveSelected(1); });
+        m_orgRotCcwBtn    = MakeIconBtn(L"\xE7A7", T(Str::RotateLeft90Tip), [this]() { DispatchPageOp({ ::brink::PageOpKind::Rotate, GetSelectedOrganizerPages(), 270, {}, 0, 0, 0 }); });
+        m_orgRotCwBtn     = MakeIconBtn(L"\xE7AD", T(Str::RotateRight90Tip), [this]() { DispatchPageOp({ ::brink::PageOpKind::Rotate, GetSelectedOrganizerPages(), 90, {}, 0, 0, 0 }); });
+        m_orgDuplicateBtn = MakeIconBtn(L"\xE8C8", T(Str::DuplicateSelectedTip), [this]() { DispatchPageOp({ ::brink::PageOpKind::Duplicate, GetSelectedOrganizerPages(), 0, {}, 0, 0, 0 }); });
+        m_orgDeleteBtn    = MakeIconBtn(L"\xE74D", T(Str::DeleteSelectedTip), [this]() { DispatchPageOp({ ::brink::PageOpKind::Delete, GetSelectedOrganizerPages(), 0, {}, 0, 0, 0 }); });
+        auto blankBtn     = MakeLabeledBtn(L"\xE710", T(Str::BlankPage), [this]() {
             auto sel = GetSelectedOrganizerPages();
             auto ses = ActiveSession();
             const uint32_t at = sel.empty() ? (ses ? ses->metadata.pageCount : 0u) : (sel.back() + 1);
             DispatchPageOp({ ::brink::PageOpKind::InsertBlank, {}, 0, {}, at, 595.28f, 841.89f });
         });
-        auto mergeBtn     = MakeLabeledBtn(L"\xE8B7", L"Merge…", [this]() { PickMergePdfAsync(); });
-        m_orgExtractBtn   = MakeLabeledBtn(L"\xE8A7", L"Extract…", [this]() { if (auto sel = GetSelectedOrganizerPages(); !sel.empty()) PickExtractPdfAsync(std::move(sel)); });
+        auto mergeBtn     = MakeLabeledBtn(L"\xE8B7", T(Str::MergeEllipsis), [this]() { PickMergePdfAsync(); });
+        m_orgExtractBtn   = MakeLabeledBtn(L"\xE8A7", T(Str::ExtractEllipsis), [this]() { if (auto sel = GetSelectedOrganizerPages(); !sel.empty()) PickExtractPdfAsync(std::move(sel)); });
 
         for (auto const& b : { m_orgMoveLeftBtn, m_orgMoveRightBtn, m_orgRotCcwBtn, m_orgRotCwBtn, m_orgDuplicateBtn, m_orgDeleteBtn, blankBtn, mergeBtn, m_orgExtractBtn })
             actions.Children().Append(b);
 
         ctrl::StackPanel rightGrp; rightGrp.Orientation(ctrl::Orientation::Horizontal); rightGrp.Spacing(6);
-        auto selAll = MakeLabeledBtn(L"\xE8B3", L"Select all", [this]() { if (m_organizerGrid) m_organizerGrid.SelectAll(); });
-        ctrl::Button doneBtn; doneBtn.Content(winrt::box_value(L"Done")); doneBtn.Height(30); doneBtn.Padding({ 16, 0, 16, 0 });
+        auto selAll = MakeLabeledBtn(L"\xE8B3", T(Str::SelectAll), [this]() { if (m_organizerGrid) m_organizerGrid.SelectAll(); });
+        ctrl::Button doneBtn; doneBtn.Content(winrt::box_value(T(Str::Done))); doneBtn.Height(30); doneBtn.Padding({ 16, 0, 16, 0 });
         if (auto st = xaml::Application::Current().Resources().TryLookup(winrt::box_value(L"AccentButtonStyle")).try_as<xaml::Style>()) doneBtn.Style(st);
         doneBtn.Click([this](auto const&, auto const&) { ClosePageOrganizer(); });
         rightGrp.Children().Append(selAll); rightGrp.Children().Append(doneBtn);
@@ -120,7 +120,7 @@ void MainWindow::OpenPageOrganizer()
                         if (auto it = m_thumbSources.find(p); it != m_thumbSources.end()) img.Source(it->second);
                         else { img.Source(nullptr); RequestOrganizerThumbnail(p); }
                     }
-                if (auto tb = sp.Children().GetAt(1).try_as<ctrl::TextBlock>()) tb.Text(L"Page " + std::to_wstring(p + 1));
+                if (auto tb = sp.Children().GetAt(1).try_as<ctrl::TextBlock>()) tb.Text(std::wstring(T(Str::PagePrefix)) + std::to_wstring(p + 1));
                 if (auto row = sp.Children().GetAt(2).try_as<ctrl::StackPanel>())
                 {
                     for (uint32_t i = 0; i < row.Children().Size(); ++i)
@@ -300,8 +300,8 @@ void MainWindow::UpdateOrganizerActionButtons()
     const bool hasSel = !sel.empty();
     if (m_organizerStatusText)
     {
-        std::wstring st = std::to_wstring(total) + (total == 1 ? L" page" : L" pages");
-        if (hasSel) st += L" • " + std::to_wstring(sel.size()) + L" selected";
+        std::wstring st = std::to_wstring(total) + (total == 1 ? T(Str::PageSingularSuffix) : T(Str::PagesPluralSuffix));
+        if (hasSel) st += L" \u2022 " + std::to_wstring(sel.size()) + T(Str::SelectedSuffix);
         m_organizerStatusText.Text(st);
     }
     if (m_orgMoveLeftBtn)  m_orgMoveLeftBtn.IsEnabled(hasSel && sel.front() > 0);

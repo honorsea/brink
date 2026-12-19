@@ -174,6 +174,79 @@ enum class Str : uint16_t
     OpenAnotherPdf,
     SyncScrollTip,
 
+    // Organize Pages
+    OrganizePagesTitle,
+    MoveLeftTip,
+    MoveRightTip,
+    RotateLeft90Tip,
+    RotateRight90Tip,
+    DuplicateSelectedTip,
+    DeleteSelectedTip,
+    BlankPage,
+    MergeEllipsis,
+    ExtractEllipsis,
+    SelectAll,
+
+    // OCR overlay
+    RecognizingPagePrefix,
+    OcrNoLangPack,
+    OcrFailed,
+    OcrRenderFailed,
+    OcrNoTextFound,
+    OcrLinesDetectedSuffix,
+    OcrLinesSelectedSuffix,
+    OcrClickToSelect,
+    CopyAllText,
+    CopySelected,
+    OcrCopiedAll,
+    OcrCopiedSelected,
+    OcrSelectFirst,
+    CloseOcrTip,
+
+    // Search & Notes & Tabs
+    ClearSearchTip,
+    PreviousMatchTip,
+    NextMatchTip,
+    MatchesScanningSuffix,
+    NoMatches,
+    PagePrefix,
+    PageSingularSuffix,
+    PagesPluralSuffix,
+    SelectedSuffix,
+    DeleteTip,
+    EmptyTab,
+    PdfDocument,
+    JustNow,
+    MinAgoSuffix,
+    HourAgoSuffix,
+    DayAgoSuffix,
+    MonthAgoSuffix,
+
+    // Read Aloud extra
+    LoadingPage,
+    Finished,
+    Speed,
+
+    // Sticky Note extra
+    SaveNoteTip,
+
+    // Document Info & Signed PDF dialogs
+    SignedPdfTitle,
+    SignedPdfMessage,
+    SaveACopy,
+    PropFile,
+    PropPath,
+    PropPages,
+    PropSize,
+    PropPageSize,
+    PropFormat,
+    PropTitle,
+    PropAuthor,
+    PropCreator,
+    PropProducer,
+    PropSignatures,
+    DigitallySigned,
+
     Count
 };
 
@@ -235,7 +308,7 @@ private:
         L"Two-page view",
         L"Show cover page separately",
         L"Split screen",
-        L"Full screen (F11)",
+        L"Full screen",
 
         // Options menu
         L"Theme",
@@ -368,7 +441,80 @@ private:
         // Split screen
         L"Split view",
         L"Open another PDF\u2026",
-        L"Sync scroll with primary pane"
+        L"Sync scroll with primary pane",
+
+        // Organize Pages
+        L"Organize Pages",
+        L"Move left",
+        L"Move right",
+        L"Rotate left 90\u00B0",
+        L"Rotate right 90\u00B0",
+        L"Duplicate selected",
+        L"Delete selected",
+        L"Blank",
+        L"Merge\u2026",
+        L"Extract\u2026",
+        L"Select all",
+
+        // OCR overlay
+        L"Recognizing text on page ",
+        L"No Windows OCR language pack installed.",
+        L"Windows OCR failed on this page.",
+        L"Could not render page for OCR.",
+        L"No text found on this page",
+        L" lines detected - click lines to select",
+        L" line(s) selected",
+        L"Click lines to select or Copy all",
+        L"Copy all text",
+        L"Copy selected",
+        L"Copied all text to clipboard!",
+        L"Copied selected text!",
+        L"Select one or more lines first",
+        L"Close OCR (Esc)",
+
+        // Search & Notes & Tabs
+        L"Clear search",
+        L"Previous match",
+        L"Next match",
+        L" matches (scanning\u2026)",
+        L"No matches",
+        L"Page ",
+        L" page",
+        L" pages",
+        L" selected",
+        L"Delete",
+        L"Empty tab",
+        L"PDF Document",
+        L"Just now",
+        L"m ago",
+        L"h ago",
+        L"d ago",
+        L"mo ago",
+
+        // Read Aloud extra
+        L"Loading page\u2026",
+        L"Finished",
+        L"Speed",
+
+        // Sticky Note extra
+        L"Save note",
+
+        // Document Info & Signed PDF dialogs
+        L"Signed PDF",
+        L"Saving directly over this PDF may invalidate its digital signature. Save a copy instead?",
+        L"Save a copy",
+        L"File",
+        L"Path",
+        L"Pages",
+        L"Size",
+        L"Page size",
+        L"Format",
+        L"Title",
+        L"Author",
+        L"Creator",
+        L"Producer",
+        L"Signatures",
+        L"Digitally signed"
     }};
 
     static constexpr std::array<const wchar_t*, static_cast<size_t>(Str::Count)> kTr = {{
@@ -400,7 +546,7 @@ private:
         L"\u0130ki sayfa g\u00F6r\u00FCn\u00FCm\u00FC",
         L"Kapak sayfas\u0131n\u0131 ayr\u0131 g\u00F6ster",
         L"B\u00F6l\u00FCnm\u00FC\u015F ekran",
-        L"Tam ekran (F11)",
+        L"Tam ekran",
 
         // Options menu
         L"Tema",
@@ -533,7 +679,80 @@ private:
         // Split screen
         L"B\u00F6l\u00FCnm\u00FC\u015F g\u00F6r\u00FCn\u00FCm",
         L"Ba\u015Fka bir PDF a\u00E7\u2026",
-        L"Kayd\u0131rmay\u0131 ana b\u00F6lmeyle e\u015Fitle"
+        L"Kayd\u0131rmay\u0131 ana b\u00F6lmeyle e\u015Fitle",
+
+        // Organize Pages
+        L"Sayfalar\u0131 D\u00FCzenle",
+        L"Sola ta\u015F\u0131",
+        L"Sa\u011Fa ta\u015F\u0131",
+        L"Sola 90\u00B0 d\u00F6nd\u00FCr",
+        L"Sa\u011Fa 90\u00B0 d\u00F6nd\u00FCr",
+        L"Se\u00E7ilenleri \u00E7o\u011Falt",
+        L"Se\u00E7ilenleri sil",
+        L"Bo\u015F sayfa",
+        L"Birle\u015Ftir\u2026",
+        L"Ay\u0131kla\u2026",
+        L"T\u00FCm\u00FCn\u00FC se\u00E7",
+
+        // OCR overlay
+        L"Sayfa metni tan\u0131n\u0131yor: ",
+        L"Windows OCR dil paketi y\u00FCkl\u00FC de\u011Fil.",
+        L"Bu sayfada Windows OCR ba\u015Far\u0131s\u0131z oldu.",
+        L"OCR i\u00E7in sayfa olu\u015Fturulamad\u0131.",
+        L"Bu sayfada metin bulunamad\u0131",
+        L" sat\u0131r alg\u0131land\u0131 - se\u00E7mek i\u00E7in sat\u0131rlara t\u0131klay\u0131n",
+        L" sat\u0131r se\u00E7ildi",
+        L"Se\u00E7mek i\u00E7in sat\u0131rlara t\u0131klay\u0131n veya t\u00FCm\u00FCn\u00FC kopyalay\u0131n",
+        L"T\u00FCm metni kopyala",
+        L"Se\u00E7ileni kopyala",
+        L"T\u00FCm metin panoya kopyaland\u0131!",
+        L"Se\u00E7ilen metin kopyaland\u0131!",
+        L"\u00D6nce bir veya daha fazla sat\u0131r se\u00E7in",
+        L"OCR'yi kapat (Esc)",
+
+        // Search & Notes & Tabs
+        L"Aramay\u0131 temizle",
+        L"\u00D6nceki e\u015Fle\u015Fme",
+        L"Sonraki e\u015Fle\u015Fme",
+        L" e\u015Fle\u015Fme (taran\u0131yor\u2026)",
+        L"E\u015Fle\u015Fme yok",
+        L"Sayfa ",
+        L" sayfa",
+        L" sayfa",
+        L" se\u00E7ili",
+        L"Sil",
+        L"Bo\u015F sekme",
+        L"PDF Belgesi",
+        L"\u015Eimdi",
+        L" dk \u00F6nce",
+        L" sa \u00F6nce",
+        L" g\u00FCn \u00F6nce",
+        L" ay \u00F6nce",
+
+        // Read Aloud extra
+        L"Sayfa y\u00FCkleniyor\u2026",
+        L"Tamamland\u0131",
+        L"H\u0131z",
+
+        // Sticky Note extra
+        L"Notu kaydet",
+
+        // Document Info & Signed PDF dialogs
+        L"\u0130mzal\u0131 PDF",
+        L"Bu PDF'nin do\u011Frudan \u00FCzerine kaydetmek dijital imzas\u0131n\u0131 ge\u00E7ersiz k\u0131labilir. Bunun yerine bir kopya kaydedilsin mi?",
+        L"Kopya kaydet",
+        L"Dosya",
+        L"Konum",
+        L"Sayfa say\u0131s\u0131",
+        L"Boyut",
+        L"Sayfa boyutu",
+        L"Bi\u00E7im",
+        L"Ba\u015Fl\u0131k",
+        L"Yazar",
+        L"Olu\u015Fturan",
+        L"\u00DCretici",
+        L"\u0130mzalar",
+        L"Dijital imzal\u0131"
     }};
 };
 

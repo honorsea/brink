@@ -23,11 +23,11 @@ void MainWindow::StartReadAloud(uint32_t startPage, uint32_t startCharIdx)
     m_readAloudPlaying = true;
     m_readAloudSentences.clear();
     ReadAloudPlayIcon().Glyph(L"\xE769");
-    ReadAloudPlayText().Text(L"Pause");
+    ReadAloudPlayText().Text(T(Str::Pause));
 
     if (!s->textPages.contains(startPage))
     {
-        ReadAloudStatusText().Text(L"Loading page…");
+        ReadAloudStatusText().Text(T(Str::LoadingPage));
         RequestVisiblePageText(startPage);
         return;
     }
@@ -107,7 +107,7 @@ void MainWindow::SpeakCurrentReadAloudSentence()
     }
     m_readAloudSentenceIdx = std::min(m_readAloudSentenceIdx, m_readAloudSentences.size() - 1);
     const auto& sent = m_readAloudSentences[m_readAloudSentenceIdx];
-    ReadAloudStatusText().Text(L"Page " + std::to_wstring(m_readAloudPage + 1) + L" • " +
+    ReadAloudStatusText().Text(std::wstring(T(Str::PagePrefix)) + std::to_wstring(m_readAloudPage + 1) + L" \u2022 " +
         std::to_wstring(m_readAloudSentenceIdx + 1) + L"/" + std::to_wstring(m_readAloudSentences.size()));
     m_renderer->SetReadAloudHighlight(sent.pageIndex, sent.quads);
     RequestRender();
@@ -159,8 +159,8 @@ void MainWindow::AdvanceReadAloudSentence(int delta)
         if (m_readAloudPage + 1 < s->metadata.pageCount)
         { JumpToPage(m_readAloudPage + 1, false, true); StartReadAloud(m_readAloudPage + 1, 0); return; }
         StopReadAloudSpeech();
-        ReadAloudPlayIcon().Glyph(L"\xE768"); ReadAloudPlayText().Text(L"Play");
-        ReadAloudStatusText().Text(L"Finished");
+        ReadAloudPlayIcon().Glyph(L"\xE768"); ReadAloudPlayText().Text(T(Str::Play));
+        ReadAloudStatusText().Text(T(Str::Finished));
     }
     else
     {
@@ -175,12 +175,12 @@ void MainWindow::OnReadAloudPlayPauseClicked(winrt::Windows::Foundation::IInspec
     {
         m_readAloudPlaying = false;
         if (m_mediaPlayer) { try { m_mediaPlayer.Pause(); } catch (...) {} }
-        ReadAloudPlayIcon().Glyph(L"\xE768"); ReadAloudPlayText().Text(L"Play");
+        ReadAloudPlayIcon().Glyph(L"\xE768"); ReadAloudPlayText().Text(T(Str::Play));
     }
     else
     {
         m_readAloudPlaying = true;
-        ReadAloudPlayIcon().Glyph(L"\xE769"); ReadAloudPlayText().Text(L"Pause");
+        ReadAloudPlayIcon().Glyph(L"\xE769"); ReadAloudPlayText().Text(T(Str::Pause));
         if (m_mediaPlayer && m_mediaPlayer.Source()) { try { m_mediaPlayer.Play(); } catch (...) {} }
         else SpeakCurrentReadAloudSentence();
     }
@@ -194,7 +194,7 @@ void MainWindow::OnOpenVoiceOptionsClicked(winrt::Windows::Foundation::IInspecta
     if (m_activeToolFlyout) { try { m_activeToolFlyout.Hide(); } catch (...) {} }
     ctrl::StackPanel sp; sp.Spacing(10); sp.MinWidth(232);
 
-    ctrl::TextBlock vLbl; vLbl.Text(L"Voice"); vLbl.FontSize(12); vLbl.Opacity(0.85);
+    ctrl::TextBlock vLbl; vLbl.Text(T(Str::Voice)); vLbl.FontSize(12); vLbl.Opacity(0.85);
     ctrl::ComboBox cb; cb.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     auto voices = winrt::Windows::Media::SpeechSynthesis::SpeechSynthesizer::AllVoices();
     int sel = 0;
@@ -216,7 +216,7 @@ void MainWindow::OnOpenVoiceOptionsClicked(winrt::Windows::Foundation::IInspecta
 
     ctrl::Grid rateRow;
     SetCols(rateRow, { { 1, xaml::GridUnitType::Star }, { 0, xaml::GridUnitType::Auto } });
-    ctrl::TextBlock sLbl; sLbl.Text(L"Speed"); sLbl.FontSize(12); sLbl.Opacity(0.85);
+    ctrl::TextBlock sLbl; sLbl.Text(T(Str::Speed)); sLbl.FontSize(12); sLbl.Opacity(0.85);
     ctrl::TextBlock sVal; wchar_t rbuf[16]{}; std::swprintf(rbuf, std::size(rbuf), L"%.1fx", m_readAloudRate);
     sVal.Text(rbuf); sVal.FontSize(12); sVal.Opacity(0.7);
     ctrl::Grid::SetColumn(sLbl, 0); ctrl::Grid::SetColumn(sVal, 1);

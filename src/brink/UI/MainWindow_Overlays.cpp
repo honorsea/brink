@@ -182,7 +182,7 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
     const bool isLightText = (m_ftTextColor.r > 0.8f && m_ftTextColor.g > 0.8f && m_ftTextColor.b > 0.8f);
     tb.RequestedTheme(isLightText ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light);
     tb.AcceptsReturn(true); tb.TextWrapping(xaml::TextWrapping::Wrap);
-    tb.Margin({ 0, 0, 8, 0 });
+    tb.Padding({ 3, 2, 3, 2 });
     tb.PlaceholderText(T(Str::TypeTextPlaceholder));
     tb.Text(initText);
     {
@@ -204,9 +204,10 @@ void MainWindow::OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, ui
         tb.SelectionStart(static_cast<int32_t>(tb.Text().size()));
     });
 
-    // Right-edge width resize handle (adjustable after placement!)
+    // Right-edge width resize handle (positioned outside text area so wrap width matches rendered PDF 1:1!)
     ctrl::Border resizeGrip;
     resizeGrip.Width(10);
+    resizeGrip.Margin({ 0, 0, -5, 0 });
     resizeGrip.HorizontalAlignment(xaml::HorizontalAlignment::Right);
     resizeGrip.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     resizeGrip.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
@@ -262,13 +263,11 @@ void MainWindow::CommitFreeTextEditor(bool saveChanges)
 {
     if (!m_editingFreeText) return;
     const std::string text = m_ftTextBox ? ::brink::WideToUtf8(m_ftTextBox.Text().c_str()) : "";
-    // Capture actual auto-grown wrapped height & width BEFORE removing from visual tree so long text is NEVER clipped!
+    // Capture actual auto-grown wrapped height BEFORE removing from visual tree (preserve user's exact m_ftRect width!)
     if (m_ftContainer && m_viewport)
     {
         const float z = std::max(0.05f, m_viewport->State().zoom);
         const double actH = m_ftContainer.ActualHeight();
-        const double actW = m_ftContainer.ActualWidth();
-        if (actW > 20.0) m_ftRect.x1 = m_ftRect.x0 + std::max(60.0f, static_cast<float>(actW / z));
         if (actH > 12.0) m_ftRect.y1 = m_ftRect.y0 + std::max(24.0f, static_cast<float>(actH / z) + 6.0f);
     }
     if (m_ftContainer) { uint32_t i = 0; if (InlineOverlayCanvas().Children().IndexOf(m_ftContainer, i)) InlineOverlayCanvas().Children().RemoveAt(i); }
@@ -318,19 +317,19 @@ void MainWindow::OpenStickyNotePopup(uint32_t pageIndex, float xPt, float yPt, u
     ctrl::StackPanel sp; sp.Spacing(8);
     ctrl::Grid hdr;
     SetCols(hdr, { { 1, xaml::GridUnitType::Star }, { 0, xaml::GridUnitType::Auto }, { 0, xaml::GridUnitType::Auto } });
-    ctrl::TextBlock ttl; ttl.Text(L"Note"); ttl.FontSize(12); ttl.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold()); ttl.VerticalAlignment(xaml::VerticalAlignment::Center);
-    auto del = MakeIconBtn(L"\xE74D", L"Delete note", [this]() {
+    ctrl::TextBlock ttl; ttl.Text(T(Str::StickyNoteTitle)); ttl.FontSize(12); ttl.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold()); ttl.VerticalAlignment(xaml::VerticalAlignment::Center);
+    auto del = MakeIconBtn(L"\xE74D", T(Str::DeleteNote), [this]() {
         const uint64_t id = m_noteExistingId;
         CloseStickyNotePopup(false);
         if (id != 0) if (auto ses = ActiveSession(); ses && ses->annotations && ses->annotations->RemoveStickyNote(id))
         { UpdateTabHeader(ses); RefreshToolbarUi(); RequestRender(); }
     }, 26, 26);
-    auto done = MakeIconBtn(L"\xE73E", L"Save note", [this]() { CloseStickyNotePopup(true); }, 26, 26);
+    auto done = MakeIconBtn(L"\xE73E", T(Str::SaveNoteTip), [this]() { CloseStickyNotePopup(true); }, 26, 26);
     ctrl::Grid::SetColumn(ttl, 0); ctrl::Grid::SetColumn(del, 1); ctrl::Grid::SetColumn(done, 2);
     hdr.Children().Append(ttl); hdr.Children().Append(del); hdr.Children().Append(done);
 
     ctrl::TextBox tb; tb.AcceptsReturn(true); tb.TextWrapping(xaml::TextWrapping::Wrap);
-    tb.MinHeight(72); tb.MaxHeight(160); tb.FontSize(12); tb.PlaceholderText(L"Add a comment…"); tb.Text(initText);
+    tb.MinHeight(72); tb.MaxHeight(160); tb.FontSize(12); tb.PlaceholderText(T(Str::TypeNotePlaceholder)); tb.Text(initText);
     tb.KeyDown([this](auto const&, xaml::Input::KeyRoutedEventArgs const& e) {
         if (e.Key() == winrt::Windows::System::VirtualKey::Escape) { CloseStickyNotePopup(false); e.Handled(true); }
     });
@@ -609,7 +608,7 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::RunOcrOnCurrentPageAsync()
     pill.Margin({ 0, 16, 0, 0 }); pill.Background(media::SolidColorBrush(barBg));
     pill.BorderBrush(media::SolidColorBrush(barBorder)); pill.BorderThickness({ 1, 1, 1, 1 });
     pill.Shadow(media::ThemeShadow{}); pill.Translation({ 0, 0, 24 });
-    ctrl::TextBlock busyTxt; busyTxt.Text(L"Recognizing text on page " + std::to_wstring(curPage + 1) + L"…"); busyTxt.FontSize(12.5);
+    ctrl::TextBlock busyTxt; busyTxt.Text(std::wstring(T(Str::RecognizingPagePrefix)) + std::to_wstring(curPage + 1) + L"\u2026"); busyTxt.FontSize(12.5);
     pill.Child(busyTxt);
     ApplyThemeToElement(pill);
     busyRoot.Children().Append(pill);
@@ -634,7 +633,7 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::RunOcrOnCurrentPageAsync()
         try
         {
             auto engine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages();
-            if (!engine) errMsg = L"No Windows OCR language pack installed.";
+            if (!engine) errMsg = T(Str::OcrNoLangPack);
             else
             {
                 winrt::Windows::Graphics::Imaging::SoftwareBitmap sb(
@@ -677,9 +676,9 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::RunOcrOnCurrentPageAsync()
                 }
             }
         }
-        catch (...) { errMsg = L"Windows OCR failed on this page."; }
+        catch (...) { errMsg = T(Str::OcrFailed); }
     }
-    else errMsg = L"Could not render page for OCR.";
+    else errMsg = T(Str::OcrRenderFailed);
 
     co_await uiThread;
     if (m_isClosed || !m_ocrActive) co_return;
@@ -705,8 +704,8 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::RunOcrOnCurrentPageAsync()
     auto statusTxt = ctrl::TextBlock{};
     statusTxt.FontSize(12); statusTxt.VerticalAlignment(xaml::VerticalAlignment::Center); statusTxt.Opacity(0.8);
     if (!errMsg.empty()) statusTxt.Text(errMsg);
-    else if (lines.empty()) statusTxt.Text(L"No text found on this page");
-    else statusTxt.Text(std::to_wstring(lines.size()) + L" lines detected - click lines to select");
+    else if (lines.empty()) statusTxt.Text(T(Str::OcrNoTextFound));
+    else statusTxt.Text(std::to_wstring(lines.size()) + T(Str::OcrLinesDetectedSuffix));
 
     if (hasRect)
     {
@@ -727,7 +726,7 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::RunOcrOnCurrentPageAsync()
                 (*selected)[i] = !(*selected)[i];
                 b.Background(media::SolidColorBrush((*selected)[i] ? selFill : normFill));
                 size_t cnt = 0; for (bool v : *selected) if (v) ++cnt;
-                statusTxt.Text(cnt > 0 ? (std::to_wstring(cnt) + L" line(s) selected") : L"Click lines to select or Copy all");
+                statusTxt.Text(cnt > 0 ? (std::to_wstring(cnt) + T(Str::OcrLinesSelectedSuffix)) : T(Str::OcrClickToSelect));
                 e.Handled(true);
             });
             lineBorders->push_back(b);
@@ -755,24 +754,24 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::RunOcrOnCurrentPageAsync()
 
     if (!lines.empty())
     {
-        auto copyAllBtn = MakeLabeledBtn(L"\xE8C8", L"Copy all text", [copyStr, fullText, statusTxt]() {
-            copyStr(fullText); statusTxt.Text(L"Copied all text to clipboard!");
+        auto copyAllBtn = MakeLabeledBtn(L"\xE8C8", T(Str::CopyAllText), [copyStr, fullText, statusTxt]() {
+            copyStr(fullText); statusTxt.Text(T(Str::OcrCopiedAll));
         });
-        auto copySelBtn = MakeLabeledBtn(L"\xE8D2", L"Copy selected", [copyStr, selected, allLines, statusTxt]() {
+        auto copySelBtn = MakeLabeledBtn(L"\xE8D2", T(Str::CopySelected), [copyStr, selected, allLines, statusTxt]() {
             std::wstring out;
             for (size_t i = 0; i < selected->size(); ++i)
                 if ((*selected)[i]) { if (!out.empty()) out += L"\r\n"; out += (*allLines)[i]; }
-            if (!out.empty()) { copyStr(out); statusTxt.Text(L"Copied selected text!"); }
-            else statusTxt.Text(L"Select one or more lines first");
+            if (!out.empty()) { copyStr(out); statusTxt.Text(T(Str::OcrCopiedSelected)); }
+            else statusTxt.Text(T(Str::OcrSelectFirst));
         });
-        auto selAllBtn = MakeLabeledBtn(L"\xE8B3", L"Select all", [selected, lineBorders, selFill, statusTxt]() {
+        auto selAllBtn = MakeLabeledBtn(L"\xE8B3", T(Str::SelectAll), [selected, lineBorders, selFill, statusTxt]() {
             for (size_t i = 0; i < selected->size(); ++i) { (*selected)[i] = true; (*lineBorders)[i].Background(media::SolidColorBrush(selFill)); }
-            statusTxt.Text(std::to_wstring(selected->size()) + L" lines selected");
+            statusTxt.Text(std::to_wstring(selected->size()) + T(Str::OcrLinesSelectedSuffix));
         });
         bar.Children().Append(copyAllBtn); bar.Children().Append(copySelBtn); bar.Children().Append(selAllBtn);
     }
     bar.Children().Append(statusTxt);
-    bar.Children().Append(MakeIconBtn(L"\xE711", L"Close OCR (Esc)", [this]() { CloseOcrOverlay(); }, 28, 28));
+    bar.Children().Append(MakeIconBtn(L"\xE711", T(Str::CloseOcrTip), [this]() { CloseOcrOverlay(); }, 28, 28));
     barCard.Child(bar);
     root.Children().Append(barCard);
 

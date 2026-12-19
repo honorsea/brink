@@ -162,15 +162,15 @@ void MainWindow::EnsureSidebarLoaded()
 
     ctrl::Grid sRow; sRow.ColumnSpacing(4);
     SetCols(sRow, { { 1, xaml::GridUnitType::Star }, { 0, xaml::GridUnitType::Auto }, { 0, xaml::GridUnitType::Auto } });
-    m_searchInputBox = ctrl::TextBox{}; m_searchInputBox.PlaceholderText(L"Search document…"); m_searchInputBox.FontSize(12);
+    m_searchInputBox = ctrl::TextBox{}; m_searchInputBox.PlaceholderText(T(Str::SearchPlaceholder)); m_searchInputBox.FontSize(12);
     m_searchInputBox.KeyDown([this](auto const&, xaml::Input::KeyRoutedEventArgs const& e) {
         if (e.Key() == winrt::Windows::System::VirtualKey::Enter) { TriggerSearchFromInput(); e.Handled(true); }
     });
     m_searchCaseToggle = ctrl::Primitives::ToggleButton{}; m_searchCaseToggle.Content(winrt::box_value(L"Aa"));
     m_searchCaseToggle.Width(32); m_searchCaseToggle.Height(30); m_searchCaseToggle.Padding({ 0, 0, 0, 0 }); m_searchCaseToggle.FontSize(12);
-    ctrl::ToolTipService::SetToolTip(m_searchCaseToggle, winrt::box_value(L"Match case"));
+    ctrl::ToolTipService::SetToolTip(m_searchCaseToggle, winrt::box_value(T(Str::MatchCase)));
     m_searchCaseToggle.Click([this](auto const&, auto const&) { TriggerSearchFromInput(); });
-    auto clearBtn = MakeIconBtn(L"\xE711", L"Clear search", [this]() {
+    auto clearBtn = MakeIconBtn(L"\xE711", T(Str::ClearSearchTip), [this]() {
         m_searchInputBox.Text(L""); TriggerSearchFromInput();
     }, 28, 30);
     ctrl::Grid::SetColumn(m_searchInputBox, 0); ctrl::Grid::SetColumn(m_searchCaseToggle, 1); ctrl::Grid::SetColumn(clearBtn, 2);
@@ -179,8 +179,8 @@ void MainWindow::EnsureSidebarLoaded()
     ctrl::Grid metaRow;
     SetCols(metaRow, { { 1, xaml::GridUnitType::Star }, { 0, xaml::GridUnitType::Auto }, { 0, xaml::GridUnitType::Auto } });
     m_searchStatusText = ctrl::TextBlock{}; m_searchStatusText.FontSize(11); m_searchStatusText.Opacity(0.65); m_searchStatusText.VerticalAlignment(xaml::VerticalAlignment::Center);
-    auto prevM = MakeIconBtn(L"\xE70E", L"Previous match", [this]() { if (auto s = ActiveSession(); s && !s->searchMatches.empty()) JumpToSearchMatch((s->activeSearchIndex <= 0) ? static_cast<int32_t>(s->searchMatches.size() - 1) : (s->activeSearchIndex - 1)); }, 26, 26);
-    auto nextM = MakeIconBtn(L"\xE70D", L"Next match", [this]() { if (auto s = ActiveSession(); s && !s->searchMatches.empty()) JumpToSearchMatch((s->activeSearchIndex + 1) % static_cast<int32_t>(s->searchMatches.size())); }, 26, 26);
+    auto prevM = MakeIconBtn(L"\xE70E", T(Str::PreviousMatchTip), [this]() { if (auto s = ActiveSession(); s && !s->searchMatches.empty()) JumpToSearchMatch((s->activeSearchIndex <= 0) ? static_cast<int32_t>(s->searchMatches.size() - 1) : (s->activeSearchIndex - 1)); }, 26, 26);
+    auto nextM = MakeIconBtn(L"\xE70D", T(Str::NextMatchTip), [this]() { if (auto s = ActiveSession(); s && !s->searchMatches.empty()) JumpToSearchMatch((s->activeSearchIndex + 1) % static_cast<int32_t>(s->searchMatches.size())); }, 26, 26);
     ctrl::Grid::SetColumn(m_searchStatusText, 0); ctrl::Grid::SetColumn(prevM, 1); ctrl::Grid::SetColumn(nextM, 2);
     metaRow.Children().Append(m_searchStatusText); metaRow.Children().Append(prevM); metaRow.Children().Append(nextM);
 
@@ -400,9 +400,9 @@ void MainWindow::RefreshSearchResultsUi()
     if (!s || !s->isOpen || s->searchQuery.empty()) { m_searchResultsList.Items().Clear(); m_searchStatusText.Text(L""); return; }
 
     const size_t total = s->searchMatches.size();
-    if (s->searchInProgress) m_searchStatusText.Text(std::to_wstring(total) + L" matches (scanning…)");
-    else if (total == 0) m_searchStatusText.Text(L"No matches");
-    else m_searchStatusText.Text(std::to_wstring(std::max(0, s->activeSearchIndex) + 1) + L" of " + std::to_wstring(total));
+    if (s->searchInProgress) m_searchStatusText.Text(std::to_wstring(total) + T(Str::MatchesScanningSuffix));
+    else if (total == 0) m_searchStatusText.Text(T(Str::NoMatches));
+    else m_searchStatusText.Text(std::to_wstring(std::max(0, s->activeSearchIndex) + 1) + L" " + T(Str::OfTotalFormat) + std::to_wstring(total));
 
     // Append only newly discovered results incrementally (zero flicker during streaming search!)
     const uint32_t existing = m_searchResultsList.Items().Size();
@@ -412,7 +412,7 @@ void MainWindow::RefreshSearchResultsUi()
     {
         const auto& m = s->searchMatches[i];
         ctrl::StackPanel card; card.Spacing(2); card.Padding({ 4, 4, 4, 4 });
-        ctrl::TextBlock pg; pg.Text(L"Page " + std::to_wstring(m.pageIndex + 1));
+        ctrl::TextBlock pg; pg.Text(std::wstring(T(Str::PagePrefix)) + std::to_wstring(m.pageIndex + 1));
         pg.FontSize(11); pg.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
         auto snip = MakeBoldSearchSnippet(m.snippet, s->searchQuery, s->searchMatchCase);
         card.Children().Append(pg); card.Children().Append(snip);
@@ -471,12 +471,12 @@ void MainWindow::PopulateAnnotationsList()
         bar.Background(media::SolidColorBrush(ToWinUiColor(it.color, true)));
 
         ctrl::StackPanel txt; txt.Spacing(1);
-        ctrl::TextBlock pg; pg.Text(L"Page " + std::to_wstring(it.pageIndex + 1)); pg.FontSize(10.5); pg.Opacity(0.58);
+        ctrl::TextBlock pg; pg.Text(std::wstring(T(Str::PagePrefix)) + std::to_wstring(it.pageIndex + 1)); pg.FontSize(10.5); pg.Opacity(0.58);
         ctrl::TextBlock body; body.Text(::brink::Utf8ToWide(it.previewText)); body.FontSize(12);
         body.TextTrimming(xaml::TextTrimming::CharacterEllipsis); body.MaxLines(2);
         txt.Children().Append(pg); txt.Children().Append(body);
 
-        auto del = MakeIconBtn(L"\xE74D", L"Delete", [this, kind = it.kind, id = it.id]() {
+        auto del = MakeIconBtn(L"\xE74D", T(Str::DeleteTip), [this, kind = it.kind, id = it.id]() {
             if (auto act = ActiveSession(); act && act->annotations && act->annotations->RemoveMarkup(kind, id))
             { UpdateTabHeader(act); RefreshToolbarUi(); RequestRender(); PopulateAnnotationsList(); }
         }, 26, 26);

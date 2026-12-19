@@ -180,7 +180,7 @@
                                             <MenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE740;" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
                                         <MenuFlyoutSeparator />
-                                        <MenuFlyoutItem x:Name="LayoutFullScreenItem" Text="Full screen (F11)" Click="OnFullScreenClicked">
+                                        <MenuFlyoutItem x:Name="LayoutFullScreenItem" Text="Full screen" KeyboardAcceleratorTextOverride="F11" Click="OnFullScreenClicked">
                                             <MenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE740;" /></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
                                     </MenuFlyout>
@@ -249,8 +249,11 @@
                                 <ToggleButton x:Name="PenToolButton" Style="{StaticResource ModeToolbarToggleButtonStyle}" Height="32" Width="34" Padding="0" CornerRadius="4,0,0,4"
                                               ToolTipService.ToolTip="Pen (P)" Click="OnToolSelected">
                                     <Grid Width="20" Height="22">
-                                        <Ellipse x:Name="PenNibFillEllipse" Width="4.5" Height="4.5" Fill="#1A1A1F" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,4.5,0,0" />
-                                        <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xED64;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" />
+                                        <Grid Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,1,0,0">
+                                            <Path x:Name="PenNibFillPath" Fill="#1A1A1F"
+                                                  Data="M 3.0,2.2 L 13.0,2.2 L 12.2,5.0 L 3.8,5.0 Z M 6.1,12.2 A 1.9,1.9 0 1 0 9.9,12.2 A 1.9,1.9 0 1 0 6.1,12.2 Z" />
+                                            <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xED64;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Grid>
                                         <Border x:Name="PenColorBar" Width="14" Height="2.5" CornerRadius="1.25" Background="#1A1A1F" VerticalAlignment="Bottom" HorizontalAlignment="Center" />
                                     </Grid>
                                 </ToggleButton>

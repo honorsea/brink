@@ -100,7 +100,7 @@ void MainWindow::OpenSplitView(std::wstring const& filePath, uint32_t initialPag
         ctrl::Button docBtn; docBtn.Height(26); docBtn.Padding({ 6, 0, 6, 0 });
         docBtn.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent())); docBtn.BorderThickness({ 0, 0, 0, 0 });
         ctrl::StackPanel docSp; docSp.Orientation(ctrl::Orientation::Horizontal); docSp.Spacing(5);
-        m_splitTitleText = ctrl::TextBlock{}; m_splitTitleText.Text(L"Split view"); m_splitTitleText.FontSize(12);
+        m_splitTitleText = ctrl::TextBlock{}; m_splitTitleText.Text(T(Str::SplitViewTitle)); m_splitTitleText.FontSize(12);
         m_splitTitleText.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
         m_splitTitleText.TextTrimming(xaml::TextTrimming::CharacterEllipsis); m_splitTitleText.MaxWidth(220);
         m_splitTitleText.VerticalAlignment(xaml::VerticalAlignment::Center);
@@ -112,7 +112,7 @@ void MainWindow::OpenSplitView(std::wstring const& filePath, uint32_t initialPag
                 if (ses && ses->isOpen && !ses->filePath.empty())
                     AddMenuItem(m, ses->displayTitle.c_str(), L"\xE8A5", [this, p = ses->filePath]() { LoadSplitDocument(p, 0); });
             if (m.Items().Size() > 0) m.Items().Append(ctrl::MenuFlyoutSeparator{});
-            AddMenuItem(m, L"Open another PDF…", L"\xE8E5", [this]() {
+            AddMenuItem(m, T(Str::OpenAnotherPdf), L"\xE8E5", [this]() {
                 [](MainWindow* self) -> winrt::fire_and_forget {
                     winrt::Windows::Storage::Pickers::FileOpenPicker picker;
                     picker.FileTypeFilter().Append(L".pdf");
@@ -129,18 +129,18 @@ void MainWindow::OpenSplitView(std::wstring const& filePath, uint32_t initialPag
         ctrl::StackPanel rightSp; rightSp.Orientation(ctrl::Orientation::Horizontal); rightSp.Spacing(2); rightSp.VerticalAlignment(xaml::VerticalAlignment::Center);
         m_splitPageText = ctrl::TextBlock{}; m_splitPageText.FontSize(11.5); m_splitPageText.Opacity(0.7);
         m_splitPageText.VerticalAlignment(xaml::VerticalAlignment::Center); m_splitPageText.Margin({ 0, 0, 6, 0 });
-        auto zOut = MakeIconBtn(L"\xE738", L"Zoom out", [this]() {
+        auto zOut = MakeIconBtn(L"\xE738", T(Str::ZoomOut), [this]() {
             if (m_splitViewport) { const auto& vp = m_splitViewport->State(); m_splitViewport->ZoomAroundPoint(vp.zoom / 1.25f, vp.viewportWidthDip * 0.5f, vp.viewportHeightDip * 0.5f); }
         }, 26, 26);
-        auto zIn = MakeIconBtn(L"\xE710", L"Zoom in", [this]() {
+        auto zIn = MakeIconBtn(L"\xE710", T(Str::ZoomIn), [this]() {
             if (m_splitViewport) { const auto& vp = m_splitViewport->State(); m_splitViewport->ZoomAroundPoint(vp.zoom * 1.25f, vp.viewportWidthDip * 0.5f, vp.viewportHeightDip * 0.5f); }
         }, 26, 26);
         m_splitSyncBtn = ctrl::Primitives::ToggleButton{}; m_splitSyncBtn.Width(26); m_splitSyncBtn.Height(26); m_splitSyncBtn.Padding({ 0, 0, 0, 0 });
         m_splitSyncBtn.BorderThickness({ 0, 0, 0, 0 }); m_splitSyncBtn.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
         m_splitSyncBtn.IsChecked(m_splitSyncScroll); m_splitSyncBtn.Content(MakeIcon(L"\xE71B", 12));
-        ctrl::ToolTipService::SetToolTip(m_splitSyncBtn, winrt::box_value(L"Sync scroll with primary pane"));
+        ctrl::ToolTipService::SetToolTip(m_splitSyncBtn, winrt::box_value(T(Str::SyncScrollTip)));
         m_splitSyncBtn.Click([this](auto const&, auto const&) { m_splitSyncScroll = m_splitSyncBtn.IsChecked().GetBoolean(); });
-        auto closeBtn = MakeIconBtn(L"\xE711", L"Close split screen", [this]() { CloseSplitView(); }, 26, 26);
+        auto closeBtn = MakeIconBtn(L"\xE711", T(Str::CloseSplitScreen), [this]() { CloseSplitView(); }, 26, 26);
 
         rightSp.Children().Append(m_splitPageText); rightSp.Children().Append(zOut); rightSp.Children().Append(zIn);
         rightSp.Children().Append(m_splitSyncBtn); rightSp.Children().Append(closeBtn);

@@ -147,11 +147,6 @@ LRESULT CALLBACK MainWindow::TitleBarSubclassProc(HWND hwnd, UINT msg, WPARAM wP
     auto* self = reinterpret_cast<MainWindow*>(refData);
     if (self && !self->m_isClosed)
     {
-        if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT)
-        {
-            if (self->m_cursorIsSizeWE) { SetCursor(LoadCursorW(nullptr, IDC_SIZEWE)); return TRUE; }
-            if (self->m_cursorIsHand)   { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
-        }
         if (msg == WM_NCRBUTTONUP && wParam == HTCAPTION)
         {
             POINT pt{ static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) };
@@ -353,7 +348,7 @@ void MainWindow::UpdateCanvasSize()
         s->hasSavedViewport = true;
     }
     m_renderer->ScheduleVisibleTiles(m_viewport->State(), true);
-    RequestRender();
+    RenderFrame(); // Render synchronously on resize to prevent 1-frame left flash when toggling sidebar!
     UpdateStatusText();
 }
 

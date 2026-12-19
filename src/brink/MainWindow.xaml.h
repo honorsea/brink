@@ -293,7 +293,7 @@ private:
     uint64_t m_lastClickMs = 0;
     int m_clickStreak = 0;
     double m_lastClickX = 0, m_lastClickY = 0;
-    uint32_t m_selPage = 0, m_selAnchorChar = 0;
+    uint32_t m_selPage = 0, m_selAnchorChar = 0, m_pendingSelectAllPage = UINT32_MAX;
     std::vector<::brink::TextQuad> m_previewHlQuads;
     std::string m_previewHlText;
     bool m_drawingShape = false;

@@ -304,11 +304,11 @@ inline std::wstring FormatRelativeTime(int64_t unixSec)
     if (unixSec <= 0) return L"";
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     const int64_t d = std::max<int64_t>(0, now - unixSec);
-    if (d < 60) return L"Just now";
-    if (d < 3600) return std::to_wstring(d / 60) + L"m ago";
-    if (d < 86400) return std::to_wstring(d / 3600) + L"h ago";
-    if (d < 86400 * 30) return std::to_wstring(d / 86400) + L"d ago";
-    return std::to_wstring(d / (86400 * 30)) + L"mo ago";
+    if (d < 60) return T(Str::JustNow);
+    if (d < 3600) return std::to_wstring(d / 60) + T(Str::MinAgoSuffix);
+    if (d < 86400) return std::to_wstring(d / 3600) + T(Str::HourAgoSuffix);
+    if (d < 86400 * 30) return std::to_wstring(d / 86400) + T(Str::DayAgoSuffix);
+    return std::to_wstring(d / (86400 * 30)) + T(Str::MonthAgoSuffix);
 }
 
 inline std::wstring ExtractFileName(const std::wstring& path)

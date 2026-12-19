@@ -334,6 +334,12 @@ void MainWindow::AttachWorkerCallbacks(const std::shared_ptr<::brink::DocumentSe
                 if (ses->docId != r->docId) return;
                 ses->textPending.erase(r->pageIndex);
                 ses->textPages[r->pageIndex] = std::move(r->text);
+                if (ses->sessionId == self->m_activeSessionId && self->m_pendingSelectAllPage == r->pageIndex)
+                {
+                    self->m_pendingSelectAllPage = UINT32_MAX;
+                    const auto& chars = ses->textPages[r->pageIndex].chars;
+                    if (!chars.empty()) self->UpdateTextSelectionRange(r->pageIndex, 0, static_cast<uint32_t>(chars.size() - 1));
+                }
                 if (ses->sessionId == self->m_activeSessionId && self->m_barMode == BarMode::ReadAloud &&
                     self->m_readAloudPage == r->pageIndex && self->m_readAloudSentences.empty())
                 {
@@ -792,10 +798,10 @@ void MainWindow::PopulateRecentFilesUi(bool force)
         ctrl::TextBlock name; name.Text(ExtractFileName(path)); name.FontSize(12); name.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
         name.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
         std::wstring sub;
-        if (meta.pageCount > 0) sub += std::to_wstring(meta.pageCount) + (meta.pageCount == 1 ? L" page" : L" pages");
-        if (meta.fileSizeBytes > 0) { if (!sub.empty()) sub += L" • "; sub += FormatFileSize(meta.fileSizeBytes); }
-        if (auto rel = FormatRelativeTime(meta.lastOpenedUnixSec); !rel.empty()) { if (!sub.empty()) sub += L" • "; sub += rel; }
-        ctrl::TextBlock metaTb; metaTb.Text(sub.empty() ? L"PDF Document" : sub); metaTb.FontSize(11); metaTb.Opacity(0.62);
+        if (meta.pageCount > 0) sub += std::to_wstring(meta.pageCount) + (meta.pageCount == 1 ? T(Str::PageSingularSuffix) : T(Str::PagesPluralSuffix));
+        if (meta.fileSizeBytes > 0) { if (!sub.empty()) sub += L" \u2022 "; sub += FormatFileSize(meta.fileSizeBytes); }
+        if (auto rel = FormatRelativeTime(meta.lastOpenedUnixSec); !rel.empty()) { if (!sub.empty()) sub += L" \u2022 "; sub += rel; }
+        ctrl::TextBlock metaTb; metaTb.Text(sub.empty() ? T(Str::PdfDocument) : sub); metaTb.FontSize(11); metaTb.Opacity(0.62);
         metaTb.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
         txt.Children().Append(name); txt.Children().Append(metaTb);
 
@@ -838,12 +844,12 @@ void MainWindow::RefreshVerticalTabsList()
         if (active) t.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
         t.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
         ctrl::TextBlock sub;
-        sub.Text(s->isOpen ? (std::to_wstring(s->metadata.pageCount) + (s->metadata.pageCount == 1 ? L" page" : L" pages")) : L"Empty tab");
+        sub.Text(s->isOpen ? (std::to_wstring(s->metadata.pageCount) + (s->metadata.pageCount == 1 ? T(Str::PageSingularSuffix) : T(Str::PagesPluralSuffix))) : T(Str::EmptyTab));
         sub.FontSize(10.5); sub.Opacity(active && coloredMode ? 0.85 : 0.6);
         if (active && coloredMode) { auto wb = media::SolidColorBrush(winrt::Microsoft::UI::Colors::White()); ic.Foreground(wb); t.Foreground(wb); sub.Foreground(wb); }
         info.Children().Append(t); info.Children().Append(sub);
 
-        auto closeBtn = MakeIconBtn(L"\xE711", L"Close tab", [this, sid = s->sessionId]() { RequestCloseSession(sid); }, 24, 24);
+        auto closeBtn = MakeIconBtn(L"\xE711", T(Str::CloseTab), [this, sid = s->sessionId]() { RequestCloseSession(sid); }, 24, 24);
         if (active && coloredMode) closeBtn.Foreground(media::SolidColorBrush(winrt::Microsoft::UI::Colors::White()));
 
         ctrl::Grid::SetColumn(ic, 0); ctrl::Grid::SetColumn(info, 1); ctrl::Grid::SetColumn(closeBtn, 2);

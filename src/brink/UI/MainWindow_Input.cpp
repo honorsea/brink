@@ -765,8 +765,27 @@ void MainWindow::OnRootKeyDown(winrt::Windows::Foundation::IInspectable const&, 
         if (key == VirtualKey::Subtract || static_cast<int>(key) == 189) { OnZoomOutClicked(nullptr, nullptr); args.Handled(true); return; }
         if (key == VirtualKey::Number0) { OnFitWidthClicked(nullptr, nullptr); args.Handled(true); return; }
         if (static_cast<int>(key) == 220) { if (m_splitOpen) CloseSplitView(); else OpenSplitView(); args.Handled(true); return; } // Ctrl+\ Split screen
-        if (!typing)
+        if (!typing && !m_editingFreeText && !m_editingNote && !m_editingForm)
         {
+            if (key == VirtualKey::A)
+            {
+                auto s = ActiveSession();
+                if (s && s->isOpen && m_renderer && m_viewport)
+                {
+                    const uint32_t curPage = m_renderer->CurrentPageIndex(m_viewport->State());
+                    if (auto it = s->textPages.find(curPage); it != s->textPages.end())
+                    {
+                        if (!it->second.chars.empty())
+                            UpdateTextSelectionRange(curPage, 0, static_cast<uint32_t>(it->second.chars.size() - 1));
+                    }
+                    else
+                    {
+                        m_pendingSelectAllPage = curPage;
+                        RequestVisiblePageText(curPage);
+                    }
+                }
+                args.Handled(true); return;
+            }
             if (key == VirtualKey::C) { CopySelectionToClipboard(shiftDown); args.Handled(true); return; }
             if (key == VirtualKey::Z) { if (shiftDown) OnRedoClicked(nullptr, nullptr); else OnUndoClicked(nullptr, nullptr); args.Handled(true); return; }
             if (key == VirtualKey::Y) { OnRedoClicked(nullptr, nullptr); args.Handled(true); return; }

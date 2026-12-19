@@ -429,7 +429,7 @@ void MainWindow::RefreshToolbarUi()
     PrecisionEraserMenuItem().IsChecked(m_toolSettings.usePrecisionEraser);
 
     auto penBrush = media::SolidColorBrush(ToWinUiColor(m_toolSettings.penColor, true));
-    PenNibFillEllipse().Fill(penBrush);
+    PenNibFillPath().Fill(penBrush);
     PenColorBar().Background(penBrush);
     auto hlBrush = media::SolidColorBrush(ToWinUiColor(m_toolSettings.highlighterColor, true));
     HighlighterFillIcon().Foreground(hlBrush);
@@ -501,6 +501,8 @@ void MainWindow::ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, boo
         AddMenuItem(menu, T(Str::Print), L"\xE749", [this]() { TriggerPrintActiveFile(); });
     }
     ApplyThemeToFlyout(menu);
+    SetCanvasCursor(false);
+    menu.Closed([this](auto const&, auto const&) { SetCanvasCursor(false); });
     ctrl::Primitives::FlyoutShowOptions opts; opts.Position(pt);
     menu.ShowAt(DocumentCanvas(), opts);
 }
@@ -634,10 +636,10 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::ShowSignatureSaveDialogAsyn
     ctrl::ContentDialog dlg;
     dlg.XamlRoot(RootGrid().XamlRoot());
     ApplyThemeToElement(dlg);
-    dlg.Title(winrt::box_value(L"Signed PDF"));
-    dlg.Content(winrt::box_value(L"Saving directly over this PDF may invalidate its digital signature. Save a copy instead?"));
-    dlg.PrimaryButtonText(L"Save a copy");
-    dlg.CloseButtonText(L"Cancel");
+    dlg.Title(winrt::box_value(T(Str::SignedPdfTitle)));
+    dlg.Content(winrt::box_value(T(Str::SignedPdfMessage)));
+    dlg.PrimaryButtonText(T(Str::SaveACopy));
+    dlg.CloseButtonText(T(Str::Cancel));
     dlg.DefaultButton(ctrl::ContentDialogButton::Primary);
     if (co_await dlg.ShowAsync() == ctrl::ContentDialogResult::Primary)
         co_await ShowSaveAsPickerAsync(sid, defaultName, true);
@@ -701,29 +703,29 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::ShowDocumentPropertiesDialo
         ctrl::Grid::SetRow(lv, r); ctrl::Grid::SetColumn(lv, 1);
         g.Children().Append(lk); g.Children().Append(lv);
     };
-    addRow(L"File", s->displayTitle);
-    addRow(L"Path", s->filePath);
-    addRow(L"Pages", std::to_wstring(props.pageCount));
-    if (props.fileSizeBytes > 0) addRow(L"Size", FormatFileSize(props.fileSizeBytes));
+    addRow(T(Str::PropFile), s->displayTitle);
+    addRow(T(Str::PropPath), s->filePath);
+    addRow(T(Str::PropPages), std::to_wstring(props.pageCount));
+    if (props.fileSizeBytes > 0) addRow(T(Str::PropSize), FormatFileSize(props.fileSizeBytes));
     if (props.firstPageWidthPt > 0)
     {
         wchar_t sz[64]{};
-        std::swprintf(sz, std::size(sz), L"%.1f × %.1f in", props.firstPageWidthPt / 72.0f, props.firstPageHeightPt / 72.0f);
-        addRow(L"Page size", sz);
+        std::swprintf(sz, std::size(sz), L"%.1f \u00D7 %.1f in", props.firstPageWidthPt / 72.0f, props.firstPageHeightPt / 72.0f);
+        addRow(T(Str::PropPageSize), sz);
     }
-    addRow(L"Format", ::brink::Utf8ToWide(props.pdfVersion));
-    addRow(L"Title", ::brink::Utf8ToWide(props.title));
-    addRow(L"Author", ::brink::Utf8ToWide(props.author));
-    addRow(L"Creator", ::brink::Utf8ToWide(props.creator));
-    addRow(L"Producer", ::brink::Utf8ToWide(props.producer));
-    if (props.hasDigitalSignatures) addRow(L"Signatures", L"Digitally signed");
+    addRow(T(Str::PropFormat), ::brink::Utf8ToWide(props.pdfVersion));
+    addRow(T(Str::PropTitle), ::brink::Utf8ToWide(props.title));
+    addRow(T(Str::PropAuthor), ::brink::Utf8ToWide(props.author));
+    addRow(T(Str::PropCreator), ::brink::Utf8ToWide(props.creator));
+    addRow(T(Str::PropProducer), ::brink::Utf8ToWide(props.producer));
+    if (props.hasDigitalSignatures) addRow(T(Str::PropSignatures), T(Str::DigitallySigned));
 
     ctrl::ContentDialog dlg;
     dlg.XamlRoot(RootGrid().XamlRoot());
     ApplyThemeToElement(dlg);
-    dlg.Title(winrt::box_value(L"Document info"));
+    dlg.Title(winrt::box_value(T(Str::DocumentInfo)));
     dlg.Content(g);
-    dlg.CloseButtonText(L"Close");
+    dlg.CloseButtonText(T(Str::Close));
     co_await dlg.ShowAsync();
 }
 
@@ -989,7 +991,13 @@ void MainWindow::ApplyLocalization()
         setTabLbl(m_tabBtnNotes,   Str::TabNotes);
         if (m_outlineEmptyText) m_outlineEmptyText.Text(T(Str::NoToc));
         if (m_annotationsEmptyText) m_annotationsEmptyText.Text(T(Str::NoNotesYet));
+        if (m_searchInputBox) m_searchInputBox.PlaceholderText(T(Str::SearchPlaceholder));
+        if (m_searchCaseToggle) tip(m_searchCaseToggle, Str::MatchCase);
+        RefreshVerticalTabsList();
+        PopulateAnnotationsList();
+        RefreshSearchResultsUi();
     }
+    PopulateRecentFilesUi(true);
     UpdateStatusText();
     UpdateCenterToolbarAlignment();
 }
