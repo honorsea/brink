@@ -153,16 +153,21 @@ void ViewportController::SetLeftInset(float leftInsetDip, bool animate)
 {
     const float next = std::max(0.0f, leftInsetDip);
     if (std::abs(next - m_leftInsetDip) < 0.25f) return;
+    const bool growing = (next > m_leftInsetDip);
     m_leftInsetDip = next;
     UpdateBounds();
     if (m_tracker && !m_state.isInteracting && m_contentWidthPt > 0.0f)
     {
-        const float cx = ClampScrollX(m_state.scrollX, m_state.zoom);
+        // When sidebar opens and page is wider than remaining space, align page left edge cleanly to sidebar right edge!
+        const float effW = std::max(1.0f, m_state.viewportWidthDip - m_leftInsetDip);
+        const float targetX = (growing && m_contentWidthPt * m_state.zoom > effW)
+            ? MinScrollX(m_state.zoom)
+            : ClampScrollX(m_state.scrollX, m_state.zoom);
         const float cy = ClampScrollY(m_state.scrollY, m_state.zoom);
-        if (std::abs(cx - m_state.scrollX) > 0.5f || std::abs(cy - m_state.scrollY) > 0.5f)
+        if (std::abs(targetX - m_state.scrollX) > 0.5f || std::abs(cy - m_state.scrollY) > 0.5f)
         {
-            if (animate) AnimatePositionTo(cx, cy, 160);
-            else { m_state.scrollX = cx; m_state.scrollY = cy; m_tracker.TryUpdatePosition({ cx, cy, 0.0f }); }
+            if (animate) AnimatePositionTo(targetX, cy, 160);
+            else { m_state.scrollX = targetX; m_state.scrollY = cy; m_tracker.TryUpdatePosition({ targetX, cy, 0.0f }); }
         }
     }
 }
