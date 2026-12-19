@@ -22,6 +22,7 @@
     <DefaultLanguageSourceExtension>.cpp</DefaultLanguageSourceExtension>
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType>MSIX</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
     <AssetTargetFallback>native</AssetTargetFallback>
   </PropertyGroup>

@@ -54,6 +54,7 @@ void MainWindow::SetBarMode(BarMode mode)
     ApplyThemeAndChromeColors();
     RefreshToolbarUi();
     if (m_verticalTabs) RefreshVerticalTabsList();
+    UpdateCenterToolbarAlignment();
 }
 
 void MainWindow::SyncTabThemeAndColors()
@@ -252,6 +253,40 @@ void MainWindow::ApplyVerticalTabsMode(bool enabled, bool openSidebar)
     }
     if (m_sidebarLoaded) UpdateSidebarTabVisuals();
     ApplyThemeAndChromeColors();
+    UpdateCenterToolbarAlignment();
+}
+
+void MainWindow::OnToolbarLayoutChanged(winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&)
+{
+    UpdateCenterToolbarAlignment();
+}
+
+void MainWindow::UpdateCenterToolbarAlignment()
+{
+    const double totalW = ToolbarInnerGrid().ActualWidth();
+    if (totalW <= 20.0) return;
+
+    const double leftW = LeftControlsGroup().ActualWidth();
+    const double rightW = RightControlsHost().ActualWidth();
+
+    double centerW = 0.0;
+    if (m_barMode == BarMode::Reading)        centerW = ReadingCenterPanel().ActualWidth();
+    else if (m_barMode == BarMode::Markup)    centerW = MarkupCenterPanel().ActualWidth();
+    else if (m_barMode == BarMode::ReadAloud) centerW = ReadAloudCenterPanel().ActualWidth();
+
+    constexpr double baseMargin = 6.0;
+    const double gapW = std::max(0.0, totalW - leftW - rightW - baseMargin * 2.0);
+    const double slack = std::max(0.0, gapW - centerW);
+    const double diff = rightW - leftW;
+
+    double ml = baseMargin;
+    double mr = baseMargin;
+    if (diff > 0.0) ml += std::min(diff, slack);
+    else            mr += std::min(-diff, slack);
+
+    const auto cur = CenterToolsScrollViewer().Margin();
+    if (std::abs(cur.Left - ml) > 0.5 || std::abs(cur.Right - mr) > 0.5)
+        CenterToolsScrollViewer().Margin({ ml, 0.0, mr, 0.0 });
 }
 
 void MainWindow::UpdateResponsiveToolbar(double widthDip)
@@ -266,6 +301,7 @@ void MainWindow::UpdateResponsiveToolbar(double widthDip)
         const double avail = std::max(200.0, widthDip - (m_sidebarOpen ? m_sidebarWidth : 0.0) - 5.0);
         SplitPaneCol().Width({ std::clamp(avail * (1.0 - m_splitRatio), 180.0, avail - 180.0), xaml::GridUnitType::Pixel });
     }
+    UpdateCenterToolbarAlignment();
 }
 
 void MainWindow::ApplyDarkPaperState()
@@ -385,12 +421,16 @@ void MainWindow::RefreshToolbarUi()
     StickyNoteToolButton().IsChecked(t == ::brink::InkTool::StickyNote);
     TouchDrawToggleButton().IsChecked(m_toolSettings.drawWithTouchOrMouse);
 
-    EraserModeIcon().Glyph(m_toolSettings.usePrecisionEraser ? L"\xEF20" : L"\xE75C");
+    EraserModeIcon().Glyph(m_toolSettings.usePrecisionEraser ? L"\xED61" : L"\xE75C");
     WholeEraserMenuItem().IsChecked(!m_toolSettings.usePrecisionEraser);
     PrecisionEraserMenuItem().IsChecked(m_toolSettings.usePrecisionEraser);
 
-    PenNibFillPath().Fill(media::SolidColorBrush(ToWinUiColor(m_toolSettings.penColor, true)));
-    HighlighterChiselFillPath().Fill(media::SolidColorBrush(ToWinUiColor(m_toolSettings.highlighterColor, true)));
+    auto penBrush = media::SolidColorBrush(ToWinUiColor(m_toolSettings.penColor, true));
+    PenNibFillPath().Fill(penBrush);
+    PenColorBar().Background(penBrush);
+    auto hlBrush = media::SolidColorBrush(ToWinUiColor(m_toolSettings.highlighterColor, true));
+    HighlighterFillIcon().Foreground(hlBrush);
+    HighlighterColorBar().Background(hlBrush);
 
     UndoButton().IsEnabled(hasDoc && s->annotations && s->annotations->CanUndo());
     RedoButton().IsEnabled(hasDoc && s->annotations && s->annotations->CanRedo());
@@ -405,7 +445,7 @@ void MainWindow::ShowTitleBarContextMenu(winrt::Windows::Foundation::Point pt)
     menu.Items().Append(ctrl::MenuFlyoutSeparator{});
     AddMenuItem(menu, m_verticalTabs ? L"Turn off vertical tabs" : L"Turn on vertical tabs", L"\xE8A0",
         [this]() { ApplyVerticalTabsMode(!m_verticalTabs, !m_verticalTabs); });
-    AddMenuItem(menu, m_splitOpen ? L"Close split screen" : L"Open in split screen", L"\xE744",
+    AddMenuItem(menu, m_splitOpen ? L"Close split screen" : L"Open in split screen", L"\xE89A",
         [this]() { if (m_splitOpen) CloseSplitView(); else OpenSplitView(); });
     if (m_sessions.size() > 1)
         AddMenuItem(menu, L"Move tab to new window", L"\xE8A7", [this]() { TearOutSessionToNewWindow(m_activeSessionId); });
@@ -438,7 +478,7 @@ void MainWindow::ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, boo
     {
         uint32_t pi = 0; float px = 0, py = 0;
         const bool hit = m_renderer->HitTestPage(pt.X, pt.Y, m_viewport->State(), pi, px, py);
-        AddMenuItem(menu, L"Add text box", L"\xE8D2", [this, pi, px, py]() { OpenFreeTextEditor(pi, px, py, 0); }, hit);
+        AddMenuItem(menu, L"Add text box", L"\xF683", [this, pi, px, py]() { OpenFreeTextEditor(pi, px, py, 0); }, hit);
         AddMenuItem(menu, L"Add sticky note", L"\xE70B", [this, pi, px, py]() { OpenStickyNotePopup(pi, px, py, 0); }, hit);
         menu.Items().Append(ctrl::MenuFlyoutSeparator{});
         AddMenuItem(menu, L"Rotate clockwise", L"\xE7AD", [this]() { OnRotateCurrentPageCwClicked(nullptr, nullptr); });

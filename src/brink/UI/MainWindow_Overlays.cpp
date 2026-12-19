@@ -636,7 +636,7 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::RunOcrOnCurrentPageAsync()
     statusTxt.FontSize(12); statusTxt.VerticalAlignment(xaml::VerticalAlignment::Center); statusTxt.Opacity(0.8);
     if (!errMsg.empty()) statusTxt.Text(errMsg);
     else if (lines.empty()) statusTxt.Text(L"No text found on this page");
-    else statusTxt.Text(std::to_wstring(lines.size()) + L" lines detected — click lines to select");
+    else statusTxt.Text(std::to_wstring(lines.size()) + L" lines detected - click lines to select");
 
     if (hasRect)
     {

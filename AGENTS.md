@@ -42,16 +42,18 @@ $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere
 .\x64\Release\stress_bench\stress_bench.exe --test-all
 .\x64\Release\stress_bench\stress_bench.exe --bench-m6 test_pdfs\stress_500.pdf
 
-# 3. Stage AppX, re-register package & build MSIX
+# 3. Stage Self-Contained AppX, re-register package & build signed MSIX
 Stop-Process -Name brink -Force -ErrorAction SilentlyContinue
 Get-AppxPackage brink.pdf | Remove-AppxPackage -ErrorAction SilentlyContinue
 $relAppX = "c:\Users\Onur\Desktop\brink\x64\Release\brink\AppX"
+if (Test-Path $relAppX) { Remove-Item $relAppX -Recurse -Force }
 New-Item -ItemType Directory -Force -Path "$relAppX\Assets","$relAppX\UI" | Out-Null
-Copy-Item "x64\Release\brink\brink.exe","x64\Release\brink\App.xbf","x64\Release\brink\MainWindow.xbf","x64\Release\brink\AppxManifest.xml","x64\Release\brink\resources.pri","x64\Release\brink\brink.winmd","x64\Release\brink\Microsoft.Web.WebView2.Core.*" $relAppX -Force
-Copy-Item "x64\Release\brink\UI\BrinkStyles.xbf" "$relAppX\UI\" -Force
+Get-ChildItem "x64\Release\brink" -File | Where-Object { $_.Extension -notin '.pdb','.lib','.exp','.ilk','.iobj','.ipdb','.recipe','.log','.txt' } | Copy-Item -Destination $relAppX -Force
+Get-ChildItem "x64\Release\brink" -Directory | Where-Object { $_.Name -notin 'AppX' } | ForEach-Object { Copy-Item $_.FullName -Destination $relAppX -Recurse -Force }
 Copy-Item "src\brink\Assets\*.png","src\brink\Assets\brink.ico" "$relAppX\Assets\" -Force
+foreach ($d in "vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll","msvcp140_1.dll","msvcp140_2.dll","concrt140.dll") { Copy-Item (Join-Path $env:SystemRoot "System32\$d") $relAppX -Force }
 Add-AppxPackage -Register "$relAppX\AppxManifest.xml"
-winapp package "$relAppX" --output "c:\Users\Onur\Desktop\brink\x64\Release\brink_0.1.0.0_x64.msix"
+winapp package "$relAppX" --output "c:\Users\Onur\Desktop\brink\Release\v0.1.9\brink_0.1.9.0_x64.msix" --cert "c:\Users\Onur\Desktop\brink\Release\v0.1.9\private\brink_signing.pfx" --skip-pri
 
 # 4. Launch packaged app & inspect (NEVER run AppX\brink.exe directly!)
 Start-Process "brink.exe" -ArgumentList '"test_pdfs\stress_500.pdf"'

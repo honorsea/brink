@@ -307,6 +307,22 @@ void MainWindow::AttachWorkerCallbacks(const std::shared_ptr<::brink::DocumentSe
                 self->UpdateTabHeader(ses);
                 self->UpdateStatusText();
                 if (r->success && ses->closeAfterSave) { ses->closeAfterSave = false; self->FinalizeCloseSession(ses->sessionId); }
+                if (self->m_closeWindowAfterSave)
+                {
+                    bool anyPending = false;
+                    for (const auto& other : self->m_sessions)
+                        if (other && (other->saveInProgress || self->IsSessionDirty(other))) { anyPending = true; break; }
+                    if (!anyPending)
+                    {
+                        self->m_closeWindowAfterSave = false;
+                        self->m_allowCloseWithoutPrompt = true;
+                        self->Close();
+                    }
+                    else if (!r->success)
+                    {
+                        self->m_closeWindowAfterSave = false;
+                    }
+                }
             });
         });
 
@@ -613,6 +629,74 @@ winrt::Windows::Foundation::IAsyncAction MainWindow::ConfirmCloseDirtySessionAsy
     const auto res = co_await dlg.ShowAsync();
     if (res == ctrl::ContentDialogResult::Primary) { s->closeAfterSave = true; SwitchToSession(sid); TriggerSaveActiveSession(false); }
     else if (res == ctrl::ContentDialogResult::Secondary) FinalizeCloseSession(sid);
+}
+
+winrt::Windows::Foundation::IAsyncAction MainWindow::ConfirmCloseWindowAsync()
+{
+    m_closePromptOpen = true;
+    std::vector<std::shared_ptr<::brink::DocumentSession>> dirty;
+    for (const auto& s : m_sessions)
+        if (IsSessionDirty(s)) dirty.push_back(s);
+
+    if (dirty.empty())
+    {
+        m_closePromptOpen = false;
+        m_allowCloseWithoutPrompt = true;
+        Close();
+        co_return;
+    }
+
+    ctrl::ContentDialog dlg;
+    dlg.XamlRoot(RootGrid().XamlRoot());
+    ApplyThemeToElement(dlg);
+    dlg.Title(winrt::box_value(L"Save changes?"));
+    if (dirty.size() == 1)
+    {
+        dlg.Content(winrt::box_value(L"Save changes to \"" + dirty[0]->displayTitle + L"\" before closing?"));
+        dlg.PrimaryButtonText(L"Save");
+    }
+    else
+    {
+        dlg.Content(winrt::box_value(L"You have " + std::to_wstring(dirty.size()) + L" unsaved documents. Save all changes before closing?"));
+        dlg.PrimaryButtonText(L"Save all");
+    }
+    dlg.SecondaryButtonText(L"Don't save");
+    dlg.CloseButtonText(L"Cancel");
+    dlg.DefaultButton(ctrl::ContentDialogButton::Primary);
+
+    const auto res = co_await dlg.ShowAsync();
+    m_closePromptOpen = false;
+
+    if (res == ctrl::ContentDialogResult::Secondary)
+    {
+        m_allowCloseWithoutPrompt = true;
+        Close();
+    }
+    else if (res == ctrl::ContentDialogResult::Primary)
+    {
+        bool anySigned = false;
+        for (const auto& s : dirty)
+        {
+            if (s->hasDigitalSignatures)
+            {
+                anySigned = true;
+                SwitchToSession(s->sessionId);
+                TriggerSaveActiveSession(false);
+                break;
+            }
+        }
+        if (!anySigned)
+        {
+            m_closeWindowAfterSave = true;
+            for (const auto& s : dirty)
+            {
+                if (!s->isOpen || !s->worker || s->saveInProgress) continue;
+                s->saveInProgress = true;
+                ::brink::SaveRequest req{ s->filePath, false, s->annotations->BuildSavePayload() };
+                s->worker->RequestSave(s->docId, std::move(req));
+            }
+        }
+    }
 }
 
 void MainWindow::ReopenClosedTab()

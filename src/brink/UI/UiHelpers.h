@@ -5,6 +5,7 @@
 #include "MarkupTypes.h"
 
 #include <winrt/Microsoft.UI.h>
+#include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.UI.Text.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
@@ -81,7 +82,7 @@ inline bool ColorNear(const InkColor& a, const InkColor& b) noexcept
     return std::abs(a.r - b.r) < 0.06f && std::abs(a.g - b.g) < 0.06f && std::abs(a.b - b.b) < 0.06f;
 }
 
-inline ctrl::FontIcon MakeIcon(const wchar_t* glyph, double size = 14.0)
+inline ctrl::FontIcon MakeIcon(const wchar_t* glyph, double size = 16.0)
 {
     ctrl::FontIcon ic;
     ic.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
@@ -90,14 +91,25 @@ inline ctrl::FontIcon MakeIcon(const wchar_t* glyph, double size = 14.0)
     return ic;
 }
 
-inline ctrl::Button MakeIconBtn(const wchar_t* glyph, const wchar_t* tip, std::function<void()> onClick, double w = 32, double h = 30)
+inline void SetElementCursor(xaml::UIElement const& el, winrt::Microsoft::UI::Input::InputSystemCursorShape shape)
+{
+    if (!el) return;
+    try
+    {
+        if (auto prot = el.try_as<xaml::IUIElementProtected>())
+            prot.ProtectedCursor(winrt::Microsoft::UI::Input::InputSystemCursor::Create(shape));
+    }
+    catch (...) {}
+}
+
+inline ctrl::Button MakeIconBtn(const wchar_t* glyph, const wchar_t* tip, std::function<void()> onClick, double w = 34, double h = 32)
 {
     ctrl::Button btn;
     btn.Width(w); btn.Height(h); btn.Padding({ 0, 0, 0, 0 });
     btn.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
     btn.BorderThickness({ 0, 0, 0, 0 });
     btn.CornerRadius({ 4, 4, 4, 4 });
-    btn.Content(MakeIcon(glyph, 13.0));
+    btn.Content(MakeIcon(glyph, (h <= 26.0) ? 14.0 : 16.0));
     if (tip && tip[0]) ctrl::ToolTipService::SetToolTip(btn, winrt::box_value(tip));
     if (onClick) btn.Click([fn = std::move(onClick)](auto const&, auto const&) { fn(); });
     return btn;
@@ -106,12 +118,12 @@ inline ctrl::Button MakeIconBtn(const wchar_t* glyph, const wchar_t* tip, std::f
 inline ctrl::Button MakeLabeledBtn(const wchar_t* glyph, const wchar_t* text, std::function<void()> onClick)
 {
     ctrl::Button btn;
-    btn.Height(30); btn.Padding({ 10, 0, 10, 0 });
+    btn.Height(32); btn.Padding({ 10, 0, 10, 0 });
     btn.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
     btn.BorderThickness({ 0, 0, 0, 0 });
     btn.CornerRadius({ 4, 4, 4, 4 });
     ctrl::StackPanel sp; sp.Orientation(ctrl::Orientation::Horizontal); sp.Spacing(6);
-    if (glyph && glyph[0]) sp.Children().Append(MakeIcon(glyph, 13.0));
+    if (glyph && glyph[0]) sp.Children().Append(MakeIcon(glyph, 15.0));
     ctrl::TextBlock tb; tb.Text(text); tb.FontSize(12); tb.VerticalAlignment(xaml::VerticalAlignment::Center);
     sp.Children().Append(tb);
     btn.Content(sp);
@@ -125,7 +137,7 @@ inline void AddMenuItem(ctrl::MenuFlyout const& menu, const wchar_t* text, const
     ctrl::MenuFlyoutItem item;
     item.Text(text);
     item.IsEnabled(enabled);
-    if (glyph && glyph[0]) item.Icon(MakeIcon(glyph, 14.0));
+    if (glyph && glyph[0]) item.Icon(MakeIcon(glyph, 16.0));
     if (onClick) item.Click([fn = std::move(onClick)](auto const&, auto const&) { fn(); });
     menu.Items().Append(item);
 }
@@ -140,34 +152,37 @@ inline void SetRows(ctrl::Grid const& g, std::initializer_list<std::pair<double,
     for (const auto& [v, t] : defs) { ctrl::RowDefinition r; r.Height({ v, t }); g.RowDefinitions().Append(r); }
 }
 
-// Theme-reactive Snipping-Tool-style circular swatch grid with crisp outer ring on active color.
+// Theme-reactive Windows 11 Photos / Snipping-Tool circular swatch grid with crisp outer ring on active color.
 template <size_t N>
 ctrl::Grid MakeSwatchGrid(const std::array<InkColor, N>& palette, const InkColor& current, int cols,
-                          bool darkTheme, std::function<void(const InkColor&, std::vector<ctrl::Border>&, size_t)> onPick)
+                          bool darkTheme, std::function<void(const InkColor&, std::vector<ctrl::Border>&, size_t)> onPick,
+                          double ringSize = 36.0, double dotSize = 26.0, double spacing = 8.0)
 {
     ctrl::Grid grid;
-    grid.ColumnSpacing(6); grid.RowSpacing(6);
+    grid.ColumnSpacing(spacing); grid.RowSpacing(spacing);
     const int rows = static_cast<int>((N + cols - 1) / cols);
     for (int c = 0; c < cols; ++c) { ctrl::ColumnDefinition cd; cd.Width({ 1, xaml::GridUnitType::Auto }); grid.ColumnDefinitions().Append(cd); }
     for (int r = 0; r < rows; ++r) { ctrl::RowDefinition rd; rd.Height({ 1, xaml::GridUnitType::Auto }); grid.RowDefinitions().Append(rd); }
 
     auto rings = std::make_shared<std::vector<ctrl::Border>>();
     rings->reserve(N);
-    const auto activeCol = darkTheme ? winrt::Windows::UI::ColorHelper::FromArgb(240, 245, 245, 245)
-                                     : winrt::Windows::UI::ColorHelper::FromArgb(220, 32, 32, 36);
-    const auto subtleCol = darkTheme ? winrt::Windows::UI::ColorHelper::FromArgb(65, 255, 255, 255)
-                                     : winrt::Windows::UI::ColorHelper::FromArgb(55, 0, 0, 0);
+    const auto activeCol = darkTheme ? winrt::Windows::UI::ColorHelper::FromArgb(255, 255, 255, 255)
+                                     : winrt::Windows::UI::ColorHelper::FromArgb(235, 28, 28, 32);
+    const auto subtleCol = darkTheme ? winrt::Windows::UI::ColorHelper::FromArgb(55, 255, 255, 255)
+                                     : winrt::Windows::UI::ColorHelper::FromArgb(50, 0, 0, 0);
+    const double ringRadius = ringSize * 0.5;
+    const double dotRadius = dotSize * 0.5;
 
     for (size_t i = 0; i < N; ++i)
     {
         const InkColor c = palette[i];
         ctrl::Border ring;
-        ring.Width(30); ring.Height(30); ring.CornerRadius({ 15, 15, 15, 15 });
+        ring.Width(ringSize); ring.Height(ringSize); ring.CornerRadius({ ringRadius, ringRadius, ringRadius, ringRadius });
         ring.Padding({ 2, 2, 2, 2 }); ring.BorderThickness({ 2, 2, 2, 2 });
         ring.BorderBrush(media::SolidColorBrush(ColorNear(c, current) ? activeCol : winrt::Microsoft::UI::Colors::Transparent()));
 
         ctrl::Border dot;
-        dot.Width(22); dot.Height(22); dot.CornerRadius({ 11, 11, 11, 11 });
+        dot.Width(dotSize); dot.Height(dotSize); dot.CornerRadius({ dotRadius, dotRadius, dotRadius, dotRadius });
         dot.Background(media::SolidColorBrush(ToWinUiColor(c, true)));
         dot.BorderBrush(media::SolidColorBrush(subtleCol));
         dot.BorderThickness({ 1, 1, 1, 1 });
@@ -176,7 +191,7 @@ ctrl::Grid MakeSwatchGrid(const std::array<InkColor, N>& palette, const InkColor
         ctrl::Button btn;
         btn.Padding({ 0, 0, 0, 0 }); btn.MinWidth(0); btn.MinHeight(0);
         btn.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
-        btn.BorderThickness({ 0, 0, 0, 0 }); btn.CornerRadius({ 15, 15, 15, 15 });
+        btn.BorderThickness({ 0, 0, 0, 0 }); btn.CornerRadius({ ringRadius, ringRadius, ringRadius, ringRadius });
         btn.Content(ring);
         rings->push_back(ring);
 
@@ -193,28 +208,30 @@ ctrl::Grid MakeSwatchGrid(const std::array<InkColor, N>& palette, const InkColor
     return grid;
 }
 
-// Transparent-background Snipping-Tool live wave preview (zero ugly white box!).
+// Transparent-background Windows 11 Photos / Snipping-Tool live wave preview.
 inline shapes::Path MakeWavePreview(double width, double height, const InkColor& color, double thickness, bool isHighlighter)
 {
     shapes::Path path;
     path.Width(width); path.Height(height);
-    path.Stroke(media::SolidColorBrush(ToWinUiColor(color, !isHighlighter)));
+    // Keep highlighter wave vibrant (full saturation) on dark Acrylic just like Windows 11 Photos!
+    path.Stroke(media::SolidColorBrush(ToWinUiColor(color, true)));
+    path.Opacity(isHighlighter ? 0.92 : 1.0);
     path.StrokeThickness(thickness);
-    path.StrokeStartLineCap(isHighlighter ? media::PenLineCap::Flat : media::PenLineCap::Round);
-    path.StrokeEndLineCap(isHighlighter ? media::PenLineCap::Flat : media::PenLineCap::Round);
+    path.StrokeStartLineCap(media::PenLineCap::Round);
+    path.StrokeEndLineCap(media::PenLineCap::Round);
     path.StrokeLineJoin(media::PenLineJoin::Round);
     media::PathGeometry geom;
     media::PathFigure fig;
     const double midY = height * 0.5;
-    fig.StartPoint({ 14, static_cast<float>(midY + 4) });
+    fig.StartPoint({ 16, static_cast<float>(midY + 6) });
     media::BezierSegment s1;
-    s1.Point1({ static_cast<float>(width * 0.28), static_cast<float>(midY - 16) });
-    s1.Point2({ static_cast<float>(width * 0.42), static_cast<float>(midY - 12) });
+    s1.Point1({ static_cast<float>(width * 0.26), static_cast<float>(midY - 18) });
+    s1.Point2({ static_cast<float>(width * 0.40), static_cast<float>(midY - 14) });
     s1.Point3({ static_cast<float>(width * 0.52), static_cast<float>(midY) });
     media::BezierSegment s2;
-    s2.Point1({ static_cast<float>(width * 0.64), static_cast<float>(midY + 14) });
-    s2.Point2({ static_cast<float>(width * 0.78), static_cast<float>(midY + 12) });
-    s2.Point3({ static_cast<float>(width - 14), static_cast<float>(midY - 4) });
+    s2.Point1({ static_cast<float>(width * 0.65), static_cast<float>(midY + 16) });
+    s2.Point2({ static_cast<float>(width * 0.80), static_cast<float>(midY + 14) });
+    s2.Point3({ static_cast<float>(width - 16), static_cast<float>(midY - 6) });
     fig.Segments().Append(s1); fig.Segments().Append(s2);
     geom.Figures().Append(fig);
     path.Data(geom);

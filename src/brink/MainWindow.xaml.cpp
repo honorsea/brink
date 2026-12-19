@@ -63,6 +63,26 @@ MainWindow::MainWindow()
         }
     });
 
+    // Set native WinUI 3 resize cursor on split-screen splitter
+    ::brink::ui::SetElementCursor(SplitPaneSplitter(), winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeWestEast);
+
+    // Intercept window close to prompt if any open document has unsaved changes
+    if (auto aw = AppWindow())
+    {
+        aw.Closing([this](auto const&, winrt::Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args) {
+            if (m_allowCloseWithoutPrompt || m_isClosed) return;
+            CloseAllInlineOverlays(true);
+            bool anyDirty = false;
+            for (const auto& s : m_sessions)
+                if (IsSessionDirty(s)) { anyDirty = true; break; }
+            if (anyDirty)
+            {
+                args.Cancel(true);
+                if (!m_closePromptOpen) ConfirmCloseWindowAsync();
+            }
+        });
+    }
+
     Closed([this](auto const&, xaml::WindowEventArgs const&) {
         if (m_isClosed) return;
         m_isClosed = true;
@@ -376,7 +396,7 @@ void MainWindow::UpdateStatusText()
 
     std::wstring title = s->displayTitle;
     if (IsSessionDirty(s)) title += L" *";
-    title += L" — brink";
+    title += L" - brink";
     Title(title);
 }
 

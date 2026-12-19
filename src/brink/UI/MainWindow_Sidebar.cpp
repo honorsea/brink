@@ -214,8 +214,9 @@ void MainWindow::EnsureSidebarLoaded()
     grip.Width(5); grip.HorizontalAlignment(xaml::HorizontalAlignment::Right);
     grip.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     grip.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
-    grip.PointerEntered([this](auto const&, auto const&) { m_cursorIsSizeWE = true; SetCursor(LoadCursorW(nullptr, IDC_SIZEWE)); });
-    grip.PointerExited([this](auto const&, auto const&) { if (!m_resizingSidebar && !m_resizingSplit) { m_cursorIsSizeWE = false; SetCursor(LoadCursorW(nullptr, IDC_ARROW)); } });
+    SetElementCursor(grip, winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeWestEast);
+    grip.PointerEntered([this](auto const&, auto const&) { m_cursorIsSizeWE = true; });
+    grip.PointerExited([this](auto const&, auto const&) { if (!m_resizingSidebar && !m_resizingSplit) m_cursorIsSizeWE = false; });
     grip.PointerPressed([this, grip](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
         m_resizingSidebar = true;
         m_sidebarResizeStartX = e.GetCurrentPoint(RootGrid()).Position().X;

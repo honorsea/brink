@@ -157,8 +157,9 @@ void MainWindow::SetCanvasCursor(bool handCursor)
 {
     if (m_cursorIsHand == handCursor) return;
     m_cursorIsHand = handCursor;
-    // Set standard Win32 cursor immediately (works seamlessly over SwapChainPanel with zero WinUI ProtectedCursor subclassing).
-    SetCursor(LoadCursorW(nullptr, handCursor ? IDC_HAND : IDC_ARROW));
+    SetElementCursor(DocumentCanvas(), handCursor
+        ? winrt::Microsoft::UI::Input::InputSystemCursorShape::Hand
+        : winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow);
 }
 
 void MainWindow::RequestVisiblePageText(uint32_t pageIndex)

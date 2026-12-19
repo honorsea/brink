@@ -114,7 +114,7 @@ brink/
 
 ## Feature Checklist
 
-### Implemented (v1 — Milestones 1–7 Complete)
+### Implemented (Beta v0.1.9 - Milestones 1-9 Complete)
 
 - **Shell, Tabs & Windowing**
   - [x] Single-window Mica Alt WinUI 3 shell with strict two-bar chrome (zero top-left branding), unified elevated active tab + toolbar surface, recessed canvas well, and custom Title Bar right-click menu (via HWND subclassing)
@@ -205,32 +205,36 @@ $sb = "x64\Release\stress_bench\stress_bench.exe"
 & $sb --bench-m6 test_pdfs\stress_500.pdf
 ```
 
-### 3. Stage, Register & Package MSIX
+### 3. Stage, Register & Package Self-Contained Signed MSIX (v0.1.9)
 
-> **Important:** Always unregister the existing `brink.pdf` package before registering a new build path/config, and copy `UI\BrinkStyles.xbf` plus **both** `*.png` and `brink.ico` into `AppX\Assets\`.
+`brink.vcxproj` sets `<WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>`, so `Release|x64` packages the full Windows App SDK runtime and VC++ runtime DLLs inside the MSIX with **zero external dependencies**.
+
+> **Important:** Always unregister any existing `brink.pdf` package before registering a new build path/config.
 
 ```powershell
 Stop-Process -Name brink -Force -ErrorAction SilentlyContinue
 Get-AppxPackage brink.pdf | Remove-AppxPackage -ErrorAction SilentlyContinue
 
 $relAppX = "c:\Users\Onur\Desktop\brink\x64\Release\brink\AppX"
+if (Test-Path $relAppX) { Remove-Item $relAppX -Recurse -Force }
 New-Item -ItemType Directory -Force -Path "$relAppX\Assets","$relAppX\UI" | Out-Null
 
-Copy-Item `
-  "x64\Release\brink\brink.exe",
-  "x64\Release\brink\App.xbf",
-  "x64\Release\brink\MainWindow.xbf",
-  "x64\Release\brink\AppxManifest.xml",
-  "x64\Release\brink\resources.pri",
-  "x64\Release\brink\brink.winmd",
-  "x64\Release\brink\Microsoft.Web.WebView2.Core.*" `
-  $relAppX -Force
-
-Copy-Item "x64\Release\brink\UI\BrinkStyles.xbf" "$relAppX\UI\" -Force
+Get-ChildItem "x64\Release\brink" -File |
+  Where-Object { $_.Extension -notin '.pdb','.lib','.exp','.ilk','.iobj','.ipdb','.recipe','.log','.txt' } |
+  Copy-Item -Destination $relAppX -Force
+Get-ChildItem "x64\Release\brink" -Directory | Where-Object { $_.Name -notin 'AppX' } |
+  ForEach-Object { Copy-Item $_.FullName -Destination $relAppX -Recurse -Force }
 Copy-Item "src\brink\Assets\*.png","src\brink\Assets\brink.ico" "$relAppX\Assets\" -Force
 
+# Bundle VC++ runtime DLLs for standalone deployment on clean Windows 11 machines
+foreach ($d in "vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll","msvcp140_1.dll","msvcp140_2.dll","concrt140.dll") {
+  Copy-Item (Join-Path $env:SystemRoot "System32\$d") $relAppX -Force
+}
+
 Add-AppxPackage -Register "$relAppX\AppxManifest.xml"
-winapp package "$relAppX" --output "c:\Users\Onur\Desktop\brink\x64\Release\brink_0.1.0.0_x64.msix"
+
+# Package & sign with self-signed cert (CN=brink)
+winapp package "$relAppX" --output "c:\Users\Onur\Desktop\brink\Release\v0.1.9\brink_0.1.9.0_x64.msix" --cert "c:\Users\Onur\Desktop\brink\Release\v0.1.9\private\brink_signing.pfx" --skip-pri
 ```
 
 ### 4. Launch & Inspect Packaged App

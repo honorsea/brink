@@ -101,6 +101,7 @@ struct MainWindow : MainWindowT<MainWindow>
     void OnOcrPageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnToggleSplitViewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnRootSizeChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const&);
+    void OnToolbarLayoutChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const&);
     void OnSplitterPointerEntered(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
     void OnSplitterPointerExited(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
     void OnSplitSplitterPressed(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
@@ -156,6 +157,7 @@ private:
     void PopulateRecentFilesUi(bool force = false);
     void RefreshVerticalTabsList();
     winrt::Windows::Foundation::IAsyncAction ConfirmCloseDirtySessionAsync(uint64_t sessionId);
+    winrt::Windows::Foundation::IAsyncAction ConfirmCloseWindowAsync();
 
     // Chrome, Theme, Modes, Share, Print, Save, Dialogs (UI/MainWindow_Chrome.cpp)
     void SetBarMode(BarMode mode);
@@ -163,6 +165,7 @@ private:
     void SyncTabThemeAndColors();
     void ApplyVerticalTabsMode(bool enabled, bool openSidebar = true);
     void UpdateResponsiveToolbar(double widthDip);
+    void UpdateCenterToolbarAlignment();
     void ApplyDarkPaperState();
     void SetLayoutMode(::brink::ReadingLayoutMode mode);
     void ToggleFullScreen();
@@ -272,6 +275,7 @@ private:
     bool m_canvasReady = false, m_renderScheduled = false, m_syncingControls = false;
     bool m_sidebarOpen = false, m_fullScreen = false, m_verticalTabs = false, m_organizerOpen = false;
     bool m_subclassInstalled = false, m_isClosed = false;
+    bool m_allowCloseWithoutPrompt = false, m_closePromptOpen = false, m_closeWindowAfterSave = false;
     ::brink::SidebarTab m_sidebarTab = ::brink::SidebarTab::Outline;
     ::brink::AppThemeMode m_themeMode = ::brink::AppThemeMode::System;
     bool m_darkPaperInDarkMode = false;
