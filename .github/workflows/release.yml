@@ -1,0 +1,173 @@
+name: Build and Package brink
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-package:
+    runs-on: windows-latest
+
+    env:
+      CONFIGURATION: Release
+      PLATFORM: x64
+      VCPKG_TRIPLET: x64-windows-static-md
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\.vcpkg-cache,readwrite
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild and detect PlatformToolset
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath | Select-Object -First 1
+          $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+          if (-not $msbuild) { throw "MSBuild.exe not found on runner." }
+
+          $hasV145 = Get-ChildItem "$vsPath\MSBuild\Microsoft\VC" -Recurse -Directory -Filter "v145" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $toolset = if ($hasV145) { "v145" } else { "v143" }
+          if ($toolset -ne "v145") {
+            Write-Warning "PlatformToolset v145 not found on this runner image; falling back to v143."
+          }
+
+          "MSBUILD_EXE=$msbuild" | Out-File $env:GITHUB_ENV -Append
+          "PLATFORM_TOOLSET=$toolset" | Out-File $env:GITHUB_ENV -Append
+          Write-Host "Using MSBuild: $msbuild (Toolset: $toolset)"
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}\.vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ env.VCPKG_TRIPLET }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ env.VCPKG_TRIPLET }}-
+
+      - name: Install vcpkg dependencies (x64-windows-static-md)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "${{ github.workspace }}\.vcpkg-cache" | Out-Null
+          $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
+          $baseline = (Get-Content "vcpkg.json" -Raw | ConvertFrom-Json).'builtin-baseline'
+
+          # Ensure the runner's vcpkg checkout contains the pinned 2026 baseline commit
+          git -C $vcpkgRoot cat-file -e "$baseline^{commit}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            git -C $vcpkgRoot fetch --depth=1 origin $baseline
+            if ($LASTEXITCODE -ne 0) {
+              git -C $vcpkgRoot fetch origin master
+            }
+          }
+
+          & "$vcpkgRoot\vcpkg.exe" install `
+            --triplet $env:VCPKG_TRIPLET `
+            --x-install-root="${{ github.workspace }}\vcpkg_installed"
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed." }
+
+      - name: Restore NuGet packages and build brink.sln (Release|x64)
+        shell: pwsh
+        run: |
+          & $env:MSBUILD_EXE brink.sln /t:Restore /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /p:RestoreConfigFile=NuGet.Config /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw "NuGet restore failed." }
+
+          & $env:MSBUILD_EXE brink.sln /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /p:PlatformToolset=$env:PLATFORM_TOOLSET /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw "MSBuild failed." }
+
+      - name: Run headless regression tests (stress_bench)
+        shell: pwsh
+        run: |
+          .\x64\Release\stress_bench\stress_bench.exe --test-all
+          if ($LASTEXITCODE -ne 0) { throw "stress_bench --test-all failed." }
+
+      - name: Stage self-contained AppX layout
+        shell: pwsh
+        run: |
+          [xml]$manifest = Get-Content "src\brink\Package.appxmanifest"
+          $version = $manifest.Package.Identity.Version
+          "APP_VERSION=$version" | Out-File $env:GITHUB_ENV -Append
+
+          $srcOut = "${{ github.workspace }}\x64\Release\brink"
+          $relAppX = "$srcOut\AppX"
+          if (Test-Path $relAppX) { Remove-Item $relAppX -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path "$relAppX\Assets","$relAppX\UI" | Out-Null
+
+          Get-ChildItem $srcOut -File |
+            Where-Object { $_.Extension -notin '.pdb','.lib','.exp','.ilk','.iobj','.ipdb','.recipe','.log','.txt' } |
+            Copy-Item -Destination $relAppX -Force
+
+          Get-ChildItem $srcOut -Directory |
+            Where-Object { $_.Name -notin 'AppX' } |
+            ForEach-Object { Copy-Item $_.FullName -Destination $relAppX -Recurse -Force }
+
+          Copy-Item "src\brink\Assets\*.png","src\brink\Assets\brink.ico" "$relAppX\Assets\" -Force
+
+          foreach ($d in "vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll","msvcp140_1.dll","msvcp140_2.dll","concrt140.dll") {
+            Copy-Item (Join-Path $env:SystemRoot "System32\$d") $relAppX -Force
+          }
+
+          # Sanity checks for critical staged files
+          foreach ($req in "$relAppX\AppxManifest.xml", "$relAppX\brink.exe", "$relAppX\UI\BrinkStyles.xbf") {
+            if (-not (Test-Path $req)) { throw "Missing required staged file: $req" }
+          }
+
+          "APPX_DIR=$relAppX" | Out-File $env:GITHUB_ENV -Append
+
+      - name: Pack and sign MSIX
+        env:
+          BASE64_PFX: ${{ secrets.BASE64_ENCODED_PFX }}
+          PFX_PASSWORD: ${{ secrets.PFX_PASSWORD }}
+        shell: pwsh
+        run: |
+          $kitBin = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64"
+          if (-not (Test-Path "$kitBin\makeappx.exe")) {
+            $kitBin = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
+          }
+
+          $outDir = "${{ github.workspace }}\dist"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $msixPath = "$outDir\brink_$($env:APP_VERSION)_x64.msix"
+
+          & "$kitBin\makeappx.exe" pack /d "$env:APPX_DIR" /p "$msixPath" /o
+          if ($LASTEXITCODE -ne 0) { throw "makeappx pack failed." }
+
+          if ($env:BASE64_PFX) {
+            $pfxPath = "${{ runner.temp }}\brink_signing.pfx"
+            [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:BASE64_PFX))
+
+            $signArgs = @("sign", "/fd", "SHA256", "/f", $pfxPath)
+            if ($env:PFX_PASSWORD) {
+              $signArgs += @("/p", $env:PFX_PASSWORD)
+            }
+            $signArgs += @("/tr", "http://timestamp.digicert.com", "/td", "SHA256", $msixPath)
+
+            & "$kitBin\signtool.exe" @signArgs
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed." }
+
+            # Export public .cer (no private key) for sideloading on clean machines
+            $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfxPath, $env:PFX_PASSWORD)
+            [System.IO.File]::WriteAllBytes("$outDir\brink_signing.cer", $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+            Remove-Item $pfxPath -Force
+          } else {
+            Write-Warning "BASE64_ENCODED_PFX secret is empty — produced an unsigned MSIX."
+          }
+
+      - name: Upload MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: brink-${{ env.APP_VERSION }}-x64-msix
+          path: ${{ github.workspace }}\dist\*
+
+      - name: Attach to GitHub Release (on version tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ github.workspace }}\dist\*
+          generate_release_notes: true
