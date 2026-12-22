@@ -301,7 +301,7 @@ bool TestM3_LayoutTextSearchState()
     fsOpts.pageMode = brink::PageViewMode::SinglePage;
     fsOpts.fullScreen = true;
     auto fsLayout = brink::PageLayoutCalculator::Compute(sizes, fsOpts);
-    CHECK_TRUE(fsLayout.pages[0].xPt == 0.0f && fsLayout.pages[0].yPt == 0.0f && fsLayout.totalWidthPt == 612.0f, "Full-screen removes outer margins");
+    CHECK_TRUE(fsLayout.pages[0].xPt == 0.0f && fsLayout.pages[0].yPt == 0.0f && fsLayout.contentWidthPt == 612.0f, "Full-screen removes outer margins");
 
     TempTestDir dir(L"m3");
     const fs::path pdf = dir.path / L"doc.pdf", stPath = dir.path / L"state.json";
