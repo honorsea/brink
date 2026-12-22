@@ -422,9 +422,9 @@ void MainWindow::RepositionActiveInlineOverlay()
         float pL = 0, pT = 0, pW = 0, pH = 0;
         if (m_renderer->PageRectDip(m_selectedStrokeSnapshot.pageIndex, vp, pL, pT, pW, pH))
         {
-            const auto b = m_selectedStrokeSnapshot.bounds;
-            ctrl::Canvas::SetLeft(m_strokeMiniBar, std::max(8.0, double(pL + b.x0 * z)));
-            ctrl::Canvas::SetTop(m_strokeMiniBar, std::max(6.0, double(pT + b.y0 * z - 44.0)));
+            const auto& b = m_selectedStrokeSnapshot.bounds;
+            ctrl::Canvas::SetLeft(m_strokeMiniBar, std::max(8.0, double(pL + b.minX * z)));
+            ctrl::Canvas::SetTop(m_strokeMiniBar, std::max(6.0, double(pT + b.minY * z - 44.0)));
         }
     }
 }

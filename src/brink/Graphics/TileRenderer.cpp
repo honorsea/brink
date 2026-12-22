@@ -1058,9 +1058,9 @@ void TileRenderer::DrawPageOverlaysLocked(ID2D1DeviceContext3* ctx, const Visibl
     // Selected ink stroke selection frame & 4 corner resize handles
     if (m_hasSelectedStroke && m_selectedStroke.pageIndex == info.pageIndex && !m_selectedStroke.points.empty())
     {
-        const PdfRect sb = m_selectedStroke.bounds;
+        const InkBounds& sb = m_selectedStroke.bounds;
         const float pad = std::max(3.0f, m_selectedStroke.baseWidthPt * 0.6f) + 2.0f * invZ;
-        const float x0 = sb.x0 - pad, y0 = sb.y0 - pad, x1 = sb.x1 + pad, y1 = sb.y1 + pad;
+        const float x0 = sb.minX - pad, y0 = sb.minY - pad, x1 = sb.maxX + pad, y1 = sb.maxY + pad;
         m_solidBrush->SetColor(D2D1::ColorF(0.0f, 0.47f, 0.84f, 0.78f));
         ctx->DrawRectangle(D2D1::RectF(x0, y0, x1, y1), m_solidBrush.get(), 1.1f * invZ);
         drawHandle(x0, y0); drawHandle(x1, y0); drawHandle(x1, y1); drawHandle(x0, y1);
@@ -1099,7 +1099,7 @@ void TileRenderer::DrawPageOverlaysLocked(ID2D1DeviceContext3* ctx, const Visibl
             if (fac && SUCCEEDED(fac->CreatePathGeometry(geo.put())))
             {
                 float vx[3], vy[3];
-                sh.TriangleVertices(vx, vy);
+                sh.TriangleVertices(vx[0], vy[0], vx[1], vy[1], vx[2], vy[2]);
                 winrt::com_ptr<ID2D1GeometrySink> sink;
                 if (SUCCEEDED(geo->Open(sink.put())))
                 {
@@ -1150,7 +1150,7 @@ void TileRenderer::DrawPageOverlaysLocked(ID2D1DeviceContext3* ctx, const Visibl
             m_solidBrush->SetColor(D2D1::ColorF(0.0f, 0.47f, 0.84f, 0.45f));
             ctx->DrawRectangle(D2D1::RectF(sb.x0 - 2.0f * invZ, sb.y0 - 2.0f * invZ, sb.x1 + 2.0f * invZ, sb.y1 + 2.0f * invZ), m_solidBrush.get(), 1.0f * invZ);
             float vx[3], vy[3];
-            m_selectedShape.TriangleVertices(vx, vy);
+            m_selectedShape.TriangleVertices(vx[0], vy[0], vx[1], vy[1], vx[2], vy[2]);
             drawHandle(vx[0], vy[0]); drawHandle(vx[1], vy[1]); drawHandle(vx[2], vy[2]);
         }
         else

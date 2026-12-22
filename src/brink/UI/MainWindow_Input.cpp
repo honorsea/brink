@@ -142,7 +142,7 @@ int HitTestShapeHandle(const ::brink::ShapeAnnot& sh, float xPt, float yPt, floa
     if (sh.kind == ::brink::ShapeKind::Triangle && sh.hasCustomTriangle)
     {
         float vx[3], vy[3];
-        sh.TriangleVertices(vx, vy);
+        sh.TriangleVertices(vx[0], vy[0], vx[1], vy[1], vx[2], vy[2]);
         if (nearPt(vx[0], vy[0])) return 20;
         if (nearPt(vx[1], vy[1])) return 21;
         if (nearPt(vx[2], vy[2])) return 22;
@@ -164,8 +164,8 @@ int HitTestShapeHandle(const ::brink::ShapeAnnot& sh, float xPt, float yPt, floa
 int HitTestStrokeCorner(const ::brink::InkStroke& st, float xPt, float yPt, float zoom, float tolPt) noexcept
 {
     const float pad = std::max(3.0f, st.baseWidthPt * 0.6f) + 2.0f / std::max(0.25f, zoom);
-    const float x0 = st.bounds.x0 - pad, y0 = st.bounds.y0 - pad;
-    const float x1 = st.bounds.x1 + pad, y1 = st.bounds.y1 + pad;
+    const float x0 = st.bounds.minX - pad, y0 = st.bounds.minY - pad;
+    const float x1 = st.bounds.maxX + pad, y1 = st.bounds.maxY + pad;
     auto nearPt = [xPt, yPt, tolPt](float hx, float hy) noexcept { return std::hypot(xPt - hx, yPt - hy) <= tolPt; };
     if (nearPt(x0, y0)) return 1; // TL
     if (nearPt(x1, y0)) return 2; // TR
@@ -309,7 +309,7 @@ void MainWindow::HandleCanvasPointerDown(float xDip, float yDip, xaml::Input::Po
             capture(); handled = true; return;
         }
         const float pad = std::max(4.0f, m_selectedStrokeSnapshot.baseWidthPt * 0.6f) + handleTolPt * 0.5f;
-        if (m_selectedStrokeSnapshot.bounds.Contains(px, py, pad))
+        if (m_selectedStrokeSnapshot.bounds.IntersectsExpanded(px, py, px, py, pad))
         {
             m_strokeDragHandle = 0; m_strokeDragStartXPt = px; m_strokeDragStartYPt = py; m_strokeDragOrig = m_selectedStrokeSnapshot;
             capture(); handled = true; return;
@@ -466,10 +466,10 @@ void MainWindow::HandleCanvasPointerMove(float xDip, float yDip, bool& handled)
             }
             else
             {
-                const ::brink::PdfRect ob = m_strokeDragOrig.bounds;
-                const float ow = std::max(4.0f, ob.Width()), oh = std::max(4.0f, ob.Height());
-                const float ax = (m_strokeDragHandle == 1 || m_strokeDragHandle == 4) ? ob.x1 : ob.x0;
-                const float ay = (m_strokeDragHandle == 1 || m_strokeDragHandle == 2) ? ob.y1 : ob.y0;
+                const ::brink::InkBounds& ob = m_strokeDragOrig.bounds;
+                const float ow = std::max(4.0f, ob.maxX - ob.minX), oh = std::max(4.0f, ob.maxY - ob.minY);
+                const float ax = (m_strokeDragHandle == 1 || m_strokeDragHandle == 4) ? ob.maxX : ob.minX;
+                const float ay = (m_strokeDragHandle == 1 || m_strokeDragHandle == 2) ? ob.maxY : ob.minY;
                 const float nx = (m_strokeDragHandle == 1 || m_strokeDragHandle == 4) ? (ax - px) : (px - ax);
                 const float ny = (m_strokeDragHandle == 1 || m_strokeDragHandle == 2) ? (ay - py) : (py - ay);
                 const float sx = std::clamp(nx / ow, 0.12f, 12.0f);
@@ -588,10 +588,10 @@ void MainWindow::HandleCanvasPointerUp(float xDip, float yDip, xaml::Input::Poin
     {
         m_strokeDragHandle = -1;
         release();
-        const bool moved = (std::abs(m_selectedStrokeSnapshot.bounds.x0 - m_strokeDragOrig.bounds.x0) > 0.25f ||
-                            std::abs(m_selectedStrokeSnapshot.bounds.y0 - m_strokeDragOrig.bounds.y0) > 0.25f ||
-                            std::abs(m_selectedStrokeSnapshot.bounds.x1 - m_strokeDragOrig.bounds.x1) > 0.25f ||
-                            std::abs(m_selectedStrokeSnapshot.bounds.y1 - m_strokeDragOrig.bounds.y1) > 0.25f);
+        const bool moved = (std::abs(m_selectedStrokeSnapshot.bounds.minX - m_strokeDragOrig.bounds.minX) > 0.25f ||
+                            std::abs(m_selectedStrokeSnapshot.bounds.minY - m_strokeDragOrig.bounds.minY) > 0.25f ||
+                            std::abs(m_selectedStrokeSnapshot.bounds.maxX - m_strokeDragOrig.bounds.maxX) > 0.25f ||
+                            std::abs(m_selectedStrokeSnapshot.bounds.maxY - m_strokeDragOrig.bounds.maxY) > 0.25f);
         if (moved)
         {
             if (auto s = ActiveSession(); s && s->annotations)
@@ -998,10 +998,10 @@ void MainWindow::OnRootKeyDown(winrt::Windows::Foundation::IInspectable const&, 
 
     const auto& vp = v->State();
     const bool discrete = r->IsDiscreteMode();
-    const bool canPanLeft  = (vp.scrollX > v->MinScrollX() + 3.0f);
-    const bool canPanRight = (vp.scrollX < v->MaxScrollX() - 3.0f);
-    const bool canPanUp    = (vp.scrollY > v->MinScrollY() + 3.0f);
-    const bool canPanDown  = (vp.scrollY < v->MaxScrollY() - 3.0f);
+    const bool canPanLeft  = (vp.scrollX > v->MinScrollX(vp.zoom) + 3.0f);
+    const bool canPanRight = (vp.scrollX < v->MaxScrollX(vp.zoom) - 3.0f);
+    const bool canPanUp    = (vp.scrollY > v->MinScrollY(vp.zoom) + 3.0f);
+    const bool canPanDown  = (vp.scrollY < v->MaxScrollY(vp.zoom) - 3.0f);
     const bool fitsY = (!canPanUp && !canPanDown);
 
     // Edge-aware arrow navigation: pans when room remains in that direction, cleanly steps pages at edges!

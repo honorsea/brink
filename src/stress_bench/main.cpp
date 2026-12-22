@@ -512,11 +512,14 @@ bool TestM7_ClearInkAutoShapeCacheAndShutdown()
     // Gentle 45-degree magnetic line snapping (4.5 deg tolerance)
     {
         float sx = 100.0f, sy = 104.0f; // ~2.3 deg off 0 deg -> snaps to horizontal
-        CHECK_TRUE(brink::SnapLineEndpointAngle(0.0f, 100.0f, sx, sy, 4.5f) && std::fabs(sy - 100.0f) < 0.05f, "SnapLineEndpointAngle snaps within 4.5 deg of 0 deg");
+        brink::SnapLineEndpointAngle(sx, sy, 0.0f, 100.0f, 4.5f);
+        CHECK_TRUE(std::fabs(sy - 100.0f) < 0.05f, "SnapLineEndpointAngle snaps within 4.5 deg of 0 deg");
         float dx = 100.0f, dy = 103.0f; // ~45.8 deg -> snaps to 45 deg
-        CHECK_TRUE(brink::SnapLineEndpointAngle(0.0f, 0.0f, dx, dy, 4.5f) && std::fabs(dx - dy) < 0.05f, "SnapLineEndpointAngle snaps within 4.5 deg of 45 deg");
+        brink::SnapLineEndpointAngle(dx, dy, 0.0f, 0.0f, 4.5f);
+        CHECK_TRUE(std::fabs(dx - dy) < 0.05f, "SnapLineEndpointAngle snaps within 4.5 deg of 45 deg");
         float fx = 100.0f, fy = 36.4f; // ~20 deg -> must NOT snap
-        CHECK_TRUE(!brink::SnapLineEndpointAngle(0.0f, 0.0f, fx, fy, 4.5f) && std::fabs(fy - 36.4f) < 0.01f, "SnapLineEndpointAngle leaves 20 deg unsnapped");
+        brink::SnapLineEndpointAngle(fx, fy, 0.0f, 0.0f, 4.5f);
+        CHECK_TRUE(std::fabs(fy - 36.4f) < 0.01f, "SnapLineEndpointAngle leaves 20 deg unsnapped");
     }
 
     // ClearInk clears both ink strokes AND smart-text highlights atomically, and Undo restores both
@@ -525,10 +528,10 @@ bool TestM7_ClearInkAutoShapeCacheAndShutdown()
         const uint64_t sid = clearStore.AddStroke(MakeStroke(0, 20, 20, 120, 20));
         clearStore.AddHighlight({ 0, 0, { 1, 0.9f, 0.2f, 0.45f }, { brink::TextQuad::FromRect({ 20, 50, 140, 68 }) }, {}, "hl" });
         CHECK_TRUE(clearStore.HitTestStroke(0, 70.0f, 20.0f, 6.0f).value_or(0) == sid, "HitTestStroke finds individual ink stroke");
-        auto movedStroke = clearStore.TryGetStroke(sid);
-        CHECK_TRUE(movedStroke.has_value(), "TryGetStroke returns stroke copy");
-        for (auto& pt : movedStroke->points) { pt.x += 25.0f; pt.y += 15.0f; }
-        const uint64_t sid2 = clearStore.UpdateStrokeFull(sid, *movedStroke);
+        brink::InkStroke movedStroke{};
+        CHECK_TRUE(clearStore.TryGetStroke(sid, movedStroke), "TryGetStroke returns stroke copy");
+        for (auto& pt : movedStroke.points) { pt.xPt += 25.0f; pt.yPt += 15.0f; }
+        const uint64_t sid2 = clearStore.UpdateStrokeFull(sid, movedStroke);
         CHECK_TRUE(sid2 != 0 && clearStore.HitTestStroke(0, 95.0f, 35.0f, 6.0f).value_or(0) == sid2, "UpdateStrokeFull moves individual ink stroke");
         CHECK_TRUE(clearStore.ClearInk(0) && clearStore.GetPageStrokes(0).empty() && clearStore.GetPageHighlights(0).empty(), "ClearInk removes both strokes and smart-text highlights");
         CHECK_TRUE(clearStore.Undo() && clearStore.GetPageStrokes(0).size() == 1 && clearStore.GetPageHighlights(0).size() == 1, "Undo restores both strokes and highlights after ClearInk");
