@@ -33,6 +33,7 @@ MainWindow::MainWindow()
     ::brink::ui::L10n::SetLanguage(m_language);
     m_darkPaperInDarkMode = m_appState.darkPaperInDarkMode;
     m_verticalTabs = m_appState.verticalTabs;
+    m_splitHorizontal = m_appState.splitHorizontal;
 
     m_graphics = std::make_unique<::brink::GraphicsDevice>();
     m_renderer = std::make_unique<::brink::TileRenderer>(nullptr);
@@ -117,6 +118,7 @@ void MainWindow::ShutdownAllResources()
         m_subclassInstalled = false;
     }
     if (m_activeToolFlyout) { try { m_activeToolFlyout.Hide(); } catch (...) {} m_activeToolFlyout = nullptr; }
+    CleanupPrintResources();
     StopReadAloudSpeech();
     if (m_mediaPlayer)
     {
@@ -273,6 +275,7 @@ void MainWindow::CaptureAndSaveAppState()
     m_appState.language = m_language;
     m_appState.darkPaperInDarkMode = m_darkPaperInDarkMode;
     m_appState.verticalTabs = m_verticalTabs;
+    m_appState.splitHorizontal = m_splitHorizontal;
     ::brink::AppStateStore::Save(m_statePath, m_appState);
 }
 
@@ -282,7 +285,11 @@ void MainWindow::SaveActiveSessionReadingState()
     if (!s || !s->isOpen || s->filePath.empty() || !m_viewport || !m_renderer) return;
     const auto& vp = m_viewport->State();
     s->hasSavedViewport = true; s->scrollX = vp.scrollX; s->scrollY = vp.scrollY; s->zoom = vp.zoom;
-    ::brink::FileReadingState rs{ m_renderer->CurrentPageIndex(vp), vp.zoom, s->layoutMode, s->twoPageCoverOffset };
+    ::brink::FileReadingState rs{
+        m_renderer->CurrentPageIndex(vp), vp.zoom,
+        s->layout.pageMode, s->layout.continuousScroll,
+        s->layout.twoPageCoverOffset, s->layout.multiPageCount
+    };
     ::brink::AppStateStore::UpdateFileState(m_appState, s->filePath, rs);
 }
 
@@ -297,12 +304,13 @@ void MainWindow::OnCanvasLoaded(winrt::Windows::Foundation::IInspectable const&,
         if (m_inkInput) m_inkInput->UpdateViewportState(vp);
         if (m_renderer) m_renderer->ScheduleVisibleTiles(vp, settled);
         RequestRender();
-        if (m_editingFreeText || m_editingNote || m_editingForm || m_selectedShapeId != 0) RepositionActiveInlineOverlay();
-        if (m_splitOpen && m_splitSyncScroll && m_splitViewport && m_splitRenderer && !vp.isInteracting)
-            m_splitViewport->ScrollToY(vp.scrollY, false);
+        if (m_editingFreeText || m_editingNote || m_editingForm || m_selectedShapeId != 0 || m_selectedStrokeId != 0)
+            RepositionActiveInlineOverlay();
+        if (m_splitOpen && m_splitSyncScroll && !m_syncingSplitScroll && !m_splitFocused)
+            SyncSplitPaneFrom(true);
         if (settled)
         {
-            UpdateStatusText();
+            if (!m_splitFocused) UpdateStatusText();
             RequestVisiblePageFormFields();
             if (m_renderer) RequestVisiblePageText(m_renderer->CurrentPageIndex(vp));
         }
@@ -317,6 +325,21 @@ void MainWindow::OnCanvasLoaded(winrt::Windows::Foundation::IInspectable const&,
                 if (auto act = ActiveSession()) UpdateTabHeader(act);
                 RefreshToolbarUi();
                 if (m_sidebarOpen && m_sidebarTab == ::brink::SidebarTab::Annotations) PopulateAnnotationsList();
+            });
+        },
+        [this]() {
+            if (m_dispatcher) m_dispatcher.TryEnqueue([this]() {
+                if (m_isClosed) return;
+                if (auto act = ActiveSession()) act->hasStylusAutoEnteredMarkup = true;
+                m_toolSettings.activeTool = ::brink::InkTool::Pen;
+                m_toolSettings.lastInkKind = ::brink::InkStrokeKind::Pen;
+                if (m_barMode != BarMode::Markup) SetBarMode(BarMode::Markup);
+                else RefreshToolbarUi();
+            });
+        },
+        [this](const ::brink::ForwardedPenEvent& ev) {
+            if (m_dispatcher) m_dispatcher.TryEnqueue([this, ev]() {
+                if (!m_isClosed) HandleForwardedPenEvent(ev);
             });
         }
     });
@@ -340,14 +363,35 @@ void MainWindow::UpdateCanvasSize()
     m_viewport->SetViewportSize(wDip, hDip, scale);
     m_inkInput->UpdateViewportState(m_viewport->State());
 
-    if (auto s = ActiveSession(); s && s->isOpen && !s->hasSavedViewport)
+    if (auto s = ActiveSession(); s && s->isOpen && m_renderer->HasDocument())
     {
-        const float z = (s->layoutMode == ::brink::ReadingLayoutMode::Continuous)
-            ? m_renderer->FitWidthZoom(wDip)
-            : m_renderer->FitPageZoom(wDip, hDip, 0);
-        const float y = (s->layoutMode == ::brink::ReadingLayoutMode::Continuous) ? 0.0f : m_renderer->PageCenterYDip(0, z, hDip);
-        m_viewport->SetZoomAndScroll(z, 0.0f, y, false);
-        s->hasSavedViewport = true;
+        const float effW = m_viewport->EffectiveWidthDip();
+        if (m_renderer->SetViewportAspect(effW / std::max(1.0f, hDip)))
+        {
+            s->layout = m_renderer->Layout();
+            m_viewport->SetContentSize(m_renderer->ContentWidthPt(), m_renderer->ContentHeightPt());
+        }
+        if (!s->hasSavedViewport)
+        {
+            const float z = s->layout.continuousScroll
+                ? m_renderer->FitWidthZoom(effW, 0)
+                : m_renderer->FitPageZoom(effW, hDip, 0);
+            const float y = s->layout.continuousScroll ? 0.0f : m_renderer->PageCenterYDip(0, z, hDip);
+            m_viewport->SetZoomCentered(z, y, false);
+            s->hasSavedViewport = true;
+        }
+        else if (s->zoomFitMode != ::brink::ZoomFitMode::Manual)
+        {
+            const auto& vp = m_viewport->State();
+            const uint32_t cur = m_renderer->CurrentPageIndex(vp);
+            const float z = (s->zoomFitMode == ::brink::ZoomFitMode::FitWidth)
+                ? m_renderer->FitWidthZoom(effW, cur)
+                : m_renderer->FitPageZoom(effW, hDip, cur);
+            const float y = (s->zoomFitMode == ::brink::ZoomFitMode::FitPage || m_renderer->IsDiscreteMode())
+                ? m_renderer->PageCenterYDip(cur, z, hDip)
+                : std::max(0.0f, vp.scrollY * (z / std::max(0.05f, vp.zoom)));
+            m_viewport->SetZoomCentered(z, y, false);
+        }
     }
     m_renderer->ScheduleVisibleTiles(m_viewport->State(), true);
     RenderFrame(); // Render synchronously on resize to prevent 1-frame left flash when toggling sidebar!
@@ -374,8 +418,11 @@ void MainWindow::RenderFrame()
 
 void MainWindow::UpdateStatusText()
 {
+    auto* r = ActiveRenderer();
+    auto* v = ActiveViewport();
     auto s = ActiveSession();
-    if (!s || !s->isOpen || !m_renderer || !m_viewport)
+    const bool hasActiveDoc = (r && v && r->HasDocument());
+    if (!hasActiveDoc)
     {
         PageJumpPanel().Visibility(xaml::Visibility::Collapsed);
         PageJumpDivider().Visibility(xaml::Visibility::Collapsed);
@@ -387,30 +434,34 @@ void MainWindow::UpdateStatusText()
     PageJumpPanel().Visibility(compact ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
     PageJumpDivider().Visibility(compact ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
 
-    const auto& vp = m_viewport->State();
-    const uint32_t cur = m_renderer->CurrentPageIndex(vp);
-    const uint32_t total = m_renderer->PageCount();
+    const auto& vp = v->State();
+    const uint32_t cur = r->CurrentPageIndex(vp);
+    const uint32_t total = r->PageCount();
     const int pct = static_cast<int>(std::lround((vp.zoom / 1.333333f) * 100.0f));
     if (PageJumpBox().FocusState() == xaml::FocusState::Unfocused) PageJumpBox().Text(std::to_wstring(cur + 1));
     PageCountText().Text(std::wstring(::brink::ui::T(::brink::ui::Str::OfTotalFormat)) + std::to_wstring(total));
     ZoomPercentText().Text(std::to_wstring(pct) + L"%");
 
-    std::wstring title = s->displayTitle;
-    if (IsSessionDirty(s)) title += L" *";
-    title += L" - brink";
-    Title(title);
+    if (s && s->isOpen)
+    {
+        std::wstring title = s->displayTitle;
+        if (IsSessionDirty(s)) title += L" *";
+        title += L" - brink";
+        Title(title);
+    }
 }
 
 void MainWindow::HandleDiscretePageStep(int delta)
 {
+    if (IsSplitFocused()) { HandleSplitDiscretePageStep(delta); return; }
     auto s = ActiveSession();
     if (!s || !s->isOpen || !m_renderer || !m_viewport) return;
     const auto& vp = m_viewport->State();
     const uint32_t cur = m_renderer->CurrentPageIndex(vp);
     const uint32_t next = (delta > 0) ? m_renderer->NextSpreadRowPage(cur) : m_renderer->PrevSpreadRowPage(cur);
     if (next == cur) return;
-    // When zoomed in taller than the viewport (or in Continuous mode), jump to the TOP of the target page!
-    const bool center = m_renderer->IsDiscreteMode() && (m_renderer->ContentHeightPt() * vp.zoom <= vp.viewportHeightDip + 2.0f);
+    const bool center = m_renderer->IsDiscreteMode() &&
+        (s->zoomFitMode == ::brink::ZoomFitMode::FitPage || m_renderer->ContentHeightPt() * vp.zoom <= vp.viewportHeightDip + 2.0f);
     JumpToPage(next, center, false);
 }
 

@@ -10,6 +10,7 @@
 
 namespace xaml = winrt::Microsoft::UI::Xaml;
 namespace ctrl = winrt::Microsoft::UI::Xaml::Controls;
+namespace media = winrt::Microsoft::UI::Xaml::Media;
 using winrt::Windows::System::VirtualKey;
 using namespace ::brink::ui;
 
@@ -138,6 +139,15 @@ int HitTestShapeHandle(const ::brink::ShapeAnnot& sh, float xPt, float yPt, floa
         if (nearPt(sh.x1, sh.y1)) return 11;
         return -1;
     }
+    if (sh.kind == ::brink::ShapeKind::Triangle && sh.hasCustomTriangle)
+    {
+        float vx[3], vy[3];
+        sh.TriangleVertices(vx, vy);
+        if (nearPt(vx[0], vy[0])) return 20;
+        if (nearPt(vx[1], vy[1])) return 21;
+        if (nearPt(vx[2], vy[2])) return 22;
+        return -1;
+    }
     const ::brink::PdfRect b = sh.Bounds();
     const float mx = (b.x0 + b.x1) * 0.5f, my = (b.y0 + b.y1) * 0.5f;
     if (nearPt(b.x0, b.y0)) return 1; // TL
@@ -148,6 +158,19 @@ int HitTestShapeHandle(const ::brink::ShapeAnnot& sh, float xPt, float yPt, floa
     if (nearPt(mx,   b.y1)) return 6; // B
     if (nearPt(b.x0, b.y1)) return 7; // BL
     if (nearPt(b.x0, my))   return 8; // L
+    return -1;
+}
+
+int HitTestStrokeCorner(const ::brink::InkStroke& st, float xPt, float yPt, float zoom, float tolPt) noexcept
+{
+    const float pad = std::max(3.0f, st.baseWidthPt * 0.6f) + 2.0f / std::max(0.25f, zoom);
+    const float x0 = st.bounds.x0 - pad, y0 = st.bounds.y0 - pad;
+    const float x1 = st.bounds.x1 + pad, y1 = st.bounds.y1 + pad;
+    auto nearPt = [xPt, yPt, tolPt](float hx, float hy) noexcept { return std::hypot(xPt - hx, yPt - hy) <= tolPt; };
+    if (nearPt(x0, y0)) return 1; // TL
+    if (nearPt(x1, y0)) return 2; // TR
+    if (nearPt(x1, y1)) return 3; // BR
+    if (nearPt(x0, y1)) return 4; // BL
     return -1;
 }
 
@@ -223,75 +246,78 @@ void MainWindow::CommitSmartHighlightFromSelection()
     if (m_sidebarOpen && m_sidebarTab == ::brink::SidebarTab::Annotations) PopulateAnnotationsList();
 }
 
-void MainWindow::OnCanvasPointerPressed(winrt::Windows::Foundation::IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args)
+// Forwarded Thread-3 stylus events for non-ink tools (SmartText Highlighter, Shapes, TextBox, StickyNote, Select/Pan).
+void MainWindow::HandleForwardedPenEvent(const ::brink::ForwardedPenEvent& ev)
+{
+    SetSplitFocused(false);
+    bool handled = false;
+    if (ev.kind == ::brink::ForwardedPenEvent::Kind::Press)
+        HandleCanvasPointerDown(ev.xDip, ev.yDip, nullptr, handled);
+    else if (ev.kind == ::brink::ForwardedPenEvent::Kind::Move)
+        HandleCanvasPointerMove(ev.xDip, ev.yDip, handled);
+    else if (ev.kind == ::brink::ForwardedPenEvent::Kind::Release)
+        HandleCanvasPointerUp(ev.xDip, ev.yDip, nullptr, handled);
+    else
+        HandleCanvasPointerCancel();
+}
+
+void MainWindow::HandleCanvasPointerDown(float xDip, float yDip, xaml::Input::Pointer const& capturePtr, bool& handled)
 {
     auto s = ActiveSession();
     if (!s || !s->isOpen || !m_renderer || !m_viewport) return;
 
-    const auto dev = args.Pointer().PointerDeviceType();
-    const auto pt = args.GetCurrentPoint(DocumentCanvas());
-    const auto props = pt.Properties();
-
-    // 1. Middle-mouse pan
-    if (dev == winrt::Microsoft::UI::Input::PointerDeviceType::Mouse && props.IsMiddleButtonPressed())
-    {
-        m_middlePanning = true; m_middleLastX = pt.Position().X; m_middleLastY = pt.Position().Y;
-        DocumentCanvas().CapturePointer(args.Pointer());
-        args.Handled(true);
-        return;
-    }
-
-    // 2. Ink/Eraser UI pointer handling
-    if (m_inkInput && m_inkInput->HandleUiPointerPressed(DocumentCanvas(), args)) { ClearShapeSelection(); return; }
-
-    // 3. Determine whether Touch should draw/place markup tools (when Draw with Touch is ON) or pan/zoom!
+    auto capture = [&]() { if (capturePtr) DocumentCanvas().CapturePointer(capturePtr); };
     const bool isSmartHl = (m_toolSettings.activeTool == ::brink::InkTool::Highlighter && m_toolSettings.highlighterMode == ::brink::HighlighterMode::SmartText);
-    const bool touchCanAct = (dev == winrt::Microsoft::UI::Input::PointerDeviceType::Touch) && m_toolSettings.drawWithTouchOrMouse &&
-        (m_toolSettings.activeTool == ::brink::InkTool::Shape || m_toolSettings.activeTool == ::brink::InkTool::TextBox ||
-         m_toolSettings.activeTool == ::brink::InkTool::StickyNote || isSmartHl || m_selectedShapeId != 0);
-
-    if ((dev == winrt::Microsoft::UI::Input::PointerDeviceType::Touch && !touchCanAct) ||
-        dev == winrt::Microsoft::UI::Input::PointerDeviceType::Touchpad)
-    {
-        m_viewport->OnPointerPressed(args);
-        return;
-    }
-
-    if (dev == winrt::Microsoft::UI::Input::PointerDeviceType::Mouse && !props.IsLeftButtonPressed()) return;
 
     CloseAllInlineOverlays(true);
     uint32_t pi = 0; float px = 0, py = 0;
-    if (!m_renderer->HitTestPage(pt.Position().X, pt.Position().Y, m_viewport->State(), pi, px, py))
+    if (!m_renderer->HitTestPage(xDip, yDip, m_viewport->State(), pi, px, py))
     {
         ClearTextSelection();
         ClearShapeSelection();
+        ClearStrokeSelection();
         return;
     }
 
     const float zoom = std::max(0.05f, m_viewport->State().zoom);
     const float handleTolPt = 9.0f / zoom;
 
-    // 3b. Active selected shape resize handle or body drag (works in Pan or Shape tool!)
+    // 1. Active selected shape resize handle or body drag
     if (m_selectedShapeId != 0 && m_selectedShapeSnapshot.pageIndex == pi)
     {
         const int h = HitTestShapeHandle(m_selectedShapeSnapshot, px, py, handleTolPt);
         if (h >= 0)
         {
             m_shapeDragHandle = h; m_shapeDragStartXPt = px; m_shapeDragStartYPt = py; m_shapeDragOrig = m_selectedShapeSnapshot;
-            DocumentCanvas().CapturePointer(args.Pointer());
-            args.Handled(true); return;
+            capture(); handled = true; return;
         }
-        const auto b = m_selectedShapeSnapshot.Bounds();
-        if (b.Contains(px, py, handleTolPt * 0.6f))
+        if (m_selectedShapeSnapshot.Bounds().Contains(px, py, handleTolPt * 0.6f))
         {
             m_shapeDragHandle = 0; m_shapeDragStartXPt = px; m_shapeDragStartYPt = py; m_shapeDragOrig = m_selectedShapeSnapshot;
-            DocumentCanvas().CapturePointer(args.Pointer());
-            args.Handled(true); return;
+            capture(); handled = true; return;
         }
         ClearShapeSelection();
     }
 
-    // 4. Vector Shape drag (supports both Mouse and Touch when Draw with Touch is enabled!)
+    // 2. Active selected ink stroke corner resize or body drag
+    if (m_selectedStrokeId != 0 && m_selectedStrokeSnapshot.pageIndex == pi)
+    {
+        const int ch = HitTestStrokeCorner(m_selectedStrokeSnapshot, px, py, zoom, handleTolPt);
+        if (ch >= 0)
+        {
+            m_strokeDragHandle = ch; m_strokeDragStartXPt = px; m_strokeDragStartYPt = py; m_strokeDragOrig = m_selectedStrokeSnapshot;
+            capture(); handled = true; return;
+        }
+        const float pad = std::max(4.0f, m_selectedStrokeSnapshot.baseWidthPt * 0.6f) + handleTolPt * 0.5f;
+        if (m_selectedStrokeSnapshot.bounds.Contains(px, py, pad))
+        {
+            m_strokeDragHandle = 0; m_strokeDragStartXPt = px; m_strokeDragStartYPt = py; m_strokeDragOrig = m_selectedStrokeSnapshot;
+            capture(); handled = true; return;
+        }
+        ClearStrokeSelection();
+    }
+
+    // 3. Vector Shape drag
     if (m_toolSettings.activeTool == ::brink::InkTool::Shape)
     {
         m_drawingShape = true;
@@ -300,67 +326,68 @@ void MainWindow::OnCanvasPointerPressed(winrt::Windows::Foundation::IInspectable
                         m_toolSettings.shapeHasFill, m_toolSettings.shapeFillColor,
                         m_toolSettings.shapeHasStroke };
         m_renderer->SetPreviewShape(true, m_dragShape);
-        DocumentCanvas().CapturePointer(args.Pointer());
+        capture();
         RequestRender();
-        args.Handled(true);
+        handled = true;
         return;
     }
 
-    // 5. TextBox (supports click for default width OR click-and-drag to choose custom width before placement!) & StickyNote
+    // 4. TextBox & StickyNote
     if (m_toolSettings.activeTool == ::brink::InkTool::TextBox)
     {
         if (const auto existing = s->annotations->HitTestFreeText(pi, px, py, 4.0f))
         {
             OpenFreeTextEditor(pi, px, py, *existing);
-            args.Handled(true);
-            return;
+            handled = true; return;
         }
         m_placingFreeText = true;
-        m_ftDragPage = pi;
-        m_ftDragStartXPt = px;
-        m_ftDragStartYPt = py;
-        DocumentCanvas().CapturePointer(args.Pointer());
-        args.Handled(true);
-        return;
+        m_ftDragPage = pi; m_ftDragStartXPt = px; m_ftDragStartYPt = py;
+        capture(); handled = true; return;
     }
     if (m_toolSettings.activeTool == ::brink::InkTool::StickyNote)
     {
         const auto existing = s->annotations->HitTestStickyNote(pi, px, py, 6.0f);
         OpenStickyNotePopup(pi, px, py, existing.value_or(0));
-        args.Handled(true);
-        return;
+        handled = true; return;
     }
 
-    // 6. Existing annotation / shape / AcroForm hit-testing in Pan mode
+    // 5. Existing annotation / shape / individual ink stroke (in Markup mode) / AcroForm hit-testing in Pan mode
     if (m_toolSettings.activeTool == ::brink::InkTool::Pan)
     {
-        if (auto nid = s->annotations->HitTestStickyNote(pi, px, py, 4.0f)) { OpenStickyNotePopup(pi, px, py, *nid); args.Handled(true); return; }
-        if (auto fid = s->annotations->HitTestFreeText(pi, px, py, 2.0f)) { OpenFreeTextEditor(pi, px, py, *fid); args.Handled(true); return; }
+        if (auto nid = s->annotations->HitTestStickyNote(pi, px, py, 4.0f)) { OpenStickyNotePopup(pi, px, py, *nid); handled = true; return; }
+        if (auto fid = s->annotations->HitTestFreeText(pi, px, py, 2.0f)) { OpenFreeTextEditor(pi, px, py, *fid); handled = true; return; }
         if (auto shid = s->annotations->HitTestShape(pi, px, py, std::max(5.0f, handleTolPt)))
         {
             SelectShapeForEdit(*shid);
             m_shapeDragHandle = 0; m_shapeDragStartXPt = px; m_shapeDragStartYPt = py; m_shapeDragOrig = m_selectedShapeSnapshot;
-            DocumentCanvas().CapturePointer(args.Pointer());
-            args.Handled(true);
-            return;
+            capture(); handled = true; return;
+        }
+        if (m_barMode == BarMode::Markup)
+        {
+            if (auto stid = s->annotations->HitTestStroke(pi, px, py, std::max(6.0f, handleTolPt)))
+            {
+                SelectStrokeForEdit(*stid);
+                m_strokeDragHandle = 0; m_strokeDragStartXPt = px; m_strokeDragStartYPt = py; m_strokeDragOrig = m_selectedStrokeSnapshot;
+                capture(); handled = true; return;
+            }
         }
         if (auto it = s->formFieldsByPage.find(pi); it != s->formFieldsByPage.end())
         {
             for (const auto& f : it->second)
-                if (f.IsEditable() && f.rect.Contains(px, py, 2.0f)) { TryHandleFormFieldClick(pi, px, py); args.Handled(true); return; }
+                if (f.IsEditable() && f.rect.Contains(px, py, 2.0f)) { TryHandleFormFieldClick(pi, px, py); handled = true; return; }
         }
     }
 
-    // 7. Text selection (with drag threshold so single clicks NEVER select a lone character!) + double/triple click + Smart Highlight
+    // 6. Text selection + double/triple click + Smart Highlight
     if (m_toolSettings.activeTool == ::brink::InkTool::Pan || isSmartHl)
     {
         ClearTextSelection();
         RequestVisiblePageText(pi);
         const uint64_t nowMs = GetTickCount64();
-        if (nowMs - m_lastClickMs <= 450 && std::hypot(pt.Position().X - m_lastClickX, pt.Position().Y - m_lastClickY) <= 6.0)
+        if (nowMs - m_lastClickMs <= 450 && std::hypot(double(xDip) - m_lastClickX, double(yDip) - m_lastClickY) <= 6.0)
             m_clickStreak = (m_clickStreak % 3) + 1;
         else m_clickStreak = 1;
-        m_lastClickMs = nowMs; m_lastClickX = pt.Position().X; m_lastClickY = pt.Position().Y;
+        m_lastClickMs = nowMs; m_lastClickX = xDip; m_lastClickY = yDip;
 
         if (auto it = s->textPages.find(pi); it != s->textPages.end())
         {
@@ -368,54 +395,47 @@ void MainWindow::OnCanvasPointerPressed(winrt::Windows::Foundation::IInspectable
             const int32_t ci = FindNearestChar(td, px, py);
             if (!isSmartHl && ci >= 0 && m_clickStreak == 2)
             {
-                // Double-click: select whole word
                 uint32_t a = static_cast<uint32_t>(ci), b = a;
                 while (a > 0 && IsWordChar(td.chars[a - 1].codepoint)) --a;
                 while (b + 1 < td.chars.size() && IsWordChar(td.chars[b + 1].codepoint)) ++b;
                 UpdateTextSelectionRange(pi, a, b);
-                args.Handled(true); return;
+                handled = true; return;
             }
             if (!isSmartHl && ci >= 0 && m_clickStreak == 3)
             {
-                // Triple-click: select whole line
                 const uint32_t ln = td.chars[static_cast<size_t>(ci)].lineIndex;
                 if (ln < td.lines.size())
                 {
                     const auto& li = td.lines[ln];
                     if (li.charCount > 0) UpdateTextSelectionRange(pi, li.firstChar, li.firstChar + li.charCount - 1);
                 }
-                args.Handled(true); return;
+                handled = true; return;
             }
             m_selectingText = true; m_selDragStarted = false; m_smartHighlighting = isSmartHl;
-            m_selPage = pi; m_selPressX = pt.Position().X; m_selPressY = pt.Position().Y;
+            m_selPage = pi; m_selPressX = xDip; m_selPressY = yDip;
             m_selAnchorChar = (ci >= 0) ? static_cast<uint32_t>(ci) : UINT32_MAX;
-            DocumentCanvas().CapturePointer(args.Pointer());
-            args.Handled(true);
+            capture(); handled = true;
         }
     }
 }
 
-void MainWindow::OnCanvasPointerMoved(winrt::Windows::Foundation::IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args)
+void MainWindow::HandleCanvasPointerMove(float xDip, float yDip, bool& handled)
 {
-    if (m_inkInput && m_inkInput->HandleUiPointerMoved(DocumentCanvas(), args)) return;
-    const auto pt = args.GetCurrentPoint(DocumentCanvas());
-    if (m_middlePanning && m_viewport)
-    {
-        const double dx = pt.Position().X - m_middleLastX, dy = pt.Position().Y - m_middleLastY;
-        m_middleLastX = pt.Position().X; m_middleLastY = pt.Position().Y;
-        m_viewport->ScrollBy(static_cast<float>(-dx), static_cast<float>(-dy), false);
-        args.Handled(true); return;
-    }
     if (m_shapeDragHandle >= 0 && m_selectedShapeId != 0 && m_renderer && m_viewport)
     {
         float px = 0, py = 0;
-        if (m_renderer->CanvasDipToPagePt(m_shapeDragOrig.pageIndex, pt.Position().X, pt.Position().Y, m_viewport->State(), px, py))
+        if (m_renderer->CanvasDipToPagePt(m_shapeDragOrig.pageIndex, xDip, yDip, m_viewport->State(), px, py))
         {
             ::brink::ShapeAnnot sh = m_shapeDragOrig;
             const float dx = px - m_shapeDragStartXPt, dy = py - m_shapeDragStartYPt;
-            if (m_shapeDragHandle == 0) { sh.x0 += dx; sh.y0 += dy; sh.x1 += dx; sh.y1 += dy; }
-            else if (m_shapeDragHandle == 10) { sh.x0 = px; sh.y0 = py; }
-            else if (m_shapeDragHandle == 11) { sh.x1 = px; sh.y1 = py; }
+            if (m_shapeDragHandle == 0)
+            {
+                sh.x0 += dx; sh.y0 += dy; sh.x1 += dx; sh.y1 += dy;
+                if (sh.hasCustomTriangle) { sh.x2 += dx; sh.y2 += dy; }
+            }
+            else if (m_shapeDragHandle == 10 || m_shapeDragHandle == 20) { sh.x0 = px; sh.y0 = py; }
+            else if (m_shapeDragHandle == 11 || m_shapeDragHandle == 21) { sh.x1 = px; sh.y1 = py; }
+            else if (m_shapeDragHandle == 22) { sh.x2 = px; sh.y2 = py; }
             else
             {
                 ::brink::PdfRect b = sh.Bounds();
@@ -431,12 +451,47 @@ void MainWindow::OnCanvasPointerMoved(winrt::Windows::Foundation::IInspectable c
             RepositionActiveInlineOverlay();
             RequestRender();
         }
-        args.Handled(true); return;
+        handled = true; return;
+    }
+    if (m_strokeDragHandle >= 0 && m_selectedStrokeId != 0 && m_renderer && m_viewport)
+    {
+        float px = 0, py = 0;
+        if (m_renderer->CanvasDipToPagePt(m_strokeDragOrig.pageIndex, xDip, yDip, m_viewport->State(), px, py))
+        {
+            ::brink::InkStroke st = m_strokeDragOrig;
+            if (m_strokeDragHandle == 0)
+            {
+                const float dx = px - m_strokeDragStartXPt, dy = py - m_strokeDragStartYPt;
+                for (auto& pt : st.points) { pt.xPt += dx; pt.yPt += dy; }
+            }
+            else
+            {
+                const ::brink::PdfRect ob = m_strokeDragOrig.bounds;
+                const float ow = std::max(4.0f, ob.Width()), oh = std::max(4.0f, ob.Height());
+                const float ax = (m_strokeDragHandle == 1 || m_strokeDragHandle == 4) ? ob.x1 : ob.x0;
+                const float ay = (m_strokeDragHandle == 1 || m_strokeDragHandle == 2) ? ob.y1 : ob.y0;
+                const float nx = (m_strokeDragHandle == 1 || m_strokeDragHandle == 4) ? (ax - px) : (px - ax);
+                const float ny = (m_strokeDragHandle == 1 || m_strokeDragHandle == 2) ? (ay - py) : (py - ay);
+                const float sx = std::clamp(nx / ow, 0.12f, 12.0f);
+                const float sy = std::clamp(ny / oh, 0.12f, 12.0f);
+                for (auto& pt : st.points)
+                {
+                    pt.xPt = ax + (pt.xPt - ax) * sx;
+                    pt.yPt = ay + (pt.yPt - ay) * sy;
+                }
+            }
+            st.RecomputeBounds();
+            m_selectedStrokeSnapshot = std::move(st);
+            m_renderer->SetSelectedStrokeOverlay(true, m_selectedStrokeSnapshot);
+            RepositionActiveInlineOverlay();
+            RequestRender();
+        }
+        handled = true; return;
     }
     if (m_placingFreeText && m_renderer && m_viewport)
     {
         float px = 0, py = 0;
-        if (m_renderer->CanvasDipToPagePt(m_ftDragPage, pt.Position().X, pt.Position().Y, m_viewport->State(), px, py))
+        if (m_renderer->CanvasDipToPagePt(m_ftDragPage, xDip, yDip, m_viewport->State(), px, py))
         {
             const float x0 = std::min(m_ftDragStartXPt, px);
             const float wPt = std::abs(px - m_ftDragStartXPt);
@@ -466,36 +521,250 @@ void MainWindow::OnCanvasPointerMoved(winrt::Windows::Foundation::IInspectable c
                 }
             }
         }
-        args.Handled(true); return;
+        handled = true; return;
     }
     if (m_drawingShape && m_renderer && m_viewport)
     {
         float px = 0, py = 0;
-        if (m_renderer->CanvasDipToPagePt(m_dragShape.pageIndex, pt.Position().X, pt.Position().Y, m_viewport->State(), px, py))
+        if (m_renderer->CanvasDipToPagePt(m_dragShape.pageIndex, xDip, yDip, m_viewport->State(), px, py))
         {
             m_dragShape.x1 = px; m_dragShape.y1 = py;
             m_renderer->SetPreviewShape(true, m_dragShape);
             RequestRender();
         }
-        args.Handled(true); return;
+        handled = true; return;
     }
     if (m_selectingText && m_renderer && m_viewport)
     {
-        if (!m_selDragStarted && std::hypot(pt.Position().X - m_selPressX, pt.Position().Y - m_selPressY) >= 4.0)
+        if (!m_selDragStarted && std::hypot(double(xDip) - m_selPressX, double(yDip) - m_selPressY) >= 4.0)
             m_selDragStarted = true;
         if (m_selDragStarted && m_selAnchorChar != UINT32_MAX)
         {
             auto s = ActiveSession();
             float px = 0, py = 0;
             if (s && s->textPages.contains(m_selPage) &&
-                m_renderer->CanvasDipToPagePt(m_selPage, pt.Position().X, pt.Position().Y, m_viewport->State(), px, py))
+                m_renderer->CanvasDipToPagePt(m_selPage, xDip, yDip, m_viewport->State(), px, py))
             {
                 const int32_t ci = FindNearestChar(s->textPages[m_selPage], px, py);
                 if (ci >= 0) UpdateTextSelectionRange(m_selPage, m_selAnchorChar, static_cast<uint32_t>(ci));
             }
         }
+        handled = true; return;
+    }
+}
+
+void MainWindow::HandleCanvasPointerUp(float xDip, float yDip, xaml::Input::Pointer const& releasePtr, bool& handled)
+{
+    auto release = [&]() { if (releasePtr) DocumentCanvas().ReleasePointerCapture(releasePtr); };
+
+    if (m_shapeDragHandle >= 0)
+    {
+        m_shapeDragHandle = -1;
+        release();
+        const bool moved = (std::abs(m_selectedShapeSnapshot.x0 - m_shapeDragOrig.x0) > 0.25f ||
+                            std::abs(m_selectedShapeSnapshot.y0 - m_shapeDragOrig.y0) > 0.25f ||
+                            std::abs(m_selectedShapeSnapshot.x1 - m_shapeDragOrig.x1) > 0.25f ||
+                            std::abs(m_selectedShapeSnapshot.y1 - m_shapeDragOrig.y1) > 0.25f ||
+                            std::abs(m_selectedShapeSnapshot.x2 - m_shapeDragOrig.x2) > 0.25f ||
+                            std::abs(m_selectedShapeSnapshot.y2 - m_shapeDragOrig.y2) > 0.25f);
+        if (moved)
+        {
+            if (auto s = ActiveSession(); s && s->annotations)
+            {
+                const uint64_t newId = s->annotations->UpdateShapeFull(m_selectedShapeId, m_selectedShapeSnapshot);
+                if (newId != 0)
+                {
+                    m_selectedShapeId = newId; m_selectedShapeSnapshot.id = newId;
+                    m_renderer->SetSelectedShapeOverlay(true, m_selectedShapeSnapshot);
+                    UpdateTabHeader(s); RefreshToolbarUi();
+                }
+            }
+        }
+        RepositionActiveInlineOverlay();
+        RequestRender();
+        handled = true; return;
+    }
+    if (m_strokeDragHandle >= 0)
+    {
+        m_strokeDragHandle = -1;
+        release();
+        const bool moved = (std::abs(m_selectedStrokeSnapshot.bounds.x0 - m_strokeDragOrig.bounds.x0) > 0.25f ||
+                            std::abs(m_selectedStrokeSnapshot.bounds.y0 - m_strokeDragOrig.bounds.y0) > 0.25f ||
+                            std::abs(m_selectedStrokeSnapshot.bounds.x1 - m_strokeDragOrig.bounds.x1) > 0.25f ||
+                            std::abs(m_selectedStrokeSnapshot.bounds.y1 - m_strokeDragOrig.bounds.y1) > 0.25f);
+        if (moved)
+        {
+            if (auto s = ActiveSession(); s && s->annotations)
+            {
+                const uint64_t newId = s->annotations->UpdateStrokeFull(m_selectedStrokeId, m_selectedStrokeSnapshot);
+                if (newId != 0)
+                {
+                    m_selectedStrokeId = newId; m_selectedStrokeSnapshot.id = newId;
+                    m_renderer->SetSelectedStrokeOverlay(true, m_selectedStrokeSnapshot);
+                    UpdateTabHeader(s); RefreshToolbarUi();
+                }
+            }
+        }
+        RepositionActiveInlineOverlay();
+        RequestRender();
+        handled = true; return;
+    }
+    if (m_placingFreeText)
+    {
+        m_placingFreeText = false;
+        release();
+        if (m_ftDragPreview)
+        {
+            uint32_t idx = 0;
+            if (InlineOverlayCanvas().Children().IndexOf(m_ftDragPreview, idx)) InlineOverlayCanvas().Children().RemoveAt(idx);
+            m_ftDragPreview = nullptr;
+            if (InlineOverlayCanvas().Children().Size() == 0) InlineOverlayCanvas().Visibility(xaml::Visibility::Collapsed);
+        }
+        float px = m_ftDragStartXPt, py = m_ftDragStartYPt;
+        if (m_renderer && m_viewport)
+            m_renderer->CanvasDipToPagePt(m_ftDragPage, xDip, yDip, m_viewport->State(), px, py);
+        const float draggedW = std::abs(px - m_ftDragStartXPt);
+        const float startX = (draggedW >= 36.0f) ? std::min(m_ftDragStartXPt, px) : m_ftDragStartXPt;
+        const float widthPt = (draggedW >= 36.0f) ? std::clamp(draggedW, 72.0f, 700.0f) : 200.0f;
+        OpenFreeTextEditor(m_ftDragPage, startX, m_ftDragStartYPt, 0, widthPt);
+        handled = true; return;
+    }
+    if (m_drawingShape)
+    {
+        m_drawingShape = false;
+        release();
+        m_renderer->SetPreviewShape(false, {});
+        if (std::hypot(m_dragShape.x1 - m_dragShape.x0, m_dragShape.y1 - m_dragShape.y0) >= 4.0f)
+        {
+            if (auto s = ActiveSession(); s && s->annotations)
+            {
+                const uint64_t id = s->annotations->AddShape(m_dragShape);
+                UpdateTabHeader(s); RefreshToolbarUi();
+                if (m_sidebarOpen && m_sidebarTab == ::brink::SidebarTab::Annotations) PopulateAnnotationsList();
+                if (id != 0) SelectShapeForEdit(id);
+            }
+        }
+        RequestRender();
+        handled = true; return;
+    }
+    if (m_selectingText)
+    {
+        const bool wasDrag = m_selDragStarted;
+        const bool wasSmartHl = m_smartHighlighting;
+        m_selectingText = false; m_selDragStarted = false;
+        release();
+        if (wasSmartHl)
+        {
+            m_smartHighlighting = false;
+            m_renderer->ClearPreviewHighlightQuads();
+            if (wasDrag && !m_previewHlQuads.empty())
+            {
+                if (auto s = ActiveSession(); s && s->annotations)
+                {
+                    ::brink::HighlightAnnot hl{};
+                    hl.pageIndex = m_selPage; hl.color = m_toolSettings.highlighterColor;
+                    hl.quads = std::move(m_previewHlQuads); hl.selectedText = std::move(m_previewHlText);
+                    s->annotations->AddHighlight(std::move(hl));
+                    UpdateTabHeader(s); RefreshToolbarUi();
+                    if (m_sidebarOpen && m_sidebarTab == ::brink::SidebarTab::Annotations) PopulateAnnotationsList();
+                }
+            }
+            RequestRender();
+        }
+        else if (!wasDrag)
+        {
+            auto s = ActiveSession();
+            uint32_t pi = 0; float px = 0, py = 0;
+            if (s && s->isOpen && m_renderer->HitTestPage(xDip, yDip, m_viewport->State(), pi, px, py))
+            {
+                if (auto it = s->textPages.find(pi); it != s->textPages.end())
+                {
+                    if (const auto* lnk = HitTestPageLink(it->second, px, py))
+                    {
+                        if (!lnk->uri.empty() && IsSafeLaunchUri(lnk->uri))
+                            ShellExecuteW(nullptr, L"open", ::brink::Utf8ToWide(lnk->uri).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                        else if (lnk->destPage >= 0)
+                            JumpToPage(static_cast<uint32_t>(lnk->destPage), m_renderer->IsDiscreteMode(), true);
+                    }
+                }
+            }
+        }
+        handled = true;
+    }
+}
+
+void MainWindow::HandleCanvasPointerCancel()
+{
+    m_middlePanning = false; m_shapeDragHandle = -1; m_strokeDragHandle = -1;
+    if (m_placingFreeText)
+    {
+        m_placingFreeText = false;
+        if (m_ftDragPreview)
+        {
+            uint32_t idx = 0;
+            if (InlineOverlayCanvas().Children().IndexOf(m_ftDragPreview, idx)) InlineOverlayCanvas().Children().RemoveAt(idx);
+            m_ftDragPreview = nullptr;
+            if (InlineOverlayCanvas().Children().Size() == 0) InlineOverlayCanvas().Visibility(xaml::Visibility::Collapsed);
+        }
+    }
+    if (m_drawingShape) { m_drawingShape = false; if (m_renderer) m_renderer->SetPreviewShape(false, {}); RequestRender(); }
+    if (m_selectingText) { m_selectingText = false; m_selDragStarted = false; m_smartHighlighting = false; if (m_renderer) m_renderer->ClearPreviewHighlightQuads(); RequestRender(); }
+}
+
+void MainWindow::OnCanvasPointerPressed(winrt::Windows::Foundation::IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args)
+{
+    SetSplitFocused(false);
+    auto s = ActiveSession();
+    if (!s || !s->isOpen || !m_renderer || !m_viewport) return;
+
+    const auto dev = args.Pointer().PointerDeviceType();
+    const auto pt = args.GetCurrentPoint(DocumentCanvas());
+    const auto props = pt.Properties();
+
+    if (dev == winrt::Microsoft::UI::Input::PointerDeviceType::Mouse && props.IsMiddleButtonPressed())
+    {
+        m_middlePanning = true; m_middleLastX = pt.Position().X; m_middleLastY = pt.Position().Y;
+        DocumentCanvas().CapturePointer(args.Pointer());
         args.Handled(true); return;
     }
+
+    if (m_inkInput && m_inkInput->HandleUiPointerPressed(DocumentCanvas(), args))
+    { ClearShapeSelection(); ClearStrokeSelection(); return; }
+
+    const bool isSmartHl = (m_toolSettings.activeTool == ::brink::InkTool::Highlighter && m_toolSettings.highlighterMode == ::brink::HighlighterMode::SmartText);
+    const bool touchCanAct = (dev == winrt::Microsoft::UI::Input::PointerDeviceType::Touch) && m_toolSettings.drawWithTouchOrMouse &&
+        (m_toolSettings.activeTool == ::brink::InkTool::Shape || m_toolSettings.activeTool == ::brink::InkTool::TextBox ||
+         m_toolSettings.activeTool == ::brink::InkTool::StickyNote || isSmartHl || m_selectedShapeId != 0 || m_selectedStrokeId != 0);
+
+    if ((dev == winrt::Microsoft::UI::Input::PointerDeviceType::Touch && !touchCanAct) ||
+        dev == winrt::Microsoft::UI::Input::PointerDeviceType::Touchpad)
+    {
+        m_viewport->OnPointerPressed(args);
+        return;
+    }
+
+    if (dev == winrt::Microsoft::UI::Input::PointerDeviceType::Mouse && !props.IsLeftButtonPressed()) return;
+
+    bool handled = false;
+    HandleCanvasPointerDown(pt.Position().X, pt.Position().Y, args.Pointer(), handled);
+    if (handled) args.Handled(true);
+}
+
+void MainWindow::OnCanvasPointerMoved(winrt::Windows::Foundation::IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args)
+{
+    if (m_inkInput && m_inkInput->HandleUiPointerMoved(DocumentCanvas(), args)) return;
+    const auto pt = args.GetCurrentPoint(DocumentCanvas());
+    if (m_middlePanning && m_viewport)
+    {
+        const double dx = pt.Position().X - m_middleLastX, dy = pt.Position().Y - m_middleLastY;
+        m_middleLastX = pt.Position().X; m_middleLastY = pt.Position().Y;
+        m_viewport->ScrollBy(static_cast<float>(-dx), static_cast<float>(-dy), false);
+        args.Handled(true); return;
+    }
+
+    bool handled = false;
+    HandleCanvasPointerMove(pt.Position().X, pt.Position().Y, handled);
+    if (handled) { args.Handled(true); return; }
 
     // Hover feedback over PDF links in Pan mode
     if (m_toolSettings.activeTool == ::brink::InkTool::Pan && m_renderer && m_viewport)
@@ -522,145 +791,29 @@ void MainWindow::OnCanvasPointerReleased(winrt::Windows::Foundation::IInspectabl
         DocumentCanvas().ReleasePointerCapture(args.Pointer());
         args.Handled(true); return;
     }
-    if (m_shapeDragHandle >= 0)
-    {
-        m_shapeDragHandle = -1;
-        DocumentCanvas().ReleasePointerCapture(args.Pointer());
-        const bool moved = (std::abs(m_selectedShapeSnapshot.x0 - m_shapeDragOrig.x0) > 0.25f ||
-                            std::abs(m_selectedShapeSnapshot.y0 - m_shapeDragOrig.y0) > 0.25f ||
-                            std::abs(m_selectedShapeSnapshot.x1 - m_shapeDragOrig.x1) > 0.25f ||
-                            std::abs(m_selectedShapeSnapshot.y1 - m_shapeDragOrig.y1) > 0.25f);
-        if (moved)
-        {
-            if (auto s = ActiveSession(); s && s->annotations)
-            {
-                const uint64_t newId = s->annotations->UpdateShapeFull(m_selectedShapeId, m_selectedShapeSnapshot);
-                if (newId != 0)
-                {
-                    m_selectedShapeId = newId;
-                    m_selectedShapeSnapshot.id = newId;
-                    m_renderer->SetSelectedShapeOverlay(true, m_selectedShapeSnapshot);
-                    UpdateTabHeader(s); RefreshToolbarUi();
-                }
-            }
-        }
-        RepositionActiveInlineOverlay();
-        RequestRender();
-        args.Handled(true); return;
-    }
-    if (m_placingFreeText)
-    {
-        m_placingFreeText = false;
-        DocumentCanvas().ReleasePointerCapture(args.Pointer());
-        if (m_ftDragPreview)
-        {
-            uint32_t idx = 0;
-            if (InlineOverlayCanvas().Children().IndexOf(m_ftDragPreview, idx)) InlineOverlayCanvas().Children().RemoveAt(idx);
-            m_ftDragPreview = nullptr;
-            if (InlineOverlayCanvas().Children().Size() == 0) InlineOverlayCanvas().Visibility(xaml::Visibility::Collapsed);
-        }
-        float px = m_ftDragStartXPt, py = m_ftDragStartYPt;
-        const auto pt = args.GetCurrentPoint(DocumentCanvas());
-        if (m_renderer && m_viewport)
-            m_renderer->CanvasDipToPagePt(m_ftDragPage, pt.Position().X, pt.Position().Y, m_viewport->State(), px, py);
-        const float draggedW = std::abs(px - m_ftDragStartXPt);
-        const float startX = (draggedW >= 36.0f) ? std::min(m_ftDragStartXPt, px) : m_ftDragStartXPt;
-        const float widthPt = (draggedW >= 36.0f) ? std::clamp(draggedW, 72.0f, 700.0f) : 200.0f;
-        OpenFreeTextEditor(m_ftDragPage, startX, m_ftDragStartYPt, 0, widthPt);
-        args.Handled(true); return;
-    }
-    if (m_drawingShape)
-    {
-        m_drawingShape = false;
-        DocumentCanvas().ReleasePointerCapture(args.Pointer());
-        m_renderer->SetPreviewShape(false, {});
-        if (std::hypot(m_dragShape.x1 - m_dragShape.x0, m_dragShape.y1 - m_dragShape.y0) >= 4.0f)
-        {
-            if (auto s = ActiveSession(); s && s->annotations)
-            {
-                const uint64_t id = s->annotations->AddShape(m_dragShape);
-                UpdateTabHeader(s); RefreshToolbarUi();
-                if (m_sidebarOpen && m_sidebarTab == ::brink::SidebarTab::Annotations) PopulateAnnotationsList();
-                if (id != 0) SelectShapeForEdit(id);
-            }
-        }
-        RequestRender();
-        args.Handled(true); return;
-    }
-    if (m_selectingText)
-    {
-        const bool wasDrag = m_selDragStarted;
-        const bool wasSmartHl = m_smartHighlighting;
-        m_selectingText = false; m_selDragStarted = false;
-        DocumentCanvas().ReleasePointerCapture(args.Pointer());
-        if (wasSmartHl)
-        {
-            m_smartHighlighting = false;
-            m_renderer->ClearPreviewHighlightQuads();
-            if (wasDrag && !m_previewHlQuads.empty())
-            {
-                if (auto s = ActiveSession(); s && s->annotations)
-                {
-                    ::brink::HighlightAnnot hl{};
-                    hl.pageIndex = m_selPage; hl.color = m_toolSettings.highlighterColor;
-                    hl.quads = std::move(m_previewHlQuads); hl.selectedText = std::move(m_previewHlText);
-                    s->annotations->AddHighlight(std::move(hl));
-                    UpdateTabHeader(s); RefreshToolbarUi();
-                    if (m_sidebarOpen && m_sidebarTab == ::brink::SidebarTab::Annotations) PopulateAnnotationsList();
-                }
-            }
-            RequestRender();
-        }
-        else if (!wasDrag)
-        {
-            // Clean single click: check PDF link activation!
-            auto s = ActiveSession();
-            const auto pt = args.GetCurrentPoint(DocumentCanvas());
-            uint32_t pi = 0; float px = 0, py = 0;
-            if (s && s->isOpen && m_renderer->HitTestPage(pt.Position().X, pt.Position().Y, m_viewport->State(), pi, px, py))
-            {
-                if (auto it = s->textPages.find(pi); it != s->textPages.end())
-                {
-                    if (const auto* lnk = HitTestPageLink(it->second, px, py))
-                    {
-                        if (!lnk->uri.empty() && IsSafeLaunchUri(lnk->uri))
-                            ShellExecuteW(nullptr, L"open", ::brink::Utf8ToWide(lnk->uri).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                        else if (lnk->destPage >= 0)
-                            JumpToPage(static_cast<uint32_t>(lnk->destPage), m_renderer->IsDiscreteMode(), true);
-                    }
-                }
-            }
-        }
-        args.Handled(true);
-    }
+    const auto pt = args.GetCurrentPoint(DocumentCanvas());
+    bool handled = false;
+    HandleCanvasPointerUp(pt.Position().X, pt.Position().Y, args.Pointer(), handled);
+    if (handled) args.Handled(true);
 }
 
 void MainWindow::OnCanvasPointerCaptureLost(winrt::Windows::Foundation::IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args)
 {
     if (m_inkInput) m_inkInput->HandleUiPointerCaptureLost(args);
-    m_middlePanning = false; m_shapeDragHandle = -1;
-    if (m_placingFreeText)
-    {
-        m_placingFreeText = false;
-        if (m_ftDragPreview)
-        {
-            uint32_t idx = 0;
-            if (InlineOverlayCanvas().Children().IndexOf(m_ftDragPreview, idx)) InlineOverlayCanvas().Children().RemoveAt(idx);
-            m_ftDragPreview = nullptr;
-            if (InlineOverlayCanvas().Children().Size() == 0) InlineOverlayCanvas().Visibility(xaml::Visibility::Collapsed);
-        }
-    }
-    if (m_drawingShape) { m_drawingShape = false; m_renderer->SetPreviewShape(false, {}); RequestRender(); }
-    if (m_selectingText) { m_selectingText = false; m_selDragStarted = false; m_smartHighlighting = false; m_renderer->ClearPreviewHighlightQuads(); RequestRender(); }
+    HandleCanvasPointerCancel();
 }
 
 void MainWindow::OnCanvasPointerWheelChanged(winrt::Windows::Foundation::IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args)
 {
+    SetSplitFocused(false);
+    if (args.KeyModifiers() == winrt::Windows::System::VirtualKeyModifiers::Control)
+        if (auto s = ActiveSession()) s->zoomFitMode = ::brink::ZoomFitMode::Manual;
     if (m_viewport) m_viewport->OnPointerWheelChanged(args, DocumentCanvas());
 }
 
 void MainWindow::OnCanvasRightTapped(winrt::Windows::Foundation::IInspectable const&, xaml::Input::RightTappedRoutedEventArgs const& e)
 {
+    SetSplitFocused(false);
     auto s = ActiveSession();
     const auto pt = e.GetPosition(DocumentCanvas());
     const bool hasSel = (s && s->selection.valid && !s->selection.text.empty());
@@ -726,19 +879,39 @@ void MainWindow::OnRootKeyDown(winrt::Windows::Foundation::IInspectable const&, 
         if (m_fullScreen) { ToggleFullScreen(); args.Handled(true); return; }
         if (m_editingFreeText || m_editingNote || m_editingForm) { CloseAllInlineOverlays(false); args.Handled(true); return; }
         if (m_selectedShapeId != 0) { ClearShapeSelection(); args.Handled(true); return; }
+        if (m_selectedStrokeId != 0) { ClearStrokeSelection(); args.Handled(true); return; }
         if (m_organizerOpen) { ClosePageOrganizer(); args.Handled(true); return; }
         if (m_barMode == BarMode::Markup) { m_toolSettings.activeTool = ::brink::InkTool::Pan; if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings); RefreshToolbarUi(); args.Handled(true); return; }
         ClearTextSelection();
         return;
     }
 
-    if (!typing && (key == VirtualKey::Delete || key == VirtualKey::Back) && m_selectedShapeId != 0)
+    if (!typing && (key == VirtualKey::Delete || key == VirtualKey::Back))
     {
-        const uint64_t id = m_selectedShapeId;
-        ClearShapeSelection();
-        if (auto s = ActiveSession(); s && s->annotations && s->annotations->RemoveShape(id))
-        { UpdateTabHeader(s); RefreshToolbarUi(); RequestRender(); if (m_sidebarOpen && m_sidebarTab == ::brink::SidebarTab::Annotations) PopulateAnnotationsList(); }
-        args.Handled(true); return;
+        if (m_organizerOpen && !m_organizerOpPending)
+        {
+            auto s = ActiveSession();
+            auto sel = GetSelectedOrganizerPages();
+            if (s && !sel.empty() && sel.size() < s->metadata.pageCount)
+                DispatchPageOp({ ::brink::PageOpKind::Delete, std::move(sel), 0, {}, 0, 0, 0 });
+            args.Handled(true); return;
+        }
+        if (m_selectedShapeId != 0)
+        {
+            const uint64_t id = m_selectedShapeId;
+            ClearShapeSelection();
+            if (auto s = ActiveSession(); s && s->annotations && s->annotations->RemoveShape(id))
+            { UpdateTabHeader(s); RefreshToolbarUi(); RequestRender(); if (m_sidebarOpen && m_sidebarTab == ::brink::SidebarTab::Annotations) PopulateAnnotationsList(); }
+            args.Handled(true); return;
+        }
+        if (m_selectedStrokeId != 0)
+        {
+            const uint64_t id = m_selectedStrokeId;
+            ClearStrokeSelection();
+            if (auto s = ActiveSession(); s && s->annotations && s->annotations->RemoveStroke(id))
+            { UpdateTabHeader(s); RefreshToolbarUi(); RequestRender(); if (m_sidebarOpen && m_sidebarTab == ::brink::SidebarTab::Annotations) PopulateAnnotationsList(); }
+            args.Handled(true); return;
+        }
     }
 
     if (ctrlDown)
@@ -764,11 +937,21 @@ void MainWindow::OnRootKeyDown(winrt::Windows::Foundation::IInspectable const&, 
         if (key == VirtualKey::Add || static_cast<int>(key) == 187) { OnZoomInClicked(nullptr, nullptr); args.Handled(true); return; }
         if (key == VirtualKey::Subtract || static_cast<int>(key) == 189) { OnZoomOutClicked(nullptr, nullptr); args.Handled(true); return; }
         if (key == VirtualKey::Number0) { OnFitWidthClicked(nullptr, nullptr); args.Handled(true); return; }
-        if (static_cast<int>(key) == 220) { if (m_splitOpen) CloseSplitView(); else OpenSplitView(); args.Handled(true); return; } // Ctrl+\ Split screen
+        if (static_cast<int>(key) == 220) { if (m_splitOpen) CloseSplitView(); else OpenSplitView(); args.Handled(true); return; }
         if (!typing && !m_editingFreeText && !m_editingNote && !m_editingForm)
         {
             if (key == VirtualKey::A)
             {
+                if (m_ocrActive)
+                {
+                    if (m_ocrSelectAllFn) m_ocrSelectAllFn();
+                    args.Handled(true); return;
+                }
+                if (m_organizerOpen && m_organizerGrid)
+                {
+                    m_organizerGrid.SelectAll();
+                    args.Handled(true); return;
+                }
                 auto s = ActiveSession();
                 if (s && s->isOpen && m_renderer && m_viewport)
                 {
@@ -786,7 +969,16 @@ void MainWindow::OnRootKeyDown(winrt::Windows::Foundation::IInspectable const&, 
                 }
                 args.Handled(true); return;
             }
-            if (key == VirtualKey::C) { CopySelectionToClipboard(shiftDown); args.Handled(true); return; }
+            if (key == VirtualKey::C)
+            {
+                if (m_ocrActive)
+                {
+                    if (m_ocrCopySelectedFn) m_ocrCopySelectedFn();
+                    args.Handled(true); return;
+                }
+                CopySelectionToClipboard(shiftDown);
+                args.Handled(true); return;
+            }
             if (key == VirtualKey::Z) { if (shiftDown) OnRedoClicked(nullptr, nullptr); else OnUndoClicked(nullptr, nullptr); args.Handled(true); return; }
             if (key == VirtualKey::Y) { OnRedoClicked(nullptr, nullptr); args.Handled(true); return; }
         }
@@ -794,48 +986,71 @@ void MainWindow::OnRootKeyDown(winrt::Windows::Foundation::IInspectable const&, 
     }
 
     if (typing || m_editingFreeText || m_editingNote || m_editingForm || m_organizerOpen || m_ocrActive) return;
-    // Do not steal arrow keys when a MenuFlyout / Flyout / ContentDialog popup is open!
     if (auto xr = RootGrid().XamlRoot())
     {
         auto popups = media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xr);
         if (popups.Size() > 0) return;
     }
-    auto s = ActiveSession();
-    if (!s || !s->isOpen || !m_renderer || !m_viewport) return;
 
-    const auto& vp = m_viewport->State();
-    const bool discrete = m_renderer->IsDiscreteMode();
-    const bool fitsX = (m_renderer->ContentWidthPt() * vp.zoom <= vp.viewportWidthDip + 2.0f);
-    const bool fitsY = (m_renderer->ContentHeightPt() * vp.zoom <= vp.viewportHeightDip + 2.0f);
+    auto* r = ActiveRenderer();
+    auto* v = ActiveViewport();
+    if (!r || !v || !r->HasDocument()) return;
 
-    if (key == VirtualKey::Right || key == VirtualKey::Left)
+    const auto& vp = v->State();
+    const bool discrete = r->IsDiscreteMode();
+    const bool canPanLeft  = (vp.scrollX > v->MinScrollX() + 3.0f);
+    const bool canPanRight = (vp.scrollX < v->MaxScrollX() - 3.0f);
+    const bool canPanUp    = (vp.scrollY > v->MinScrollY() + 3.0f);
+    const bool canPanDown  = (vp.scrollY < v->MaxScrollY() - 3.0f);
+    const bool fitsY = (!canPanUp && !canPanDown);
+
+    // Edge-aware arrow navigation: pans when room remains in that direction, cleanly steps pages at edges!
+    if (key == VirtualKey::Left)
     {
-        const int dir = (key == VirtualKey::Right) ? 1 : -1;
-        if (discrete || fitsX) HandleDiscretePageStep(dir);
-        else m_viewport->ScrollBy(dir * 120.0f, 0.0f, true);
+        if (canPanLeft) v->ScrollBy(-120.0f, 0.0f, true);
+        else HandleDiscretePageStep(-1);
         args.Handled(true); return;
     }
-    if (key == VirtualKey::Down || key == VirtualKey::Up)
+    if (key == VirtualKey::Right)
     {
-        const int dir = (key == VirtualKey::Down) ? 1 : -1;
-        if (discrete && fitsY) HandleDiscretePageStep(dir);
-        else m_viewport->ScrollBy(0.0f, dir * 120.0f, true);
+        if (canPanRight) v->ScrollBy(120.0f, 0.0f, true);
+        else HandleDiscretePageStep(1);
+        args.Handled(true); return;
+    }
+    if (key == VirtualKey::Up)
+    {
+        if (discrete && !canPanUp) HandleDiscretePageStep(-1);
+        else v->ScrollBy(0.0f, -120.0f, true);
+        args.Handled(true); return;
+    }
+    if (key == VirtualKey::Down)
+    {
+        if (discrete && !canPanDown) HandleDiscretePageStep(1);
+        else v->ScrollBy(0.0f, 120.0f, true);
         args.Handled(true); return;
     }
     if (key == VirtualKey::PageDown || key == VirtualKey::PageUp || key == VirtualKey::Space)
     {
         const int dir = (key == VirtualKey::PageUp || (key == VirtualKey::Space && shiftDown)) ? -1 : 1;
-        if (discrete) HandleDiscretePageStep(dir);
-        else m_viewport->ScrollBy(0.0f, dir * std::max(120.0f, vp.viewportHeightDip * 0.88f), true);
+        if (discrete)
+        {
+            if (dir > 0 && canPanDown) v->ScrollBy(0.0f, std::max(120.0f, vp.viewportHeightDip * 0.85f), true);
+            else if (dir < 0 && canPanUp) v->ScrollBy(0.0f, -std::max(120.0f, vp.viewportHeightDip * 0.85f), true);
+            else HandleDiscretePageStep(dir);
+        }
+        else v->ScrollBy(0.0f, dir * std::max(120.0f, vp.viewportHeightDip * 0.88f), true);
         args.Handled(true); return;
     }
     if (key == VirtualKey::Home) { JumpToPage(0, discrete && fitsY, true); args.Handled(true); return; }
-    if (key == VirtualKey::End && m_renderer->PageCount() > 0) { JumpToPage(m_renderer->PageCount() - 1, discrete && fitsY, true); args.Handled(true); return; }
+    if (key == VirtualKey::End && r->PageCount() > 0) { JumpToPage(r->PageCount() - 1, discrete && fitsY, true); args.Handled(true); return; }
 
-    // Quick markup shortcuts
-    if (key == VirtualKey::P) { if (m_barMode != BarMode::Markup) SetBarMode(BarMode::Markup); OnToolSelected(PenToolButton(), nullptr); args.Handled(true); }
+    // Quick markup shortcuts (primary document)
+    auto s = ActiveSession();
+    if (!s || !s->isOpen) return;
+    if (key == VirtualKey::P) { SetSplitFocused(false); if (m_barMode != BarMode::Markup) SetBarMode(BarMode::Markup); OnToolSelected(PenToolButton(), nullptr); args.Handled(true); }
     else if (key == VirtualKey::H)
     {
+        SetSplitFocused(false);
         if (s->selection.valid && !s->selection.quads.empty()) CommitSmartHighlightFromSelection();
         else { if (m_barMode != BarMode::Markup) SetBarMode(BarMode::Markup); OnToolSelected(HighlighterToolButton(), nullptr); }
         args.Handled(true);

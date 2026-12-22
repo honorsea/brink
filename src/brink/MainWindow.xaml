@@ -158,19 +158,26 @@
                                 <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8A9;" FontSize="16" />
                                 <Button.Flyout>
                                     <MenuFlyout x:Name="LayoutMenuFlyout" Placement="Bottom">
-                                        <ToggleMenuFlyoutItem x:Name="LayoutContinuousItem" Text="Continuous scroll" IsChecked="True" Click="OnLayoutContinuousClicked">
+                                        <ToggleMenuFlyoutItem x:Name="LayoutContinuousItem" Text="Continuous scroll" IsChecked="True" Click="OnLayoutContinuousToggled">
                                             <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8FD;" /></ToggleMenuFlyoutItem.Icon>
                                         </ToggleMenuFlyoutItem>
-                                        <ToggleMenuFlyoutItem x:Name="LayoutSingleItem" Text="Single page" Click="OnLayoutSinglePageClicked">
-                                            <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8A5;" /></ToggleMenuFlyoutItem.Icon>
-                                        </ToggleMenuFlyoutItem>
-                                        <ToggleMenuFlyoutItem x:Name="LayoutTwoPageItem" Text="Two-page view" Click="OnLayoutTwoPageClicked">
-                                            <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE736;" /></ToggleMenuFlyoutItem.Icon>
-                                        </ToggleMenuFlyoutItem>
+                                        <MenuFlyoutSeparator />
+                                        <RadioMenuFlyoutItem x:Name="LayoutSingleItem" GroupName="PageViewGroup" Text="Single page" IsChecked="True" Click="OnLayoutSinglePageClicked">
+                                            <RadioMenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8A5;" /></RadioMenuFlyoutItem.Icon>
+                                        </RadioMenuFlyoutItem>
+                                        <RadioMenuFlyoutItem x:Name="LayoutTwoPageItem" GroupName="PageViewGroup" Text="Two-page view" Click="OnLayoutTwoPageClicked">
+                                            <RadioMenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE736;" /></RadioMenuFlyoutItem.Icon>
+                                        </RadioMenuFlyoutItem>
+                                        <RadioMenuFlyoutItem x:Name="LayoutMultiPageItem" GroupName="PageViewGroup" Text="Multi-page view…" Click="OnLayoutMultiPageClicked">
+                                            <RadioMenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xF0E2;" /></RadioMenuFlyoutItem.Icon>
+                                        </RadioMenuFlyoutItem>
                                         <ToggleMenuFlyoutItem x:Name="CoverOffsetItem" Text="Show cover page separately" IsChecked="True" Click="OnCoverOffsetToggled" />
                                         <MenuFlyoutSeparator />
                                         <ToggleMenuFlyoutItem x:Name="SplitViewMenuItem" Text="Split screen" KeyboardAcceleratorTextOverride="Ctrl+\" Click="OnToggleSplitViewClicked">
                                             <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE89A;" /></ToggleMenuFlyoutItem.Icon>
+                                        </ToggleMenuFlyoutItem>
+                                        <ToggleMenuFlyoutItem x:Name="SplitHorizontalItem" Text="Horizontal split" Click="OnToggleSplitOrientationClicked">
+                                            <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE745;" /></ToggleMenuFlyoutItem.Icon>
                                         </ToggleMenuFlyoutItem>
                                         <MenuFlyoutSeparator />
                                         <MenuFlyoutItem x:Name="LayoutFitWidthItem" Text="Fit to width" Click="OnFitWidthClicked">
@@ -313,7 +320,7 @@
                                               Data="M 6,1 A 5,5 0 1 0 6,11 L 6,9.7 A 3.7,3.7 0 1 1 9.7,6 L 11,6 A 5,5 0 0 0 6,1 Z M 7,6.5 C 7,6.22 7.22,6 7.5,6 L 14.5,6 C 14.78,6 15,6.22 15,6.5 L 15,13.5 C 15,13.78 14.78,14 14.5,14 L 7.5,14 C 7.22,14 7,13.78 7,13.5 Z M 8.3,7.3 L 8.3,12.7 L 13.7,12.7 L 13.7,7.3 Z" />
                                 </ToggleButton>
                                 <Button x:Name="ShapesChevronButton" Style="{StaticResource ModeToolbarButtonStyle}" Height="32" Width="18" Padding="0" CornerRadius="0,4,4,0"
-                                        ToolTipService.ToolTip="Shape &amp; auto-shape options" Click="OnOpenShapesFlyoutClicked">
+                                        ToolTipService.ToolTip="Shape options" Click="OnOpenShapesFlyoutClicked">
                                     <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE70D;" FontSize="9" Foreground="White" />
                                 </Button>
                             </StackPanel>
@@ -495,76 +502,87 @@
             </Grid>
         </Border>
 
-        <!-- Row 2: Strictly Deferred Left Panel + Primary Document Well + Deferred Split-Screen Pane -->
+        <!-- Row 2: Strictly Deferred Left Panel + SplitContainerGrid (Primary + Vertical/Horizontal Split) -->
         <Grid x:Name="WorkspaceGrid" Grid.Row="2">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
-                <ColumnDefinition x:Name="PrimaryPaneCol" Width="*" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition x:Name="SplitPaneCol" Width="0" />
+                <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- Primary Document Well ALWAYS spans Col 0+1 so toggling Left Panel NEVER resizes SwapChainPanel (zero flash!) -->
-            <Grid x:Name="CanvasWellGrid" Grid.Column="0" Grid.ColumnSpan="2" Background="Transparent">
-                <SwapChainPanel
-                    x:Name="DocumentCanvas"
-                    Visibility="Collapsed"
-                    Loaded="OnCanvasLoaded"
-                    SizeChanged="OnCanvasSizeChanged"
-                    CompositionScaleChanged="OnCanvasCompositionScaleChanged"
-                    PointerPressed="OnCanvasPointerPressed"
-                    PointerMoved="OnCanvasPointerMoved"
-                    PointerReleased="OnCanvasPointerReleased"
-                    PointerCaptureLost="OnCanvasPointerCaptureLost"
-                    PointerWheelChanged="OnCanvasPointerWheelChanged"
-                    RightTapped="OnCanvasRightTapped" />
+            <!-- SplitContainerGrid ALWAYS spans Col 0+1 so toggling Left Panel NEVER resizes SwapChainPanel (zero flash!) -->
+            <Grid x:Name="SplitContainerGrid" Grid.Column="0" Grid.ColumnSpan="2" Background="Transparent">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="SplitCol0" Width="*" />
+                    <ColumnDefinition x:Name="SplitCol1" Width="Auto" />
+                    <ColumnDefinition x:Name="SplitCol2" Width="0" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition x:Name="SplitRow0" Height="*" />
+                    <RowDefinition x:Name="SplitRow1" Height="Auto" />
+                    <RowDefinition x:Name="SplitRow2" Height="0" />
+                </Grid.RowDefinitions>
 
-                <Canvas x:Name="InlineOverlayCanvas" Visibility="Collapsed">
-                    <Canvas.Resources>
-                        <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
-                        <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#10808080" />
-                        <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
-                        <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
-                        <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
-                        <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
-                        <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
-                    </Canvas.Resources>
-                </Canvas>
+                <Grid x:Name="CanvasWellGrid" Grid.Row="0" Grid.Column="0" Background="Transparent">
+                    <SwapChainPanel
+                        x:Name="DocumentCanvas"
+                        Visibility="Collapsed"
+                        Loaded="OnCanvasLoaded"
+                        SizeChanged="OnCanvasSizeChanged"
+                        CompositionScaleChanged="OnCanvasCompositionScaleChanged"
+                        PointerPressed="OnCanvasPointerPressed"
+                        PointerMoved="OnCanvasPointerMoved"
+                        PointerReleased="OnCanvasPointerReleased"
+                        PointerCaptureLost="OnCanvasPointerCaptureLost"
+                        PointerWheelChanged="OnCanvasPointerWheelChanged"
+                        RightTapped="OnCanvasRightTapped" />
 
-                <!-- Strictly deferred Snipping-Tool-style OCR overlay host (empty when inactive) -->
-                <ContentPresenter x:Name="OcrOverlayHost" Visibility="Collapsed" />
+                    <Canvas x:Name="InlineOverlayCanvas" Visibility="Collapsed">
+                        <Canvas.Resources>
+                            <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#10808080" />
+                            <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
+                            <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
+                        </Canvas.Resources>
+                    </Canvas>
 
-                <!-- Calm, ultra-minimal New Tab Page -->
-                <ScrollViewer x:Name="EmptyStatePanel" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="820" Padding="32,48" Spacing="24">
-                        <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                CornerRadius="8" Padding="48,36" MinWidth="440"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                            <StackPanel Spacing="14" HorizontalAlignment="Center">
-                                <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8E5;" FontSize="26" Opacity="0.55" HorizontalAlignment="Center" />
-                                <TextBlock x:Name="EmptyStatePromptText" Text="Drop a PDF here or open a file" FontSize="13" Opacity="0.65" HorizontalAlignment="Center" />
-                                <Button x:Name="EmptyStateOpenButton" Content="Open PDF" Style="{StaticResource AccentButtonStyle}" Padding="20,7"
-                                        HorizontalAlignment="Center" Click="OnOpenClicked" />
+                    <!-- Calm, ultra-minimal New Tab Page -->
+                    <ScrollViewer x:Name="EmptyStatePanel" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="820" Padding="32,48" Spacing="24">
+                            <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    CornerRadius="8" Padding="48,36" MinWidth="440"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="14" HorizontalAlignment="Center">
+                                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8E5;" FontSize="26" Opacity="0.55" HorizontalAlignment="Center" />
+                                    <TextBlock x:Name="EmptyStatePromptText" Text="Drop a PDF here or open a file" FontSize="13" Opacity="0.65" HorizontalAlignment="Center" />
+                                    <Button x:Name="EmptyStateOpenButton" Content="Open PDF" Style="{StaticResource AccentButtonStyle}" Padding="20,7"
+                                            HorizontalAlignment="Center" Click="OnOpenClicked" />
+                                </StackPanel>
+                            </Border>
+
+                            <StackPanel x:Name="RecentFilesSection" Spacing="10" Visibility="Collapsed">
+                                <TextBlock x:Name="RecentFilesHeaderText" Text="Recent" FontSize="12" FontWeight="SemiBold" Opacity="0.65" />
+                                <VariableSizedWrapGrid x:Name="RecentFilesGrid" Orientation="Horizontal" ItemWidth="256" ItemHeight="84" />
                             </StackPanel>
-                        </Border>
-
-                        <StackPanel x:Name="RecentFilesSection" Spacing="10" Visibility="Collapsed">
-                            <TextBlock x:Name="RecentFilesHeaderText" Text="Recent" FontSize="12" FontWeight="SemiBold" Opacity="0.65" />
-                            <VariableSizedWrapGrid x:Name="RecentFilesGrid" Orientation="Horizontal" ItemWidth="256" ItemHeight="84" />
                         </StackPanel>
-                    </StackPanel>
-                </ScrollViewer>
+                    </ScrollViewer>
+                </Grid>
+
+                <!-- Strictly deferred Split-Screen Divider & Secondary Pane (0 live elements until enabled!) -->
+                <Border x:Name="SplitPaneSplitter" Grid.Row="0" Grid.Column="1" Width="5" Visibility="Collapsed"
+                        Background="{ThemeResource DividerStrokeColorDefaultBrush}"
+                        PointerEntered="OnSplitterPointerEntered" PointerExited="OnSplitterPointerExited"
+                        PointerPressed="OnSplitSplitterPressed" PointerMoved="OnSplitSplitterMoved" PointerReleased="OnSplitSplitterReleased" />
+                <ContentPresenter x:Name="SplitPaneHost" Grid.Row="0" Grid.Column="2" Visibility="Collapsed" />
+
+                <!-- Strictly deferred Snipping-Tool-style OCR overlay host (aligned to focused pane) -->
+                <ContentPresenter x:Name="OcrOverlayHost" Grid.Row="0" Grid.Column="0" Visibility="Collapsed" />
             </Grid>
 
-            <!-- Strictly deferred Left Panel rendered over left inset of CanvasWellGrid (zero SwapChainPanel ResizeBuffers!) -->
+            <!-- Strictly deferred Left Panel rendered over left inset of SplitContainerGrid (zero SwapChainPanel ResizeBuffers!) -->
             <ContentPresenter x:Name="SidebarHost" Grid.Column="0" Visibility="Collapsed" />
-
-            <!-- Strictly deferred Split-Screen Divider & Secondary Pane (0 live elements until enabled!) -->
-            <Border x:Name="SplitPaneSplitter" Grid.Column="2" Width="5" Visibility="Collapsed"
-                    Background="{ThemeResource DividerStrokeColorDefaultBrush}"
-                    PointerEntered="OnSplitterPointerEntered" PointerExited="OnSplitterPointerExited"
-                    PointerPressed="OnSplitSplitterPressed" PointerMoved="OnSplitSplitterMoved" PointerReleased="OnSplitSplitterReleased" />
-            <ContentPresenter x:Name="SplitPaneHost" Grid.Column="3" Visibility="Collapsed" />
         </Grid>
 
         <ContentPresenter x:Name="PageOrganizerHost" Grid.Row="2" Visibility="Collapsed" />

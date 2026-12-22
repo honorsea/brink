@@ -101,10 +101,17 @@ void DocumentWorker::RequestTrimCache(size_t maxBytes) { Enqueue(RenderPriority:
 
 void DocumentWorker::RequestRenderPageSync(uint64_t docId, uint32_t pageIndex, float scale, PixelBuffer& outPixels)
 {
+    RequestRenderRegionSync(docId, pageIndex, scale, 0, 0, 0, 0, outPixels);
+}
+
+void DocumentWorker::RequestRenderRegionSync(uint64_t docId, uint32_t pageIndex, float scale,
+                                             int32_t ox, int32_t oy, uint32_t w, uint32_t h,
+                                             PixelBuffer& outPixels)
+{
     std::mutex doneMtx;
     std::condition_variable doneCv;
     bool done = false;
-    Enqueue(RenderPriority::Page1Immediate, docId, 0, SyncRenderJob{ pageIndex, scale, &outPixels, &doneCv, &done, &doneMtx });
+    Enqueue(RenderPriority::Page1Immediate, docId, 0, SyncRenderJob{ pageIndex, scale, ox, oy, w, h, &outPixels, &doneCv, &done, &doneMtx });
     std::unique_lock lk(doneMtx);
     doneCv.wait(lk, [&] { return done; });
 }
@@ -312,9 +319,13 @@ void DocumentWorker::WorkerLoop()
             if (!isStaleDoc() && m_engine->IsOpen() && j->out)
             {
                 const PageSize ps = m_engine->GetPageSize(j->pageIndex);
-                const uint32_t w = std::max(1u, static_cast<uint32_t>(std::ceil(ps.widthPt * j->scale)));
-                const uint32_t h = std::max(1u, static_cast<uint32_t>(std::ceil(ps.heightPt * j->scale)));
-                m_engine->RenderTile(j->pageIndex, j->scale, 0, 0, w, h, *j->out);
+                const uint32_t fullW = std::max(1u, static_cast<uint32_t>(std::ceil(ps.widthPt * j->scale)));
+                const uint32_t fullH = std::max(1u, static_cast<uint32_t>(std::ceil(ps.heightPt * j->scale)));
+                const int32_t ox = (j->w > 0 && j->h > 0) ? std::clamp<int32_t>(j->ox, 0, static_cast<int32_t>(fullW) - 1) : 0;
+                const int32_t oy = (j->w > 0 && j->h > 0) ? std::clamp<int32_t>(j->oy, 0, static_cast<int32_t>(fullH) - 1) : 0;
+                const uint32_t rw = (j->w > 0 && j->h > 0) ? std::min<uint32_t>(j->w, fullW - static_cast<uint32_t>(ox)) : fullW;
+                const uint32_t rh = (j->w > 0 && j->h > 0) ? std::min<uint32_t>(j->h, fullH - static_cast<uint32_t>(oy)) : fullH;
+                m_engine->RenderTile(j->pageIndex, j->scale, ox, oy, std::max(1u, rw), std::max(1u, rh), *j->out);
             }
             { std::lock_guard lk(*j->doneMtx); *j->done = true; }
             j->doneCv->notify_one();

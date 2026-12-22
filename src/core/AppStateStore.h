@@ -25,8 +25,10 @@ struct FileReadingState
 {
     uint32_t lastPage = 0;
     float zoom = 0.0f; // 0 => auto fit-width
-    ReadingLayoutMode layout = ReadingLayoutMode::Continuous;
+    PageViewMode pageMode = PageViewMode::SinglePage;
+    bool continuousScroll = true;
     bool twoPageCoverOffset = true;
+    uint32_t multiPageCount = 4;
 };
 
 enum class AppThemeMode : uint8_t
@@ -55,8 +57,11 @@ struct PersistedAppState
 {
     WindowPlacementState window{};
     InkToolSettings toolPresets{};
-    ReadingLayoutMode defaultLayout = ReadingLayoutMode::Continuous;
+    PageViewMode defaultPageMode = PageViewMode::SinglePage;
+    bool defaultContinuousScroll = true;
     bool defaultTwoPageCoverOffset = true;
+    uint32_t defaultMultiPageCount = 4;
+    bool splitHorizontal = false;
     AppThemeMode themeMode = AppThemeMode::System;
     AppLanguage language = AppLanguage::System;
     bool darkPaperInDarkMode = false;

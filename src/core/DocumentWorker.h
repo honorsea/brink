@@ -139,6 +139,9 @@ public:
     void RequestSetWidgetValue(uint64_t docId, uint32_t pageIndex, uint32_t widgetIndex, std::string valueUtf8, bool isToggle);
     void RequestTrimCache(size_t maxBytes);
     void RequestRenderPageSync(uint64_t docId, uint32_t pageIndex, float scale, PixelBuffer& outPixels);
+    void RequestRenderRegionSync(uint64_t docId, uint32_t pageIndex, float scale,
+                                 int32_t originXPx, int32_t originYPx, uint32_t widthPx, uint32_t heightPx,
+                                 PixelBuffer& outPixels);
     void Shutdown();
 
 private:
@@ -156,7 +159,7 @@ private:
     struct SetWidgetJob   { uint32_t pageIndex, widgetIndex; std::string value; bool isToggle; };
     struct PropsJob       { PropertiesCallback cb; };
     struct TrimJob        { size_t maxBytes; };
-    struct SyncRenderJob  { uint32_t pageIndex; float scale; PixelBuffer* out; std::condition_variable* doneCv; bool* done; std::mutex* doneMtx; };
+    struct SyncRenderJob  { uint32_t pageIndex; float scale; int32_t ox, oy; uint32_t w, h; PixelBuffer* out; std::condition_variable* doneCv; bool* done; std::mutex* doneMtx; };
 
     using JobPayload = std::variant<
         OpenJob, CloseJob, SaveJob, LowResJob, ThumbJob, TileJob, TextJob, OutlineJob,

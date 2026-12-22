@@ -10,8 +10,39 @@ using namespace ::brink::ui;
 namespace winrt::brink::implementation
 {
 
+namespace
+{
+
+xaml::Style MakeAcrylicFlyoutStyle()
+{
+    return xaml::Markup::XamlReader::Load(
+        L"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='FlyoutPresenter'>"
+        L"<Setter Property='Background' Value='{ThemeResource AcrylicInAppFillColorDefaultBrush}' />"
+        L"<Setter Property='BorderBrush' Value='{ThemeResource SurfaceStrokeColorFlyoutBrush}' />"
+        L"<Setter Property='BorderThickness' Value='1' />"
+        L"<Setter Property='CornerRadius' Value='8' />"
+        L"<Setter Property='Padding' Value='16,14,16,14' />"
+        L"<Setter Property='MaxWidth' Value='340' />"
+        L"</Style>").as<xaml::Style>();
+}
+
+ctrl::Grid MakeFlyoutToggleRow(const wchar_t* label, bool isOn, std::function<void(bool)> onChanged)
+{
+    ctrl::Grid row;
+    SetCols(row, { { 1, xaml::GridUnitType::Star }, { 0, xaml::GridUnitType::Auto } });
+    ctrl::TextBlock lbl; lbl.Text(label); lbl.FontSize(13); lbl.Opacity(0.92); lbl.VerticalAlignment(xaml::VerticalAlignment::Center);
+    ctrl::ToggleSwitch sw; sw.MinWidth(0); sw.OnContent(winrt::box_value(L"")); sw.OffContent(winrt::box_value(L""));
+    sw.IsOn(isOn);
+    sw.Toggled([sw, cb = std::move(onChanged)](auto const&, auto const&) { if (cb) cb(sw.IsOn()); });
+    ctrl::Grid::SetColumn(lbl, 0); ctrl::Grid::SetColumn(sw, 1);
+    row.Children().Append(lbl); row.Children().Append(sw);
+    return row;
+}
+
+} // namespace
+
 // Windows 11 Photos / Snipping-Tool-inspired Acrylic Pen & Highlighter Flyout:
-// Colors label -> crisp 6-column circular swatches -> Size label -> vibrant live wave preview -> Slider -> Toggle.
+// Colors label -> crisp 6-column circular swatches -> Size label -> vibrant live wave preview -> Slider -> Toggles.
 void MainWindow::ShowInkFlyout(bool isHighlighter, xaml::FrameworkElement const& anchor)
 {
     if (m_activeToolFlyout) { try { m_activeToolFlyout.Hide(); } catch (...) {} }
@@ -23,7 +54,7 @@ void MainWindow::ShowInkFlyout(bool isHighlighter, xaml::FrameworkElement const&
     const double maxSz = isHighlighter ? 36.0 : 14.0;
 
     ctrl::StackPanel root;
-    root.Spacing(12);
+    root.Spacing(10);
     root.Width(270);
 
     ctrl::TextBlock colorsLbl;
@@ -77,44 +108,43 @@ void MainWindow::ShowInkFlyout(bool isHighlighter, xaml::FrameworkElement const&
     });
     root.Children().Append(slider);
 
-    // Subtle divider + mode toggle
+    // Subtle divider + mode toggle(s)
     ctrl::Border div; div.Height(1);
     if (auto d = xaml::Application::Current().Resources().TryLookup(winrt::box_value(L"DividerStrokeColorDefaultBrush")).try_as<media::Brush>()) div.Background(d);
     root.Children().Append(div);
 
-    ctrl::Grid togRow;
-    SetCols(togRow, { { 1, xaml::GridUnitType::Star }, { 0, xaml::GridUnitType::Auto } });
-    ctrl::TextBlock togLbl; togLbl.Text(isHighlighter ? T(Str::SnapToText) : T(Str::PressureSensitivity));
-    togLbl.FontSize(13); togLbl.Opacity(0.92); togLbl.VerticalAlignment(xaml::VerticalAlignment::Center);
-    ctrl::ToggleSwitch sw; sw.MinWidth(0); sw.OnContent(winrt::box_value(L"")); sw.OffContent(winrt::box_value(L""));
-    sw.IsOn(isHighlighter ? (m_toolSettings.highlighterMode == ::brink::HighlighterMode::SmartText) : m_toolSettings.pressureSensitive);
-    sw.Toggled([this, isHighlighter, sw](auto const&, auto const&) {
-        if (isHighlighter) m_toolSettings.highlighterMode = sw.IsOn() ? ::brink::HighlighterMode::SmartText : ::brink::HighlighterMode::Freehand;
-        else m_toolSettings.pressureSensitive = sw.IsOn();
-        if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
-    });
-    ctrl::Grid::SetColumn(togLbl, 0); ctrl::Grid::SetColumn(sw, 1);
-    togRow.Children().Append(togLbl); togRow.Children().Append(sw);
-    root.Children().Append(togRow);
+    if (isHighlighter)
+    {
+        root.Children().Append(MakeFlyoutToggleRow(T(Str::SnapToText), m_toolSettings.highlighterMode == ::brink::HighlighterMode::SmartText,
+            [this](bool on) {
+                m_toolSettings.highlighterMode = on ? ::brink::HighlighterMode::SmartText : ::brink::HighlighterMode::Freehand;
+                if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
+            }));
+    }
+    else
+    {
+        root.Children().Append(MakeFlyoutToggleRow(T(Str::PressureSensitivity), m_toolSettings.pressureSensitive,
+            [this](bool on) {
+                m_toolSettings.pressureSensitive = on;
+                if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
+            }));
+        root.Children().Append(MakeFlyoutToggleRow(T(Str::AutoShapeTip), m_toolSettings.autoShape,
+            [this](bool on) {
+                m_toolSettings.autoShape = on;
+                if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
+            }));
+    }
 
     ctrl::Flyout flyout;
     flyout.Placement(ctrl::Primitives::FlyoutPlacementMode::Bottom);
-    flyout.FlyoutPresenterStyle(xaml::Markup::XamlReader::Load(
-        L"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='FlyoutPresenter'>"
-        L"<Setter Property='Background' Value='{ThemeResource AcrylicInAppFillColorDefaultBrush}' />"
-        L"<Setter Property='BorderBrush' Value='{ThemeResource SurfaceStrokeColorFlyoutBrush}' />"
-        L"<Setter Property='BorderThickness' Value='1' />"
-        L"<Setter Property='CornerRadius' Value='8' />"
-        L"<Setter Property='Padding' Value='16,14,16,14' />"
-        L"<Setter Property='MaxWidth' Value='340' />"
-        L"</Style>").as<xaml::Style>());
+    flyout.FlyoutPresenterStyle(MakeAcrylicFlyoutStyle());
     flyout.Content(root);
     ApplyThemeToFlyout(flyout);
     m_activeToolFlyout = flyout;
     flyout.ShowAt(anchor);
 }
 
-// Windows 11 Snipping-Tool-inspired compact horizontal Shapes Bar + GoodNotes Auto-Shape toggle!
+// Windows 11 Snipping-Tool-inspired compact horizontal Shapes Bar
 void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
 {
     if (m_activeToolFlyout) { try { m_activeToolFlyout.Hide(); } catch (...) {} }
@@ -125,32 +155,15 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
     bar.Spacing(4);
     bar.VerticalAlignment(xaml::VerticalAlignment::Center);
 
-    // 1. Auto-Shape (GoodNotes hold-to-snap) toggle button with Fluent PenSparkle (F6C7) icon!
     const auto fgCol = dark ? winrt::Microsoft::UI::Colors::White() : winrt::Windows::UI::ColorHelper::FromArgb(255, 28, 28, 32);
-    ctrl::Primitives::ToggleButton autoBtn;
-    autoBtn.Width(34); autoBtn.Height(32); autoBtn.Padding({ 0, 0, 0, 0 });
-    autoBtn.CornerRadius({ 4, 4, 4, 4 }); autoBtn.BorderThickness({ 0, 0, 0, 0 });
-    autoBtn.IsChecked(m_toolSettings.autoShape);
-    {
-        auto ic = MakeIcon(L"\xF6C7", 16.0);
-        ic.Foreground(media::SolidColorBrush(fgCol));
-        autoBtn.Content(ic);
-    }
-    ctrl::ToolTipService::SetToolTip(autoBtn, winrt::box_value(T(Str::AutoShapeTip)));
-    autoBtn.Click([this, autoBtn](auto const&, auto const&) {
-        m_toolSettings.autoShape = autoBtn.IsChecked().GetBoolean();
-        if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
-    });
-    bar.Children().Append(autoBtn);
 
     auto addDiv = [&]() {
         ctrl::Border d; d.Width(1); d.Height(20); d.Margin({ 2, 0, 2, 0 });
         if (auto br = xaml::Application::Current().Resources().TryLookup(winrt::box_value(L"DividerStrokeColorDefaultBrush")).try_as<media::Brush>()) d.Background(br);
         bar.Children().Append(d);
     };
-    addDiv();
 
-    // 2. Crisp vector shape icon buttons (Rectangle, RoundedRect, Ellipse, Triangle, Line, Arrow)
+    // 1. Crisp vector shape icon buttons (Rectangle, RoundedRect, Ellipse, Triangle, Line, Arrow)
     struct ShapeDef { ::brink::ShapeKind kind; Str tip; const wchar_t* pathData; };
     static constexpr ShapeDef kShapes[] = {
         { ::brink::ShapeKind::Rectangle,   Str::Rectangle,        L"M 2,3 L 14,3 L 14,13 L 2,13 Z" },
@@ -189,7 +202,7 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
     }
     addDiv();
 
-    // 3. Outline color + stroke width picker button (Snipping-Tool style)
+    // 2. Outline color + stroke width picker button (Snipping-Tool style)
     ctrl::Button outlineBtn;
     outlineBtn.Height(32); outlineBtn.Padding({ 8, 0, 8, 0 });
     outlineBtn.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
@@ -236,20 +249,12 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
     });
     subPanel.Children().Append(sl); subPanel.Children().Append(wSlider);
     ctrl::Flyout outlineFlyout; outlineFlyout.Placement(ctrl::Primitives::FlyoutPlacementMode::Bottom); outlineFlyout.Content(subPanel);
-    outlineFlyout.FlyoutPresenterStyle(xaml::Markup::XamlReader::Load(
-        L"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='FlyoutPresenter'>"
-        L"<Setter Property='Background' Value='{ThemeResource AcrylicInAppFillColorDefaultBrush}' />"
-        L"<Setter Property='BorderBrush' Value='{ThemeResource SurfaceStrokeColorFlyoutBrush}' />"
-        L"<Setter Property='BorderThickness' Value='1' />"
-        L"<Setter Property='CornerRadius' Value='8' />"
-        L"<Setter Property='Padding' Value='16,14,16,14' />"
-        L"<Setter Property='MaxWidth' Value='340' />"
-        L"</Style>").as<xaml::Style>());
+    outlineFlyout.FlyoutPresenterStyle(MakeAcrylicFlyoutStyle());
     ApplyThemeToFlyout(outlineFlyout);
     outlineBtn.Flyout(outlineFlyout);
     bar.Children().Append(outlineBtn);
 
-    // 4. Fill color + opacity + No-fill picker button (Snipping-Tool style)
+    // 3. Fill color + opacity + No-fill picker button (Snipping-Tool style)
     ctrl::Button fillBtn;
     fillBtn.Height(32); fillBtn.Padding({ 8, 0, 8, 0 });
     fillBtn.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
@@ -297,15 +302,7 @@ void MainWindow::ShowShapesFlyout(xaml::FrameworkElement const& anchor)
     });
     fillPanel.Children().Append(opLbl); fillPanel.Children().Append(opSlider);
     ctrl::Flyout fillFlyout; fillFlyout.Placement(ctrl::Primitives::FlyoutPlacementMode::Bottom); fillFlyout.Content(fillPanel);
-    fillFlyout.FlyoutPresenterStyle(xaml::Markup::XamlReader::Load(
-        L"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='FlyoutPresenter'>"
-        L"<Setter Property='Background' Value='{ThemeResource AcrylicInAppFillColorDefaultBrush}' />"
-        L"<Setter Property='BorderBrush' Value='{ThemeResource SurfaceStrokeColorFlyoutBrush}' />"
-        L"<Setter Property='BorderThickness' Value='1' />"
-        L"<Setter Property='CornerRadius' Value='8' />"
-        L"<Setter Property='Padding' Value='16,14,16,14' />"
-        L"<Setter Property='MaxWidth' Value='340' />"
-        L"</Style>").as<xaml::Style>());
+    fillFlyout.FlyoutPresenterStyle(MakeAcrylicFlyoutStyle());
     ApplyThemeToFlyout(fillFlyout);
     fillBtn.Flyout(fillFlyout);
     bar.Children().Append(fillBtn);

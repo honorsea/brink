@@ -37,10 +37,12 @@ public:
     static constexpr float kHorizontalMarginPt = 12.0f;
     static constexpr float kVerticalMarginPt = 18.0f;
 
+    static uint32_t ComputeOptimalMultiColumns(
+        uint32_t count, float avgPageW, float avgPageH, float viewportAspect) noexcept;
+
     static DocumentLayoutResult Compute(
         const std::vector<PageSize>& pageSizes,
-        ReadingLayoutMode mode,
-        bool twoPageCoverOffset);
+        const LayoutOptions& opts);
 };
 
 } // namespace brink

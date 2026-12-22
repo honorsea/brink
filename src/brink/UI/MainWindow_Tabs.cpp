@@ -117,8 +117,12 @@ std::shared_ptr<::brink::DocumentSession> MainWindow::CreateSession(bool select)
     s->sessionId = m_nextSessionId++;
     s->displayTitle = T(Str::NewTab);
     s->annotations = std::make_unique<::brink::AnnotationStore>();
-    s->layoutMode = m_appState.defaultLayout;
-    s->twoPageCoverOffset = m_appState.defaultTwoPageCoverOffset;
+    s->layout.pageMode = m_appState.defaultPageMode;
+    s->layout.continuousScroll = m_appState.defaultContinuousScroll;
+    s->layout.twoPageCoverOffset = m_appState.defaultTwoPageCoverOffset;
+    s->layout.multiPageCount = m_appState.defaultMultiPageCount;
+    s->layout.fullScreen = m_fullScreen;
+    s->zoomFitMode = s->layout.continuousScroll ? ::brink::ZoomFitMode::FitWidth : ::brink::ZoomFitMode::FitPage;
 
     // Equal-width stretched 2-column Grid header so TabWidthMode="Equal" stays 100% uniform!
     ctrl::TabViewItem item;
@@ -241,32 +245,43 @@ void MainWindow::AttachWorkerCallbacks(const std::shared_ptr<::brink::DocumentSe
                 {
                     self->EmptyStatePanel().Visibility(xaml::Visibility::Collapsed);
                     self->DocumentCanvas().Visibility(xaml::Visibility::Visible);
+                    ses->layout.fullScreen = self->m_fullScreen;
+                    const auto& vp0 = self->m_viewport->State();
+                    const float effW = self->m_viewport->EffectiveWidthDip();
+                    if (effW > 10.0f && vp0.viewportHeightDip > 10.0f)
+                        ses->layout.viewportAspect = effW / vp0.viewportHeightDip;
                     self->m_renderer->SetActiveSession(ses->worker.get(), ses->annotations.get(), ses->docId,
-                        ses->metadata, ses->layoutMode, ses->twoPageCoverOffset);
+                        ses->metadata, ses->layout);
                     self->m_viewport->SetContentSize(self->m_renderer->ContentWidthPt(), self->m_renderer->ContentHeightPt());
                     self->m_viewport->SetDiscretePageMode(self->m_renderer->IsDiscreteMode(),
                         [self](int d) { self->HandleDiscretePageStep(d); });
 
-                    const auto& vp = self->m_viewport->State();
-                    float z = (ses->layoutMode == ::brink::ReadingLayoutMode::Continuous)
-                        ? self->m_renderer->FitWidthZoom(vp.viewportWidthDip)
-                        : self->m_renderer->FitPageZoom(vp.viewportWidthDip, vp.viewportHeightDip, 0);
                     uint32_t page = 0;
+                    float z = ses->layout.continuousScroll
+                        ? self->m_renderer->FitWidthZoom(effW, 0)
+                        : self->m_renderer->FitPageZoom(effW, vp0.viewportHeightDip, 0);
                     if (ses->applyPendingRestoreOnOpen)
                     {
                         ses->applyPendingRestoreOnOpen = false;
                         page = std::min(ses->pendingRestorePage, ses->metadata.pageCount > 0 ? ses->metadata.pageCount - 1 : 0u);
-                        if (ses->pendingRestoreZoom > 0.05f) z = ses->pendingRestoreZoom;
+                        if (ses->pendingRestoreZoom > 0.05f)
+                        {
+                            z = ses->pendingRestoreZoom;
+                            ses->zoomFitMode = ::brink::ZoomFitMode::Manual;
+                        }
                     }
                     if (self->m_renderer->IsDiscreteMode())
                     {
                         self->m_renderer->SetDiscreteActivePage(page);
                         self->m_viewport->SetContentSize(self->m_renderer->ContentWidthPt(), self->m_renderer->ContentHeightPt());
                     }
-                    const float y = (ses->layoutMode == ::brink::ReadingLayoutMode::Continuous)
-                        ? self->m_renderer->PageTopYDip(page, z) : self->m_renderer->PageCenterYDip(page, z, vp.viewportHeightDip);
-                    self->m_viewport->SetZoomAndScroll(z, 0.0f, y, false);
+                    const float y = ses->layout.continuousScroll
+                        ? self->m_renderer->PageTopYDip(page, z)
+                        : self->m_renderer->PageCenterYDip(page, z, vp0.viewportHeightDip);
+                    self->m_viewport->SetZoomCentered(z, y, false);
                     ses->hasSavedViewport = true;
+                    if (self->m_inkInput)
+                        self->m_inkInput->SetAutoMarkupOnFirstPen(!ses->hasStylusAutoEnteredMarkup && self->m_barMode == BarMode::Reading);
                     self->m_renderer->ScheduleVisibleTiles(self->m_viewport->State(), true);
                     self->RequestRender();
                     self->UpdateStatusText();
@@ -394,7 +409,12 @@ void MainWindow::AttachWorkerCallbacks(const std::shared_ptr<::brink::DocumentSe
         [dispatch](::brink::PageOpResult&& res) {
             auto r = std::make_shared<::brink::PageOpResult>(std::move(res));
             dispatch([r](MainWindow* self, auto& ses) {
-                if (ses->docId != r->docId || !r->success) return;
+                if (ses->docId != r->docId) return;
+                if (!r->success)
+                {
+                    if (self->m_organizerOpen) { self->m_organizerOpPending = false; self->UpdateOrganizerActionButtons(); }
+                    return;
+                }
                 if (r->kind == ::brink::PageOpKind::Extract) return;
 
                 const uint32_t oldCount = ses->metadata.pageCount;
@@ -491,6 +511,9 @@ void MainWindow::SwitchToSession(uint64_t sessionId)
 {
     if (sessionId == m_activeSessionId) return;
     CloseAllInlineOverlays(true);
+    ClearShapeSelection();
+    ClearStrokeSelection();
+    SetSplitFocused(false);
     if (m_organizerOpen) ClosePageOrganizer();
     if (m_barMode == BarMode::ReadAloud) SetBarMode(BarMode::Reading);
 
@@ -505,15 +528,19 @@ void MainWindow::SwitchToSession(uint64_t sessionId)
 
     auto s = ActiveSession();
     if (!s) return;
-    if (m_inkInput) m_inkInput->SetActiveStore(s->annotations.get());
+    if (m_inkInput)
+    {
+        m_inkInput->SetActiveStore(s->annotations.get());
+        m_inkInput->SetAutoMarkupOnFirstPen(s->isOpen && !s->hasStylusAutoEnteredMarkup && m_barMode == BarMode::Reading);
+    }
 
     if (s->isOpen)
     {
         EmptyStatePanel().Visibility(xaml::Visibility::Collapsed);
         DocumentCanvas().Visibility(xaml::Visibility::Visible);
         if (s->worker) s->worker->RequestTrimCache(kActiveDisplayListBudget);
-        m_renderer->SetActiveSession(s->worker.get(), s->annotations.get(), s->docId,
-            s->metadata, s->layoutMode, s->twoPageCoverOffset);
+        s->layout.fullScreen = m_fullScreen;
+        m_renderer->SetActiveSession(s->worker.get(), s->annotations.get(), s->docId, s->metadata, s->layout);
         m_viewport->SetContentSize(m_renderer->ContentWidthPt(), m_renderer->ContentHeightPt());
         m_viewport->SetDiscretePageMode(m_renderer->IsDiscreteMode(), [this](int d) { HandleDiscretePageStep(d); });
         if (s->hasSavedViewport) m_viewport->SetZoomAndScroll(s->zoom, s->scrollX, s->scrollY, false);
@@ -544,6 +571,8 @@ void MainWindow::OpenFileInSession(const std::shared_ptr<::brink::DocumentSessio
 {
     if (!s || path.empty()) return;
     CloseAllInlineOverlays(true);
+    ClearShapeSelection();
+    ClearStrokeSelection();
     EnsureSessionWorker(s);
     s->ResetDocumentCaches();
     s->filePath = path;
@@ -553,8 +582,10 @@ void MainWindow::OpenFileInSession(const std::shared_ptr<::brink::DocumentSessio
     ::brink::FileReadingState saved{};
     if (::brink::AppStateStore::TryGetFileState(m_appState, path, saved))
     {
-        s->layoutMode = saved.layout;
-        s->twoPageCoverOffset = saved.twoPageCoverOffset;
+        s->layout.pageMode = saved.pageMode;
+        s->layout.continuousScroll = saved.continuousScroll;
+        s->layout.twoPageCoverOffset = saved.twoPageCoverOffset;
+        s->layout.multiPageCount = saved.multiPageCount;
         s->pendingRestorePage = saved.lastPage;
         s->pendingRestoreZoom = saved.zoom;
         s->applyPendingRestoreOnOpen = true;

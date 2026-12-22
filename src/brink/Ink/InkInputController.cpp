@@ -89,6 +89,7 @@ void InkInputController::Shutdown()
 
 void InkInputController::UpdateViewportState(const ViewportState& vp) noexcept { std::lock_guard lk(m_sharedMutex); m_viewportState = vp; }
 void InkInputController::UpdateToolSettings(const InkToolSettings& s) noexcept { std::lock_guard lk(m_sharedMutex); m_settings = s; }
+void InkInputController::SetAutoMarkupOnFirstPen(bool enabled) noexcept { m_autoMarkupOnFirstPen.store(enabled, std::memory_order_release); }
 
 void InkInputController::SetActiveStore(AnnotationStore* store)
 {
@@ -101,7 +102,7 @@ void InkInputController::SetActiveStore(AnnotationStore* store)
         m_renderer->SetEraserCursor(false, 0, 0, 0);
     }
     if (m_store) m_store->EndEraseGesture();
-    m_penGesture = {}; m_uiGesture = {};
+    m_penGesture = {}; m_uiGesture = {}; m_forwardedPenId = 0;
     m_store = store;
 }
 
@@ -128,8 +129,8 @@ void InkInputController::StopAutoShapeTimerLocked(ActiveGesture& g)
 void InkInputController::OnAutoShapeHoldFired(bool isPen)
 {
     if (m_shuttingDown.load(std::memory_order_acquire) || !m_graphics || !m_renderer) return;
-    ViewportState vp{}; InkToolSettings s{};
-    { std::lock_guard lk(m_sharedMutex); vp = m_viewportState; s = m_settings; }
+    ViewportState vp{};
+    { std::lock_guard lk(m_sharedMutex); vp = m_viewportState; }
 
     std::lock_guard lk(m_gestureMutex);
     ActiveGesture& g = isPen ? m_penGesture : m_uiGesture;
@@ -137,9 +138,11 @@ void InkInputController::OnAutoShapeHoldFired(bool isPen)
     auto recognized = RecognizeShape(g.pageIndex, g.rawPoints, g.strokeColor, g.strokeWidthPt);
     if (!recognized.has_value()) return;
 
-    recognized->hasFill = s.shapeHasFill;
-    recognized->fillColor = s.shapeFillColor;
+    // Pen Auto-Shape stays outline-only so it never unexpectedly inherits Shapes tool fill.
+    recognized->hasFill = false;
+    recognized->hasStroke = true;
     g.snappedShape = *recognized;
+    g.snappedDragStarted = false;
     g.anchorXPt = g.lastPageXPt; g.anchorYPt = g.lastPageYPt;
     m_renderer->CancelWetStroke(*m_graphics);
     m_renderer->SetPreviewShape(true, *g.snappedShape);
@@ -157,15 +160,6 @@ bool InkInputController::BeginGesture(
     ActiveOp op = ActiveOp::None;
     InkStrokeKind kind = InkStrokeKind::Pen;
     if (isHardwareEraser) op = s.usePrecisionEraser ? ActiveOp::PrecisionErasing : ActiveOp::WholeStrokeErasing;
-    else if (isPen)
-    {
-        if (s.activeTool == InkTool::WholeStrokeEraser) op = ActiveOp::WholeStrokeErasing;
-        else if (s.activeTool == InkTool::PrecisionEraser) op = ActiveOp::PrecisionErasing;
-        else if (s.activeTool == InkTool::Highlighter && s.highlighterMode == HighlighterMode::Freehand) { op = ActiveOp::Inking; kind = InkStrokeKind::Highlighter; }
-        else if (s.activeTool == InkTool::Pan) { op = ActiveOp::Inking; kind = s.lastInkKind; }
-        else if (s.activeTool == InkTool::Pen) { op = ActiveOp::Inking; kind = InkStrokeKind::Pen; }
-        else return false;
-    }
     else
     {
         if (!IsDrawableInkTool(s)) return false;
@@ -238,14 +232,21 @@ void InkInputController::ContinueGesturePoints(
 
                 if (g.snappedShape.has_value())
                 {
-                    // Only adjust open Line/Arrow endpoint if intentionally dragged > 8pt away from hold anchor.
-                    // Never shrink/corrupt closed shapes (Rect/Oval/Triangle) from finger/pen lift jitter!
+                    // Adjust open Line/Arrow endpoint once intentionally dragged > 6pt from hold anchor,
+                    // with gentle magnetic snapping to 45-degree multiples when within 4.5 degrees.
                     const bool isOpen = (g.snappedShape->kind == ShapeKind::Line || g.snappedShape->kind == ShapeKind::Arrow);
-                    if (isOpen && std::hypot(px - g.anchorXPt, py - g.anchorYPt) > 8.0f)
+                    if (isOpen)
                     {
-                        g.snappedShape->x1 = px; g.snappedShape->y1 = py;
-                        m_renderer->SetPreviewShape(true, *g.snappedShape);
-                        needsRender = true;
+                        if (!g.snappedDragStarted && std::hypot(px - g.anchorXPt, py - g.anchorYPt) > 6.0f)
+                            g.snappedDragStarted = true;
+                        if (g.snappedDragStarted)
+                        {
+                            float sx = px, sy = py;
+                            SnapLineEndpointAngle(sx, sy, g.snappedShape->x0, g.snappedShape->y0, 4.5f);
+                            g.snappedShape->x1 = sx; g.snappedShape->y1 = sy;
+                            m_renderer->SetPreviewShape(true, *g.snappedShape);
+                            needsRender = true;
+                        }
                     }
                 }
                 else
@@ -325,29 +326,102 @@ void InkInputController::EndGesture(ActiveGesture& g, bool commit)
 void InkInputController::OnIndependentPointerPressed(winrt::Microsoft::UI::Input::InputPointerSource const&, winrt::Microsoft::UI::Input::PointerEventArgs const& args)
 {
     const auto pt = args.CurrentPoint();
-    const auto dq = m_inkDispatcherController ? m_inkDispatcherController.DispatcherQueue() : nullptr;
-    if (BeginGesture(m_penGesture, pt.PointerId(), pt.Position().X, pt.Position().Y,
-                     ExtractPressure(pt, true), pt.Properties().IsEraser(), true, dq))
-        args.Handled(true);
+    const bool isHardwareEraser = pt.Properties().IsEraser();
+
+    // First stylus touch after opening a document auto-enters Markup mode and draws seamlessly.
+    if (!isHardwareEraser && m_autoMarkupOnFirstPen.exchange(false, std::memory_order_acq_rel))
+    {
+        {
+            std::lock_guard lk(m_sharedMutex);
+            m_settings.activeTool = InkTool::Pen;
+            m_settings.lastInkKind = InkStrokeKind::Pen;
+        }
+        if (m_callbacks.onFirstStylusAutoMarkup) m_callbacks.onFirstStylusAutoMarkup();
+    }
+
+    InkToolSettings s{};
+    { std::lock_guard lk(m_sharedMutex); s = m_settings; }
+
+    if (isHardwareEraser || IsDrawableInkTool(s))
+    {
+        const auto dq = m_inkDispatcherController ? m_inkDispatcherController.DispatcherQueue() : nullptr;
+        if (BeginGesture(m_penGesture, pt.PointerId(), pt.Position().X, pt.Position().Y,
+                         ExtractPressure(pt, true), isHardwareEraser, true, dq))
+            args.Handled(true);
+        return;
+    }
+
+    // Non-ink tool (Select/Pan, SmartText Highlighter, Shapes, TextBox, StickyNote):
+    // forward stylus input cleanly to the UI thread so every tool works with pen.
+    {
+        std::lock_guard lk(m_gestureMutex);
+        m_forwardedPenId = pt.PointerId();
+    }
+    if (m_callbacks.onForwardedPenEvent)
+    {
+        m_callbacks.onForwardedPenEvent({
+            ForwardedPenEvent::Kind::Press, pt.PointerId(),
+            pt.Position().X, pt.Position().Y, pt.Properties().IsBarrelButtonPressed()
+        });
+    }
+    args.Handled(true);
 }
 
 void InkInputController::OnIndependentPointerMoved(winrt::Microsoft::UI::Input::InputPointerSource const&, winrt::Microsoft::UI::Input::PointerEventArgs const& args)
 {
-    { std::lock_guard lk(m_gestureMutex); if (m_penGesture.op == ActiveOp::None || m_penGesture.pointerId != args.CurrentPoint().PointerId()) return; }
+    const auto pt = args.CurrentPoint();
+    bool forward = false;
+    {
+        std::lock_guard lk(m_gestureMutex);
+        if (m_forwardedPenId != 0 && m_forwardedPenId == pt.PointerId()) forward = true;
+        else if (m_penGesture.op == ActiveOp::None || m_penGesture.pointerId != pt.PointerId()) return;
+    }
+    if (forward)
+    {
+        if (m_callbacks.onForwardedPenEvent)
+            m_callbacks.onForwardedPenEvent({ ForwardedPenEvent::Kind::Move, pt.PointerId(), pt.Position().X, pt.Position().Y, pt.Properties().IsBarrelButtonPressed() });
+        args.Handled(true);
+        return;
+    }
     ContinueGesturePoints(m_penGesture, args.GetIntermediatePoints());
     args.Handled(true);
 }
 
 void InkInputController::OnIndependentPointerReleased(winrt::Microsoft::UI::Input::InputPointerSource const&, winrt::Microsoft::UI::Input::PointerEventArgs const& args)
 {
-    { std::lock_guard lk(m_gestureMutex); if (m_penGesture.op == ActiveOp::None || m_penGesture.pointerId != args.CurrentPoint().PointerId()) return; }
+    const auto pt = args.CurrentPoint();
+    bool forward = false;
+    {
+        std::lock_guard lk(m_gestureMutex);
+        if (m_forwardedPenId != 0 && m_forwardedPenId == pt.PointerId()) { m_forwardedPenId = 0; forward = true; }
+        else if (m_penGesture.op == ActiveOp::None || m_penGesture.pointerId != pt.PointerId()) return;
+    }
+    if (forward)
+    {
+        if (m_callbacks.onForwardedPenEvent)
+            m_callbacks.onForwardedPenEvent({ ForwardedPenEvent::Kind::Release, pt.PointerId(), pt.Position().X, pt.Position().Y, pt.Properties().IsBarrelButtonPressed() });
+        args.Handled(true);
+        return;
+    }
     ContinueGesturePoints(m_penGesture, args.GetIntermediatePoints());
     EndGesture(m_penGesture, true);
     args.Handled(true);
 }
 
-void InkInputController::OnIndependentPointerCaptureLost(winrt::Microsoft::UI::Input::InputPointerSource const&, winrt::Microsoft::UI::Input::PointerEventArgs const&)
+void InkInputController::OnIndependentPointerCaptureLost(winrt::Microsoft::UI::Input::InputPointerSource const&, winrt::Microsoft::UI::Input::PointerEventArgs const& args)
 {
+    uint32_t fwdId = 0;
+    {
+        std::lock_guard lk(m_gestureMutex);
+        if (m_forwardedPenId != 0) { fwdId = m_forwardedPenId; m_forwardedPenId = 0; }
+    }
+    if (fwdId != 0)
+    {
+        const auto pt = args.CurrentPoint();
+        if (m_callbacks.onForwardedPenEvent)
+            m_callbacks.onForwardedPenEvent({ ForwardedPenEvent::Kind::Cancel, fwdId, pt.Position().X, pt.Position().Y, false });
+        return;
+    }
     EndGesture(m_penGesture, true);
 }
 

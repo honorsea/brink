@@ -33,6 +33,8 @@
 #include <winrt/Windows.Media.Playback.h>
 #include <winrt/Windows.Media.SpeechSynthesis.h>
 #include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Graphics.Printing.h>
+#include <winrt/Windows.Graphics.Printing.OptionDetails.h>
 #include <winrt/Microsoft.Windows.AppLifecycle.h>
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
 
@@ -52,10 +54,14 @@
 #include <winrt/Microsoft.UI.Xaml.Interop.h>
 #include <winrt/Microsoft.UI.Xaml.Markup.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include <winrt/Microsoft.UI.Xaml.Navigation.h>
+#include <winrt/Microsoft.UI.Xaml.Printing.h>
 
 #include <microsoft.ui.xaml.media.dxinterop.h>
 #include <microsoft.ui.xaml.window.h>
+#include <printmanagerinterop.h>
+#include <robuffer.h>
 
 #include <wil/cppwinrt.h>
 #include <wil/resource.h>
@@ -66,6 +72,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <list>
 #include <memory>
 #include <mutex>

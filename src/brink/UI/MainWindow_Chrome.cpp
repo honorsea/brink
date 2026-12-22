@@ -36,6 +36,8 @@ void MainWindow::SetBarMode(BarMode mode)
     if (m_barMode == mode) return;
     if (m_activeToolFlyout) { try { m_activeToolFlyout.Hide(); } catch (...) {} m_activeToolFlyout = nullptr; }
     CloseAllInlineOverlays(true);
+    ClearShapeSelection();
+    ClearStrokeSelection();
     if (m_barMode == BarMode::ReadAloud) StopReadAloudSpeech();
 
     m_barMode = mode;
@@ -47,10 +49,19 @@ void MainWindow::SetBarMode(BarMode mode)
     ReadAloudRightGroup().Visibility(mode == BarMode::ReadAloud ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
 
     if (mode == BarMode::Reading) m_toolSettings.activeTool = ::brink::InkTool::Pan;
-    else if (mode == BarMode::Markup && m_toolSettings.activeTool == ::brink::InkTool::Pan)
-        m_toolSettings.activeTool = ::brink::InkTool::Pen;
+    else if (mode == BarMode::Markup)
+    {
+        if (auto s = ActiveSession()) s->hasStylusAutoEnteredMarkup = true;
+        if (m_toolSettings.activeTool == ::brink::InkTool::Pan)
+            m_toolSettings.activeTool = ::brink::InkTool::Pen;
+    }
 
-    if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
+    if (m_inkInput)
+    {
+        m_inkInput->UpdateToolSettings(m_toolSettings);
+        auto s = ActiveSession();
+        m_inkInput->SetAutoMarkupOnFirstPen(mode == BarMode::Reading && s && s->isOpen && !s->hasStylusAutoEnteredMarkup);
+    }
     ApplyThemeAndChromeColors();
     RefreshToolbarUi();
     if (m_verticalTabs) RefreshVerticalTabsList();
@@ -292,15 +303,11 @@ void MainWindow::UpdateCenterToolbarAlignment()
 void MainWindow::UpdateResponsiveToolbar(double widthDip)
 {
     auto s = ActiveSession();
-    const bool hasDoc = (s && s->isOpen);
+    const bool hasDoc = (s && s->isOpen) || IsSplitFocused();
     const bool compact = (widthDip > 10.0 && widthDip < 660.0);
     PageJumpPanel().Visibility((hasDoc && !compact) ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
     PageJumpDivider().Visibility((hasDoc && !compact) ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
-    if (m_splitOpen && widthDip > 10.0)
-    {
-        const double avail = std::max(200.0, widthDip - (m_sidebarOpen ? m_sidebarWidth : 0.0) - 5.0);
-        SplitPaneCol().Width({ std::clamp(avail * (1.0 - m_splitRatio), 180.0, avail - 180.0), xaml::GridUnitType::Pixel });
-    }
+    if (m_splitOpen && widthDip > 10.0) ApplySplitOrientationLayout();
     UpdateCenterToolbarAlignment();
 }
 
@@ -311,30 +318,120 @@ void MainWindow::ApplyDarkPaperState()
     RequestRender();
 }
 
-void MainWindow::SetLayoutMode(::brink::ReadingLayoutMode mode)
+void MainWindow::ApplyLayoutOptions(const ::brink::LayoutOptions& next)
 {
-    auto s = ActiveSession();
-    if (!s || !s->isOpen || !m_renderer || !m_viewport) return;
-    const uint32_t curPage = m_renderer->CurrentPageIndex(m_viewport->State());
-    s->layoutMode = mode;
-    m_appState.defaultLayout = mode;
-    m_renderer->SetLayoutMode(mode, s->twoPageCoverOffset);
-    if (m_renderer->IsDiscreteMode()) m_renderer->SetDiscreteActivePage(curPage);
-    m_viewport->SetContentSize(m_renderer->ContentWidthPt(), m_renderer->ContentHeightPt());
-    m_viewport->SetDiscretePageMode(m_renderer->IsDiscreteMode(), [this](int d) { HandleDiscretePageStep(d); });
+    const bool onSplit = IsSplitFocused();
+    auto* r = onSplit ? m_splitRenderer.get() : m_renderer.get();
+    auto* v = onSplit ? m_splitViewport.get() : m_viewport.get();
+    if (!r || !v || !r->HasDocument()) return;
 
-    const auto& vp = m_viewport->State();
-    const float z = (mode == ::brink::ReadingLayoutMode::Continuous)
-        ? m_renderer->FitWidthZoom(vp.viewportWidthDip)
-        : m_renderer->FitPageZoom(vp.viewportWidthDip, vp.viewportHeightDip, curPage);
-    const float y = (mode == ::brink::ReadingLayoutMode::Continuous)
-        ? m_renderer->PageTopYDip(curPage, z)
-        : m_renderer->PageCenterYDip(curPage, z, vp.viewportHeightDip);
-    m_viewport->SetZoomAndScroll(z, 0.0f, y, false);
-    m_renderer->ScheduleVisibleTiles(m_viewport->State(), true);
-    RequestRender();
+    const auto& vp = v->State();
+    const uint32_t curPage = r->CurrentPageIndex(vp);
+    const float effW = v->EffectiveWidthDip();
+
+    ::brink::LayoutOptions opts = next;
+    opts.multiPageCount = std::clamp(opts.multiPageCount, 2u, 16u);
+    opts.fullScreen = m_fullScreen;
+    if (effW > 10.0f && vp.viewportHeightDip > 10.0f)
+        opts.viewportAspect = effW / vp.viewportHeightDip;
+
+    const bool preferFitPage = (!opts.continuousScroll || opts.pageMode != ::brink::PageViewMode::SinglePage);
+    if (onSplit)
+    {
+        m_splitLayout = opts;
+        m_splitZoomFitMode = preferFitPage ? ::brink::ZoomFitMode::FitPage : ::brink::ZoomFitMode::FitWidth;
+    }
+    else if (auto s = ActiveSession())
+    {
+        s->layout = opts;
+        s->zoomFitMode = preferFitPage ? ::brink::ZoomFitMode::FitPage : ::brink::ZoomFitMode::FitWidth;
+    }
+
+    m_appState.defaultPageMode = opts.pageMode;
+    m_appState.defaultContinuousScroll = opts.continuousScroll;
+    m_appState.defaultTwoPageCoverOffset = opts.twoPageCoverOffset;
+    m_appState.defaultMultiPageCount = opts.multiPageCount;
+
+    r->SetLayoutOptions(opts);
+    if (r->IsDiscreteMode()) r->SetDiscreteActivePage(curPage);
+    v->SetContentSize(r->ContentWidthPt(), r->ContentHeightPt());
+    if (onSplit) v->SetDiscretePageMode(r->IsDiscreteMode(), [this](int d) { HandleSplitDiscretePageStep(d); });
+    else         v->SetDiscretePageMode(r->IsDiscreteMode(), [this](int d) { HandleDiscretePageStep(d); });
+
+    const float z = preferFitPage
+        ? r->FitPageZoom(effW, vp.viewportHeightDip, curPage)
+        : r->FitWidthZoom(effW, curPage);
+    const float y = preferFitPage
+        ? r->PageCenterYDip(curPage, z, vp.viewportHeightDip)
+        : r->PageTopYDip(curPage, z);
+    v->SetZoomCentered(z, y, false);
+    r->ScheduleVisibleTiles(v->State(), true);
+    RequestActivePaneRender();
     RefreshToolbarUi();
     UpdateStatusText();
+}
+
+winrt::Windows::Foundation::IAsyncAction MainWindow::ShowMultiPageDialogAsync()
+{
+    auto* r = ActiveRenderer();
+    if (!r || !r->HasDocument()) co_return;
+
+    const auto curLayout = r->Layout();
+    const uint32_t initCount = std::clamp(curLayout.multiPageCount, 2u, 16u);
+
+    ctrl::StackPanel body;
+    body.Spacing(12);
+    body.MinWidth(280);
+
+    ctrl::TextBlock prompt;
+    prompt.Text(T(Str::MultiPageCountPrompt));
+    prompt.FontSize(13);
+    prompt.Opacity(0.88);
+    body.Children().Append(prompt);
+
+    ctrl::NumberBox nb;
+    nb.Minimum(2.0); nb.Maximum(16.0);
+    nb.SmallChange(1.0); nb.LargeChange(2.0);
+    nb.Value(static_cast<double>(initCount));
+    nb.SpinButtonPlacementMode(ctrl::NumberBoxSpinButtonPlacementMode::Inline);
+    nb.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    body.Children().Append(nb);
+
+    // Quick preset pills (2, 3, 4, 6, 8, 9) for 1-click convenience
+    ctrl::StackPanel presets;
+    presets.Orientation(ctrl::Orientation::Horizontal);
+    presets.Spacing(6);
+    for (uint32_t n : { 2u, 3u, 4u, 6u, 8u, 9u })
+    {
+        ctrl::Button b;
+        b.Content(winrt::box_value(std::to_wstring(n)));
+        b.MinWidth(38); b.Height(30); b.Padding({ 8, 0, 8, 0 });
+        b.Click([nb, n](auto const&, auto const&) { nb.Value(static_cast<double>(n)); });
+        presets.Children().Append(b);
+    }
+    body.Children().Append(presets);
+
+    ctrl::ContentDialog dlg;
+    dlg.XamlRoot(RootGrid().XamlRoot());
+    ApplyThemeToElement(dlg);
+    dlg.Title(winrt::box_value(T(Str::MultiPageDialogTitle)));
+    dlg.Content(body);
+    dlg.PrimaryButtonText(T(Str::Apply));
+    dlg.CloseButtonText(T(Str::Cancel));
+    dlg.DefaultButton(ctrl::ContentDialogButton::Primary);
+
+    if (co_await dlg.ShowAsync() == ctrl::ContentDialogResult::Primary)
+    {
+        const double raw = std::isnan(nb.Value()) ? double(initCount) : nb.Value();
+        auto next = r->Layout();
+        next.pageMode = ::brink::PageViewMode::MultiPage;
+        next.multiPageCount = std::clamp(static_cast<uint32_t>(std::lround(raw)), 2u, 16u);
+        ApplyLayoutOptions(next);
+    }
+    else
+    {
+        RefreshToolbarUi(); // Restore previous radio check if user cancelled
+    }
 }
 
 void MainWindow::ToggleFullScreen()
@@ -344,35 +441,89 @@ void MainWindow::ToggleFullScreen()
         aw.SetPresenter(m_fullScreen ? winrt::Microsoft::UI::Windowing::AppWindowPresenterKind::FullScreen
                                      : winrt::Microsoft::UI::Windowing::AppWindowPresenterKind::Overlapped);
     TitleBarRow().Height({ (m_fullScreen || m_verticalTabs) ? 0.0 : 38.0, xaml::GridUnitType::Pixel });
-    ToolbarRow().Height({ m_fullScreen ? 0.0 : 42.0, xaml::GridUnitType::Pixel });
+    ToolbarRow().Height({ m_fullScreen ? 0.0 : (m_verticalTabs ? 48.0 : 42.0), xaml::GridUnitType::Pixel });
     TitleBarHost().Visibility((m_fullScreen || m_verticalTabs) ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
     TopToolbar().Visibility(m_fullScreen ? xaml::Visibility::Collapsed : xaml::Visibility::Visible);
+
     if (m_fullScreen && m_sidebarOpen) SetSidebarVisible(false, m_sidebarTab);
+    if (m_fullScreen && m_viewport) m_viewport->SetLeftInset(0.0f, false);
+    if (m_fullScreen && m_splitViewport) m_splitViewport->SetLeftInset(0.0f, false);
+
+    // Zero out document margins in Full Screen so pages fill the entire display cleanly & stay centered!
+    if (m_renderer && m_viewport && m_renderer->HasDocument())
+    {
+        if (auto s = ActiveSession()) s->layout.fullScreen = m_fullScreen;
+        const uint32_t cur = m_renderer->CurrentPageIndex(m_viewport->State());
+        m_renderer->SetFullScreen(m_fullScreen);
+        m_viewport->SetContentSize(m_renderer->ContentWidthPt(), m_renderer->ContentHeightPt());
+        const auto& vp = m_viewport->State();
+        const float effW = m_viewport->EffectiveWidthDip();
+        const float z = m_fullScreen
+            ? m_renderer->FitPageZoom(effW, vp.viewportHeightDip, cur)
+            : vp.zoom;
+        const float y = m_fullScreen
+            ? m_renderer->PageCenterYDip(cur, z, vp.viewportHeightDip)
+            : vp.scrollY;
+        if (auto s = ActiveSession(); s && m_fullScreen) s->zoomFitMode = ::brink::ZoomFitMode::FitPage;
+        m_viewport->SetZoomCentered(z, y, false);
+        m_renderer->ScheduleVisibleTiles(m_viewport->State(), true);
+        RequestRender();
+    }
+    if (m_splitOpen && m_splitRenderer && m_splitViewport && m_splitRenderer->HasDocument())
+    {
+        m_splitLayout.fullScreen = m_fullScreen;
+        const uint32_t cur = m_splitRenderer->CurrentPageIndex(m_splitViewport->State());
+        m_splitRenderer->SetFullScreen(m_fullScreen);
+        m_splitViewport->SetContentSize(m_splitRenderer->ContentWidthPt(), m_splitRenderer->ContentHeightPt());
+        const auto& vp = m_splitViewport->State();
+        const float z = m_fullScreen
+            ? m_splitRenderer->FitPageZoom(m_splitViewport->EffectiveWidthDip(), vp.viewportHeightDip, cur)
+            : vp.zoom;
+        m_splitViewport->SetZoomCentered(z, m_fullScreen ? m_splitRenderer->PageCenterYDip(cur, z, vp.viewportHeightDip) : vp.scrollY, false);
+        m_splitRenderer->ScheduleVisibleTiles(m_splitViewport->State(), true);
+        RequestSplitRender();
+    }
 }
 
 void MainWindow::JumpToPage(uint32_t pageIndex, bool centerInView, bool animate)
 {
-    auto s = ActiveSession();
-    if (!s || !s->isOpen || !m_renderer || !m_viewport || m_renderer->PageCount() == 0) return;
-    pageIndex = std::min(pageIndex, m_renderer->PageCount() - 1);
-    const auto& vp = m_viewport->State();
-    if (m_renderer->IsDiscreteMode())
+    const bool onSplit = IsSplitFocused();
+    auto* r = onSplit ? m_splitRenderer.get() : m_renderer.get();
+    auto* v = onSplit ? m_splitViewport.get() : m_viewport.get();
+    if (!r || !v || !r->HasDocument() || r->PageCount() == 0) return;
+
+    pageIndex = std::min(pageIndex, r->PageCount() - 1);
+    v->CancelInertia();
+    const auto& vp = v->State();
+    const float effW = v->EffectiveWidthDip();
+    const auto fitMode = onSplit ? m_splitZoomFitMode : (ActiveSession() ? ActiveSession()->zoomFitMode : ::brink::ZoomFitMode::Manual);
+
+    if (r->IsDiscreteMode())
     {
-        m_renderer->SetDiscreteActivePage(pageIndex);
-        m_viewport->SetContentSize(m_renderer->ContentWidthPt(), m_renderer->ContentHeightPt());
-        const float z = centerInView ? m_renderer->FitPageZoom(vp.viewportWidthDip, vp.viewportHeightDip, pageIndex) : vp.zoom;
-        const bool fitsH = (m_renderer->ContentHeightPt() * z <= vp.viewportHeightDip + 2.0f);
-        const float targetY = (centerInView || fitsH) ? m_renderer->PageCenterYDip(pageIndex, z, vp.viewportHeightDip) : 0.0f;
-        m_viewport->SetZoomAndScroll(z, 0.0f, targetY, false);
-        m_renderer->ScheduleVisibleTiles(m_viewport->State(), true);
-        RequestRender();
+        r->SetDiscreteActivePage(pageIndex);
+        v->SetContentSize(r->ContentWidthPt(), r->ContentHeightPt());
+        float z = vp.zoom;
+        if (centerInView || fitMode == ::brink::ZoomFitMode::FitPage)
+            z = r->FitPageZoom(effW, vp.viewportHeightDip, pageIndex);
+        else if (fitMode == ::brink::ZoomFitMode::FitWidth)
+            z = r->FitWidthZoom(effW, pageIndex);
+        const bool fitsH = (r->ContentHeightPt() * z <= vp.viewportHeightDip + 2.0f);
+        const float targetY = (centerInView || fitsH) ? r->PageCenterYDip(pageIndex, z, vp.viewportHeightDip) : 0.0f;
+        v->SetZoomCentered(z, targetY, false);
+        r->ScheduleVisibleTiles(v->State(), true);
+        RequestActivePaneRender();
+        if (onSplit && m_splitPageText)
+            m_splitPageText.Text(std::to_wstring(pageIndex + 1) + L" / " + std::to_wstring(r->PageCount()));
     }
     else
     {
-        const float y = centerInView ? m_renderer->PageCenterYDip(pageIndex, vp.zoom, vp.viewportHeightDip)
-                                     : m_renderer->PageTopYDip(pageIndex, vp.zoom);
-        m_viewport->ScrollToY(y, animate);
+        const float y = centerInView ? r->PageCenterYDip(pageIndex, vp.zoom, vp.viewportHeightDip)
+                                     : r->PageTopYDip(pageIndex, vp.zoom);
+        v->ScrollToY(y, animate);
     }
+
+    if (m_splitOpen && m_splitSyncScroll && !m_syncingSplitScroll)
+        SyncSplitPaneFrom(!onSplit);
     UpdateStatusText();
 }
 
@@ -380,7 +531,8 @@ void MainWindow::RefreshToolbarUi()
 {
     m_syncingControls = true;
     auto s = ActiveSession();
-    const bool hasDoc = (s && s->isOpen);
+    const bool hasPrimaryDoc = (s && s->isOpen);
+    const bool hasActiveDoc = hasPrimaryDoc || IsSplitFocused();
 
     SidebarToggleButton().IsChecked(m_sidebarOpen);
     if (m_barMode != BarMode::Reading)
@@ -388,21 +540,34 @@ void MainWindow::RefreshToolbarUi()
             ? winrt::Windows::UI::ColorHelper::FromArgb(62, 255, 255, 255)
             : winrt::Microsoft::UI::Colors::Transparent()));
 
-    ZoomOutButton().IsEnabled(hasDoc); ZoomInButton().IsEnabled(hasDoc); ZoomDropdownButton().IsEnabled(hasDoc);
-    LayoutButton().IsEnabled(hasDoc); RotateCwButton().IsEnabled(hasDoc); OcrButton().IsEnabled(hasDoc);
-    ReadAloudEnterButton().IsEnabled(hasDoc); MarkupEnterButton().IsEnabled(hasDoc);
-    SaveButton().IsEnabled(hasDoc); OrganizePagesButton().IsEnabled(hasDoc); ShareButton().IsEnabled(hasDoc);
+    ZoomOutButton().IsEnabled(hasActiveDoc); ZoomInButton().IsEnabled(hasActiveDoc); ZoomDropdownButton().IsEnabled(hasActiveDoc);
+    LayoutButton().IsEnabled(hasActiveDoc); RotateCwButton().IsEnabled(hasActiveDoc); OcrButton().IsEnabled(hasActiveDoc);
+    ReadAloudEnterButton().IsEnabled(hasPrimaryDoc); MarkupEnterButton().IsEnabled(hasPrimaryDoc);
+    SaveButton().IsEnabled(hasPrimaryDoc); OrganizePagesButton().IsEnabled(hasPrimaryDoc); ShareButton().IsEnabled(hasPrimaryDoc);
     SplitViewMenuItem().IsChecked(m_splitOpen);
-    OptionsSaveBtn().IsEnabled(hasDoc); OptionsSaveAsBtn().IsEnabled(hasDoc);
-    OptionsPrintBtn().IsEnabled(hasDoc); OptionsPropsBtn().IsEnabled(hasDoc);
+    SplitHorizontalItem().IsChecked(m_splitHorizontal);
+    SplitHorizontalItem().IsEnabled(m_splitOpen);
+    OptionsSaveBtn().IsEnabled(hasPrimaryDoc); OptionsSaveAsBtn().IsEnabled(hasPrimaryDoc);
+    OptionsPrintBtn().IsEnabled(hasActiveDoc); OptionsPropsBtn().IsEnabled(hasPrimaryDoc);
 
-    if (s)
+    if (auto* r = ActiveRenderer(); r && r->HasDocument())
     {
-        LayoutContinuousItem().IsChecked(s->layoutMode == ::brink::ReadingLayoutMode::Continuous);
-        LayoutSingleItem().IsChecked(s->layoutMode == ::brink::ReadingLayoutMode::SinglePageFit);
-        LayoutTwoPageItem().IsChecked(s->layoutMode == ::brink::ReadingLayoutMode::TwoPageSpread);
-        CoverOffsetItem().IsChecked(s->twoPageCoverOffset);
-        CoverOffsetItem().IsEnabled(s->layoutMode == ::brink::ReadingLayoutMode::TwoPageSpread);
+        const auto lay = r->Layout();
+        LayoutContinuousItem().IsChecked(lay.continuousScroll);
+        LayoutSingleItem().IsChecked(lay.pageMode == ::brink::PageViewMode::SinglePage);
+        LayoutTwoPageItem().IsChecked(lay.pageMode == ::brink::PageViewMode::TwoPage);
+        LayoutMultiPageItem().IsChecked(lay.pageMode == ::brink::PageViewMode::MultiPage);
+        CoverOffsetItem().IsChecked(lay.twoPageCoverOffset);
+        CoverOffsetItem().IsEnabled(lay.pageMode == ::brink::PageViewMode::TwoPage);
+    }
+    else if (s)
+    {
+        LayoutContinuousItem().IsChecked(s->layout.continuousScroll);
+        LayoutSingleItem().IsChecked(s->layout.pageMode == ::brink::PageViewMode::SinglePage);
+        LayoutTwoPageItem().IsChecked(s->layout.pageMode == ::brink::PageViewMode::TwoPage);
+        LayoutMultiPageItem().IsChecked(s->layout.pageMode == ::brink::PageViewMode::MultiPage);
+        CoverOffsetItem().IsChecked(s->layout.twoPageCoverOffset);
+        CoverOffsetItem().IsEnabled(s->layout.pageMode == ::brink::PageViewMode::TwoPage);
     }
 
     ThemeSystemItem().IsChecked(m_themeMode == ::brink::AppThemeMode::System);
@@ -435,14 +600,17 @@ void MainWindow::RefreshToolbarUi()
     HighlighterFillIcon().Foreground(hlBrush);
     HighlighterColorBar().Background(hlBrush);
 
-    UndoButton().IsEnabled(hasDoc && s->annotations && s->annotations->CanUndo());
-    RedoButton().IsEnabled(hasDoc && s->annotations && s->annotations->CanRedo());
+    UndoButton().IsEnabled(hasPrimaryDoc && s->annotations && s->annotations->CanUndo());
+    RedoButton().IsEnabled(hasPrimaryDoc && s->annotations && s->annotations->CanRedo());
     m_syncingControls = false;
 }
 
 void MainWindow::ShowTitleBarContextMenu(winrt::Windows::Foundation::Point pt)
 {
     ctrl::MenuFlyout menu;
+    // Constrain to root bounds so WinUI does not spawn a separate PopupWindowSiteBridge HWND
+    // (eliminates Windows App SDK busy/wait cursor bug microsoft-ui-xaml#8829/#12516).
+    menu.ShouldConstrainToRootBounds(true);
     AddMenuItem(menu, T(Str::NewTab), L"\xE710", [this]() { CreateSession(true); });
     AddMenuItem(menu, T(Str::ReopenClosedTab), L"\xE7A7", [this]() { ReopenClosedTab(); }, !m_closedTabPaths.empty());
     menu.Items().Append(ctrl::MenuFlyoutSeparator{});
@@ -455,7 +623,9 @@ void MainWindow::ShowTitleBarContextMenu(winrt::Windows::Foundation::Point pt)
     menu.Items().Append(ctrl::MenuFlyoutSeparator{});
     AddMenuItem(menu, T(Str::CloseTab), L"\xE711", [this]() { RequestCloseSession(m_activeSessionId); });
     ApplyThemeToFlyout(menu);
-    ctrl::Primitives::FlyoutShowOptions opts; opts.Position(pt);
+    ctrl::Primitives::FlyoutShowOptions opts;
+    opts.Position(pt);
+    opts.ExclusionRect(winrt::Windows::Foundation::Rect{ pt.X - 4.0f, pt.Y - 4.0f, 8.0f, 8.0f });
     menu.ShowAt(RootGrid(), opts);
 }
 
@@ -464,6 +634,8 @@ void MainWindow::ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, boo
     auto s = ActiveSession();
     if (!s || !s->isOpen) return;
     ctrl::MenuFlyout menu;
+    // Keep popup inside the main HWND (fixes cold-boot busy cursor spinner on first right-click).
+    menu.ShouldConstrainToRootBounds(true);
     if (!linkUri.empty())
     {
         AddMenuItem(menu, T(Str::CopyLink), L"\xE71B", [uri = std::move(linkUri)]() {
@@ -501,13 +673,10 @@ void MainWindow::ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, boo
         AddMenuItem(menu, T(Str::Print), L"\xE749", [this]() { TriggerPrintActiveFile(); });
     }
     ApplyThemeToFlyout(menu);
-    m_cursorIsHand = false;
-    SetElementCursor(DocumentCanvas(), winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow);
-    menu.Closed([this](auto const&, auto const&) {
-        m_cursorIsHand = false;
-        SetElementCursor(DocumentCanvas(), winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow);
-    });
-    ctrl::Primitives::FlyoutShowOptions opts; opts.Position(pt);
+    if (m_cursorIsHand) SetCanvasCursor(false);
+    ctrl::Primitives::FlyoutShowOptions opts;
+    opts.Position(pt);
+    opts.ExclusionRect(winrt::Windows::Foundation::Rect{ pt.X - 4.0f, pt.Y - 4.0f, 8.0f, 8.0f });
     menu.ShowAt(DocumentCanvas(), opts);
 }
 
@@ -524,13 +693,258 @@ void MainWindow::TriggerSaveActiveSession(bool saveAsCopy)
     s->worker->RequestSave(s->docId, std::move(req));
 }
 
-// Native Windows Print dialog (PrintDlgExW + GDI StartDoc/StartPage rasterizing PDF via MuPDF).
+void MainWindow::CleanupPrintResources()
+{
+    if (m_printManager && m_printTaskRequestedToken.value)
+    {
+        try { m_printManager.PrintTaskRequested(m_printTaskRequestedToken); } catch (...) {}
+        m_printTaskRequestedToken = {};
+    }
+    m_printManager = nullptr;
+    m_printDoc = nullptr;
+    m_printDocSource = nullptr;
+    m_printWorker = nullptr;
+    m_printDocId = 0;
+    m_printPageCount = 0;
+    m_printPageIndices.clear();
+}
+
+// Native Windows 11 Print Experience (WinUI 3 PrintDocument + PrintManager):
+// Provides live page preview, custom page ranges, copies, orientation, paper size, color mode,
+// duplex, collation, N-up (pages per sheet), borders, quality, and Fit-to-Page / Actual Size scaling!
 void MainWindow::TriggerPrintActiveFile()
 {
-    auto s = ActiveSession();
-    if (!s || !s->isOpen || !s->worker || s->metadata.pageCount == 0) return;
+    std::wstring title;
+    ::brink::DocumentWorker* worker = nullptr;
+    uint64_t docId = 0;
+    uint32_t pageCount = 0, curPage = 0;
 
-    const uint32_t pageCount = s->metadata.pageCount;
+    if (IsSplitFocused() && m_splitWorker && m_splitRenderer && m_splitViewport)
+    {
+        title = ExtractFileName(m_splitFilePath);
+        worker = m_splitWorker.get();
+        docId = m_splitDocId;
+        pageCount = m_splitRenderer->PageCount();
+        curPage = m_splitRenderer->CurrentPageIndex(m_splitViewport->State());
+    }
+    else if (auto s = ActiveSession(); s && s->isOpen && s->worker && s->metadata.pageCount > 0)
+    {
+        title = s->displayTitle;
+        worker = s->worker.get();
+        docId = s->docId;
+        pageCount = s->metadata.pageCount;
+        curPage = (m_renderer && m_viewport) ? m_renderer->CurrentPageIndex(m_viewport->State()) : 0u;
+    }
+    if (!worker || docId == 0 || pageCount == 0) return;
+
+    HWND hwnd = GetHwnd();
+    if (!hwnd || !winrt::Windows::Graphics::Printing::PrintManager::IsSupported())
+    {
+        TriggerPrintLegacyGdi(title, worker, docId, pageCount);
+        return;
+    }
+
+    try
+    {
+        CleanupPrintResources();
+        m_printTitle = title;
+        m_printWorker = worker;
+        m_printDocId = docId;
+        m_printPageCount = pageCount;
+        m_printCurrentPage = curPage;
+        m_printFitToPage = true;
+        m_printPageDesc = {};
+        m_printPageDesc.PageSize = { 816.0f, 1056.0f };
+        m_printPageDesc.ImageableRect = { 24.0f, 24.0f, 768.0f, 1008.0f };
+        m_printPageIndices.clear();
+        for (uint32_t i = 0; i < pageCount; ++i) m_printPageIndices.push_back(i);
+
+        auto buildPrintPageElement = [this](uint32_t pdfPageIdx, winrt::Windows::Graphics::Printing::PrintPageDescription const& desc, float targetDpi) -> xaml::UIElement {
+            const double pageW = std::max(100.0, double(desc.PageSize.Width));
+            const double pageH = std::max(100.0, double(desc.PageSize.Height));
+            const auto ir = desc.ImageableRect;
+            const double imgW = (ir.Width > 10.0f) ? double(ir.Width) : pageW;
+            const double imgH = (ir.Height > 10.0f) ? double(ir.Height) : pageH;
+
+            ctrl::Grid root;
+            root.Width(pageW);
+            root.Height(pageH);
+            root.Background(media::SolidColorBrush(winrt::Microsoft::UI::Colors::White()));
+
+            if (m_printWorker && m_printDocId != 0)
+            {
+                const float scale = std::clamp(targetDpi / 72.0f, 1.0f, 3.333f);
+                ::brink::PixelBuffer px{};
+                m_printWorker->RequestRenderPageSync(m_printDocId, pdfPageIdx, scale, px);
+                if (!px.Empty())
+                {
+                    media::Imaging::WriteableBitmap wb(static_cast<int32_t>(px.width), static_cast<int32_t>(px.height));
+                    auto buf = wb.PixelBuffer();
+                    uint8_t* dst = nullptr;
+                    if (auto acc = buf.try_as<::Windows::Storage::Streams::IBufferByteAccess>(); acc && SUCCEEDED(acc->Buffer(&dst)) && dst)
+                        std::memcpy(dst, px.bgra.data(), px.bgra.size());
+
+                    ctrl::Image img;
+                    img.Source(wb);
+                    if (m_printFitToPage)
+                    {
+                        img.Stretch(media::Stretch::Uniform);
+                        img.Width(imgW);
+                        img.Height(imgH);
+                        img.Margin({ double(ir.X), double(ir.Y), std::max(0.0, pageW - ir.X - imgW), std::max(0.0, pageH - ir.Y - imgH) });
+                        img.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+                        img.VerticalAlignment(xaml::VerticalAlignment::Center);
+                    }
+                    else
+                    {
+                        // Actual size (100%): 96 DIPs per inch / targetDpi pixels per inch
+                        img.Stretch(media::Stretch::Uniform);
+                        img.Width(double(px.width) * (96.0 / targetDpi));
+                        img.Height(double(px.height) * (96.0 / targetDpi));
+                        img.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+                        img.VerticalAlignment(xaml::VerticalAlignment::Center);
+                    }
+                    root.Children().Append(img);
+                }
+            }
+            root.Measure({ float(pageW), float(pageH) });
+            root.Arrange({ 0, 0, float(pageW), float(pageH) });
+            return root;
+        };
+
+        m_printDoc = xaml::Printing::PrintDocument();
+        m_printDocSource = m_printDoc.DocumentSource();
+
+        m_printDoc.Paginate([this](auto const&, xaml::Printing::PaginateEventArgs const& e) {
+            auto opts = e.PrintTaskOptions();
+            if (const auto d = opts.GetPageDescription(0); d.PageSize.Width > 10.0f && d.PageSize.Height > 10.0f)
+                m_printPageDesc = d;
+            try
+            {
+                auto details = winrt::Windows::Graphics::Printing::OptionDetails::PrintTaskOptionDetails::GetFromPrintTaskOptions(opts);
+                if (auto opt = details.Options().TryLookup(L"BrinkScale"))
+                {
+                    const auto val = winrt::unbox_value_or<winrt::hstring>(opt.Value(), L"Fit");
+                    m_printFitToPage = (val != L"Actual");
+                }
+            }
+            catch (...) {}
+
+            m_printPageIndices.clear();
+            const auto ranges = opts.CustomPageRanges();
+            if (ranges && ranges.Size() > 0)
+            {
+                for (auto const& rng : ranges)
+                {
+                    const int32_t a = std::clamp(rng.FirstPageNumber(), 1, static_cast<int32_t>(m_printPageCount));
+                    const int32_t b = std::clamp(rng.LastPageNumber(), 1, static_cast<int32_t>(m_printPageCount));
+                    const int32_t step = (a <= b) ? 1 : -1;
+                    for (int32_t p = a; ; p += step)
+                    {
+                        m_printPageIndices.push_back(static_cast<uint32_t>(p - 1));
+                        if (p == b) break;
+                    }
+                }
+            }
+            if (m_printPageIndices.empty())
+                for (uint32_t i = 0; i < m_printPageCount; ++i) m_printPageIndices.push_back(i);
+
+            m_printDoc.SetPreviewPageCount(static_cast<int32_t>(m_printPageIndices.size()), xaml::Printing::PreviewPageCountType::Final);
+        });
+
+        m_printDoc.GetPreviewPage([this, buildPrintPageElement](auto const&, xaml::Printing::GetPreviewPageEventArgs const& e) {
+            const int32_t pNum = e.PageNumber();
+            const size_t idx = (pNum >= 1 && static_cast<size_t>(pNum - 1) < m_printPageIndices.size())
+                ? static_cast<size_t>(pNum - 1) : 0u;
+            const uint32_t pdfIdx = m_printPageIndices.empty() ? 0u : m_printPageIndices[idx];
+            m_printDoc.SetPreviewPage(pNum, buildPrintPageElement(pdfIdx, m_printPageDesc, 144.0f));
+        });
+
+        m_printDoc.AddPages([this, buildPrintPageElement](auto const&, xaml::Printing::AddPagesEventArgs const& e) {
+            auto opts = e.PrintTaskOptions();
+            for (size_t i = 0; i < m_printPageIndices.size(); ++i)
+            {
+                const auto desc = opts.GetPageDescription(static_cast<uint32_t>(i + 1));
+                m_printDoc.AddPage(buildPrintPageElement(m_printPageIndices[i], desc, 240.0f));
+            }
+            m_printDoc.AddPagesComplete();
+        });
+
+        auto interop = winrt::get_activation_factory<winrt::Windows::Graphics::Printing::PrintManager, IPrintManagerInterop>();
+        if (FAILED(interop->GetForWindow(hwnd, winrt::guid_of<winrt::Windows::Graphics::Printing::IPrintManager>(), winrt::put_abi(m_printManager))) || !m_printManager)
+        {
+            CleanupPrintResources();
+            TriggerPrintLegacyGdi(title, worker, docId, pageCount);
+            return;
+        }
+
+        m_printTaskRequestedToken = m_printManager.PrintTaskRequested([this](auto const&, winrt::Windows::Graphics::Printing::PrintTaskRequestedEventArgs const& args) {
+            auto task = args.Request().CreatePrintTask(m_printTitle, [this](winrt::Windows::Graphics::Printing::PrintTaskSourceRequestedArgs const& srcArgs) {
+                if (m_printDocSource) srcArgs.SetSource(m_printDocSource);
+            });
+
+            auto opts = task.Options();
+            auto disp = opts.DisplayedOptions();
+            disp.Clear();
+            using SOpts = winrt::Windows::Graphics::Printing::StandardPrintTaskOptions;
+            disp.Append(SOpts::Copies());
+            disp.Append(SOpts::Orientation());
+            disp.Append(SOpts::CustomPageRanges());
+            disp.Append(SOpts::MediaSize());
+            disp.Append(SOpts::ColorMode());
+            disp.Append(SOpts::Duplex());
+            disp.Append(SOpts::Collation());
+            disp.Append(SOpts::NUp());
+            disp.Append(SOpts::Bordering());
+            disp.Append(SOpts::InputBin());
+            disp.Append(SOpts::PrintQuality());
+
+            try
+            {
+                auto pr = opts.PageRangeOptions();
+                pr.AllowAllPages(true);
+                pr.AllowCurrentPage(true);
+                pr.AllowCustomSetOfPages(true);
+
+                auto details = winrt::Windows::Graphics::Printing::OptionDetails::PrintTaskOptionDetails::GetFromPrintTaskOptions(opts);
+                auto scaleOpt = details.CreateItemListOption(L"BrinkScale", T(Str::PrintScale));
+                scaleOpt.AddItem(L"Fit", T(Str::PrintFitToPage));
+                scaleOpt.AddItem(L"Actual", T(Str::PrintActualSize));
+                disp.Append(L"BrinkScale");
+                details.OptionChanged([this](auto const&, auto const&) {
+                    if (m_dispatcher) m_dispatcher.TryEnqueue([this]() {
+                        if (!m_isClosed && m_printDoc) try { m_printDoc.InvalidatePreview(); } catch (...) {}
+                    });
+                });
+            }
+            catch (...) {}
+
+            task.Completed([this](auto const&, auto const&) {
+                if (m_dispatcher) m_dispatcher.TryEnqueue([this]() {
+                    if (!m_isClosed) CleanupPrintResources();
+                });
+            });
+        });
+
+        winrt::Windows::Foundation::IAsyncOperation<bool> showOp{ nullptr };
+        if (FAILED(interop->ShowPrintUIForWindowAsync(hwnd, winrt::guid_of<winrt::Windows::Foundation::IAsyncOperation<bool>>(), winrt::put_abi(showOp))))
+        {
+            CleanupPrintResources();
+            TriggerPrintLegacyGdi(title, worker, docId, pageCount);
+        }
+    }
+    catch (...)
+    {
+        CleanupPrintResources();
+        TriggerPrintLegacyGdi(title, worker, docId, pageCount);
+    }
+}
+
+// Fallback Win32 GDI print path (used only if PrintManager is unsupported).
+void MainWindow::TriggerPrintLegacyGdi(std::wstring const& title, ::brink::DocumentWorker* worker, uint64_t docId, uint32_t pageCount)
+{
+    if (!worker || docId == 0 || pageCount == 0) return;
+
     PRINTPAGERANGE range{ 1, pageCount };
     PRINTDLGEXW pd{};
     pd.lStructSize = sizeof(pd);
@@ -559,22 +973,22 @@ void MainWindow::TriggerPrintActiveFile()
     const int dpiY = std::max(72, GetDeviceCaps(hdc, LOGPIXELSY));
     const int pageW = GetDeviceCaps(hdc, HORZRES);
     const int pageH = GetDeviceCaps(hdc, VERTRES);
-    const float renderScale = std::clamp(std::min(dpiX, dpiY) / 72.0f, 1.5f, 4.1667f); // Cap at 300 DPI for speed & low RAM
+    const float renderScale = std::clamp(std::min(dpiX, dpiY) / 72.0f, 1.5f, 4.1667f);
 
-    DOCINFOW di{ sizeof(di), s->displayTitle.c_str(), nullptr, nullptr, 0 };
+    DOCINFOW di{ sizeof(di), title.c_str(), nullptr, nullptr, 0 };
     if (StartDocW(hdc, &di) > 0)
     {
         for (uint32_t p = fromPage; p <= toPage; ++p)
         {
             ::brink::PixelBuffer px;
-            s->worker->RequestRenderPageSync(s->docId, p - 1, renderScale, px);
+            worker->RequestRenderPageSync(docId, p - 1, renderScale, px);
             if (px.Empty()) continue;
             if (StartPage(hdc) <= 0) break;
 
             BITMAPINFO bmi{};
             bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
             bmi.bmiHeader.biWidth = static_cast<LONG>(px.width);
-            bmi.bmiHeader.biHeight = -static_cast<LONG>(px.height); // Top-down BGRA
+            bmi.bmiHeader.biHeight = -static_cast<LONG>(px.height);
             bmi.bmiHeader.biPlanes = 1;
             bmi.bmiHeader.biBitCount = 32;
             bmi.bmiHeader.biCompression = BI_RGB;
@@ -742,9 +1156,25 @@ void MainWindow::OnPrintClicked(winrt::Windows::Foundation::IInspectable const&,
 void MainWindow::OnShareClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { TriggerShareActiveFile(); }
 void MainWindow::OnDocumentPropertiesClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { OptionsFlyout().Hide(); ShowDocumentPropertiesDialogAsync(m_activeSessionId); }
 
-void MainWindow::OnToolSelected(winrt::Windows::Foundation::IInspectable const& sender, xaml::RoutedEventArgs const&)
+void MainWindow::OnToolSelected(winrt::Windows::Foundation::IInspectable const& sender, xaml::RoutedEventArgs const& args)
 {
     if (m_syncingControls) return;
+    const bool fromUserClick = (args != nullptr);
+    const auto prevTool = m_toolSettings.activeTool;
+
+    // Clicking an ALREADY-SELECTED markup tool icon opens its options popup directly (no need to aim for the chevron!).
+    if (fromUserClick)
+    {
+        if (sender == PenToolButton() && prevTool == ::brink::InkTool::Pen)
+        { RefreshToolbarUi(); ShowInkFlyout(false, PenToolButton()); return; }
+        if (sender == HighlighterToolButton() && prevTool == ::brink::InkTool::Highlighter)
+        { RefreshToolbarUi(); ShowInkFlyout(true, HighlighterToolButton()); return; }
+        if (sender == EraserToolButton() && (prevTool == ::brink::InkTool::WholeStrokeEraser || prevTool == ::brink::InkTool::PrecisionEraser))
+        { RefreshToolbarUi(); ApplyThemeToFlyout(EraserMenuFlyout()); EraserMenuFlyout().ShowAt(EraserToolButton()); return; }
+        if (sender == ShapesToolButton() && prevTool == ::brink::InkTool::Shape)
+        { RefreshToolbarUi(); ShowShapesFlyout(ShapesToolButton()); return; }
+    }
+
     CloseAllInlineOverlays(true);
     if (sender == PanToolButton()) m_toolSettings.activeTool = ::brink::InkTool::Pan;
     else if (sender == PenToolButton()) { m_toolSettings.activeTool = ::brink::InkTool::Pen; m_toolSettings.lastInkKind = ::brink::InkStrokeKind::Pen; }
@@ -754,6 +1184,7 @@ void MainWindow::OnToolSelected(winrt::Windows::Foundation::IInspectable const& 
     else if (sender == TextBoxToolButton()) m_toolSettings.activeTool = ::brink::InkTool::TextBox;
     else if (sender == StickyNoteToolButton()) m_toolSettings.activeTool = ::brink::InkTool::StickyNote;
     ClearShapeSelection();
+    ClearStrokeSelection();
     if (m_inkInput) m_inkInput->UpdateToolSettings(m_toolSettings);
     RefreshToolbarUi();
 }
@@ -768,12 +1199,14 @@ void MainWindow::OnTouchDrawToggled(winrt::Windows::Foundation::IInspectable con
 void MainWindow::OnUndoClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
 {
     auto s = ActiveSession();
+    ClearShapeSelection(); ClearStrokeSelection();
     if (s && s->annotations && s->annotations->Undo()) { UpdateTabHeader(s); RefreshToolbarUi(); RequestRender(); if (m_sidebarOpen && m_sidebarTab == ::brink::SidebarTab::Annotations) PopulateAnnotationsList(); }
 }
 
 void MainWindow::OnRedoClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
 {
     auto s = ActiveSession();
+    ClearShapeSelection(); ClearStrokeSelection();
     if (s && s->annotations && s->annotations->Redo()) { UpdateTabHeader(s); RefreshToolbarUi(); RequestRender(); if (m_sidebarOpen && m_sidebarTab == ::brink::SidebarTab::Annotations) PopulateAnnotationsList(); }
 }
 
@@ -797,6 +1230,7 @@ void MainWindow::OnClearPageInkClicked(winrt::Windows::Foundation::IInspectable 
 {
     auto s = ActiveSession();
     if (!s || !s->isOpen || !s->annotations || !m_renderer || !m_viewport) return;
+    ClearStrokeSelection();
     const uint32_t cur = m_renderer->CurrentPageIndex(m_viewport->State());
     if (s->annotations->ClearInk(cur) > 0)
     {
@@ -809,6 +1243,7 @@ void MainWindow::OnClearAllInkClicked(winrt::Windows::Foundation::IInspectable c
 {
     auto s = ActiveSession();
     if (!s || !s->isOpen || !s->annotations) return;
+    ClearStrokeSelection();
     if (s->annotations->ClearInk(std::nullopt) > 0)
     {
         UpdateTabHeader(s); RefreshToolbarUi(); RequestRender();
@@ -816,10 +1251,11 @@ void MainWindow::OnClearAllInkClicked(winrt::Windows::Foundation::IInspectable c
     }
 }
 
-void MainWindow::OnEnterMarkupModeClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { SetBarMode(BarMode::Markup); }
+void MainWindow::OnEnterMarkupModeClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { SetSplitFocused(false); SetBarMode(BarMode::Markup); }
 void MainWindow::OnExitMarkupModeClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { SetBarMode(BarMode::Reading); }
 void MainWindow::OnEnterReadAloudClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
 {
+    SetSplitFocused(false);
     if (auto s = ActiveSession(); s && s->isOpen) StartReadAloud(m_renderer->CurrentPageIndex(m_viewport->State()), 0);
 }
 void MainWindow::OnExitReadAloudClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { SetBarMode(BarMode::Reading); }
@@ -829,6 +1265,12 @@ void MainWindow::OnOpenShapesFlyoutClicked(winrt::Windows::Foundation::IInspecta
 
 void MainWindow::OnRotateCurrentPageCwClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
 {
+    if (IsSplitFocused() && m_splitWorker && m_splitRenderer && m_splitViewport)
+    {
+        const uint32_t cur = m_splitRenderer->CurrentPageIndex(m_splitViewport->State());
+        m_splitWorker->RequestPageOp(m_splitDocId, { ::brink::PageOpKind::Rotate, { cur }, 90, {}, 0, 0, 0 });
+        return;
+    }
     auto s = ActiveSession();
     if (!s || !s->isOpen || !s->worker || !m_renderer || !m_viewport) return;
     const uint32_t cur = m_renderer->CurrentPageIndex(m_viewport->State());
@@ -837,27 +1279,36 @@ void MainWindow::OnRotateCurrentPageCwClicked(winrt::Windows::Foundation::IInspe
 
 void MainWindow::OnZoomOutClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
 {
-    if (!m_viewport) return;
-    const auto& vp = m_viewport->State();
-    m_viewport->ZoomAroundPoint(vp.zoom / 1.25f, vp.viewportWidthDip * 0.5f, vp.viewportHeightDip * 0.5f);
+    auto* v = ActiveViewport();
+    if (!v) return;
+    if (IsSplitFocused()) m_splitZoomFitMode = ::brink::ZoomFitMode::Manual;
+    else if (auto s = ActiveSession()) s->zoomFitMode = ::brink::ZoomFitMode::Manual;
+    const auto& vp = v->State();
+    v->ZoomAroundPoint(vp.zoom / 1.25f, v->LeftInsetDip() + v->EffectiveWidthDip() * 0.5f, vp.viewportHeightDip * 0.5f);
 }
 
 void MainWindow::OnZoomInClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
 {
-    if (!m_viewport) return;
-    const auto& vp = m_viewport->State();
-    m_viewport->ZoomAroundPoint(vp.zoom * 1.25f, vp.viewportWidthDip * 0.5f, vp.viewportHeightDip * 0.5f);
+    auto* v = ActiveViewport();
+    if (!v) return;
+    if (IsSplitFocused()) m_splitZoomFitMode = ::brink::ZoomFitMode::Manual;
+    else if (auto s = ActiveSession()) s->zoomFitMode = ::brink::ZoomFitMode::Manual;
+    const auto& vp = v->State();
+    v->ZoomAroundPoint(vp.zoom * 1.25f, v->LeftInsetDip() + v->EffectiveWidthDip() * 0.5f, vp.viewportHeightDip * 0.5f);
 }
 
 void MainWindow::OnZoomPresetClicked(winrt::Windows::Foundation::IInspectable const& sender, xaml::RoutedEventArgs const&)
 {
-    if (!m_viewport) return;
+    auto* v = ActiveViewport();
+    if (!v) return;
     if (auto item = sender.try_as<ctrl::MenuFlyoutItem>())
         if (auto tag = item.Tag().try_as<winrt::hstring>())
         {
+            if (IsSplitFocused()) m_splitZoomFitMode = ::brink::ZoomFitMode::Manual;
+            else if (auto s = ActiveSession()) s->zoomFitMode = ::brink::ZoomFitMode::Manual;
             const float factor = static_cast<float>(std::wcstod(tag->c_str(), nullptr));
-            const auto& vp = m_viewport->State();
-            m_viewport->ZoomAroundPoint(factor * 1.333333f, vp.viewportWidthDip * 0.5f, vp.viewportHeightDip * 0.5f);
+            const auto& vp = v->State();
+            v->ZoomAroundPoint(factor * 1.333333f, v->LeftInsetDip() + v->EffectiveWidthDip() * 0.5f, vp.viewportHeightDip * 0.5f);
         }
 }
 
@@ -914,8 +1365,10 @@ void MainWindow::ApplyLocalization()
     LayoutContinuousItem().Text(T(Str::ContinuousScroll));
     LayoutSingleItem().Text(T(Str::SinglePage));
     LayoutTwoPageItem().Text(T(Str::TwoPageView));
+    LayoutMultiPageItem().Text(T(Str::MultiPageView));
     CoverOffsetItem().Text(T(Str::ShowCoverSeparately));
     SplitViewMenuItem().Text(T(Str::SplitScreen));
+    SplitHorizontalItem().Text(T(Str::HorizontalSplit));
     LayoutFitWidthItem().Text(T(Str::FitToWidth));
     LayoutFitPageItem().Text(T(Str::FitToPage));
     LayoutFullScreenItem().Text(T(Str::FullScreen));
@@ -972,7 +1425,6 @@ void MainWindow::ApplyLocalization()
     EmptyStateOpenButton().Content(winrt::box_value(T(Str::OpenPdf)));
     RecentFilesHeaderText().Text(T(Str::Recent));
 
-    // Update unnamed "New Tab" tabs + sidebar labels if loaded
     for (const auto& s : m_sessions)
     {
         if (s && !s->isOpen && !s->isOpening && s->filePath.empty())
@@ -1001,6 +1453,9 @@ void MainWindow::ApplyLocalization()
         PopulateAnnotationsList();
         RefreshSearchResultsUi();
     }
+    if (m_splitOpen && m_splitOrientBtn)
+        tip(m_splitOrientBtn, m_splitHorizontal ? Str::SplitVerticalTip : Str::SplitHorizontalTip);
+    if (m_splitOpen && m_splitSyncBtn) tip(m_splitSyncBtn, Str::SyncScrollTip);
     PopulateRecentFilesUi(true);
     UpdateStatusText();
     UpdateCenterToolbarAlignment();
@@ -1024,7 +1479,8 @@ void MainWindow::OnPageJumpKeyDown(winrt::Windows::Foundation::IInspectable cons
     if (args.Key() == winrt::Windows::System::VirtualKey::Enter)
     {
         const long p = std::wcstol(PageJumpBox().Text().c_str(), nullptr, 10);
-        if (p >= 1) JumpToPage(static_cast<uint32_t>(p - 1), m_renderer && m_renderer->IsDiscreteMode(), true);
+        auto* r = ActiveRenderer();
+        if (p >= 1) JumpToPage(static_cast<uint32_t>(p - 1), r && r->IsDiscreteMode(), true);
         args.Handled(true);
     }
 }
@@ -1048,43 +1504,87 @@ void MainWindow::OnSidebarToggleChanged(winrt::Windows::Foundation::IInspectable
     SetSidebarVisible(SidebarToggleButton().IsChecked().GetBoolean(), m_sidebarTab);
 }
 
-void MainWindow::OnLayoutContinuousClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { SetLayoutMode(::brink::ReadingLayoutMode::Continuous); }
-void MainWindow::OnLayoutSinglePageClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { SetLayoutMode(::brink::ReadingLayoutMode::SinglePageFit); }
-void MainWindow::OnLayoutTwoPageClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { SetLayoutMode(::brink::ReadingLayoutMode::TwoPageSpread); }
+void MainWindow::OnLayoutContinuousToggled(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
+{
+    if (m_syncingControls) return;
+    auto* r = ActiveRenderer();
+    if (!r || !r->HasDocument()) return;
+    auto next = r->Layout();
+    next.continuousScroll = LayoutContinuousItem().IsChecked();
+    ApplyLayoutOptions(next);
+}
+
+void MainWindow::OnLayoutSinglePageClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
+{
+    if (m_syncingControls) return;
+    auto* r = ActiveRenderer();
+    if (!r || !r->HasDocument()) return;
+    auto next = r->Layout();
+    next.pageMode = ::brink::PageViewMode::SinglePage;
+    ApplyLayoutOptions(next);
+}
+
+void MainWindow::OnLayoutTwoPageClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
+{
+    if (m_syncingControls) return;
+    auto* r = ActiveRenderer();
+    if (!r || !r->HasDocument()) return;
+    auto next = r->Layout();
+    next.pageMode = ::brink::PageViewMode::TwoPage;
+    ApplyLayoutOptions(next);
+}
+
+void MainWindow::OnLayoutMultiPageClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
+{
+    if (m_syncingControls) return;
+    ShowMultiPageDialogAsync();
+}
 
 void MainWindow::OnCoverOffsetToggled(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
 {
-    if (auto s = ActiveSession(); s && s->isOpen)
-    {
-        s->twoPageCoverOffset = !s->twoPageCoverOffset;
-        m_appState.defaultTwoPageCoverOffset = s->twoPageCoverOffset;
-        SetLayoutMode(s->layoutMode);
-    }
+    if (m_syncingControls) return;
+    auto* r = ActiveRenderer();
+    if (!r || !r->HasDocument()) return;
+    auto next = r->Layout();
+    next.twoPageCoverOffset = CoverOffsetItem().IsChecked();
+    ApplyLayoutOptions(next);
 }
 
 void MainWindow::OnFitWidthClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
 {
-    if (!m_renderer || !m_viewport || !m_renderer->HasDocument()) return;
-    const auto& vp = m_viewport->State();
-    const float newZ = m_renderer->FitWidthZoom(vp.viewportWidthDip);
+    auto* r = ActiveRenderer();
+    auto* v = ActiveViewport();
+    if (!r || !v || !r->HasDocument()) return;
+    if (IsSplitFocused()) m_splitZoomFitMode = ::brink::ZoomFitMode::FitWidth;
+    else if (auto s = ActiveSession()) s->zoomFitMode = ::brink::ZoomFitMode::FitWidth;
+
+    const auto& vp = v->State();
+    const uint32_t cur = r->CurrentPageIndex(vp);
+    const float newZ = r->FitWidthZoom(v->EffectiveWidthDip(), cur);
     const float oldZ = std::max(0.05f, vp.zoom);
-    const float centerYPt = (vp.scrollY + vp.viewportHeightDip * 0.5f) / oldZ;
-    const float newY = std::max(0.0f, centerYPt * newZ - vp.viewportHeightDip * 0.5f);
-    m_viewport->SetZoomAndScroll(newZ, 0.0f, newY, false);
-    m_renderer->ScheduleVisibleTiles(m_viewport->State(), true);
-    RequestRender();
+    const float newY = r->IsDiscreteMode()
+        ? ((r->ContentHeightPt() * newZ <= vp.viewportHeightDip + 2.0f) ? r->PageCenterYDip(cur, newZ, vp.viewportHeightDip) : 0.0f)
+        : std::max(0.0f, ((vp.scrollY + vp.viewportHeightDip * 0.5f) / oldZ) * newZ - vp.viewportHeightDip * 0.5f);
+    v->SetZoomCentered(newZ, newY, false);
+    r->ScheduleVisibleTiles(v->State(), true);
+    RequestActivePaneRender();
     UpdateStatusText();
 }
 
 void MainWindow::OnFitPageClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
 {
-    if (!m_renderer || !m_viewport || !m_renderer->HasDocument()) return;
-    const auto& vp = m_viewport->State();
-    const uint32_t cur = m_renderer->CurrentPageIndex(vp);
-    const float z = m_renderer->FitPageZoom(vp.viewportWidthDip, vp.viewportHeightDip, cur);
-    m_viewport->SetZoomAndScroll(z, 0.0f, m_renderer->PageCenterYDip(cur, z, vp.viewportHeightDip), false);
-    m_renderer->ScheduleVisibleTiles(m_viewport->State(), true);
-    RequestRender();
+    auto* r = ActiveRenderer();
+    auto* v = ActiveViewport();
+    if (!r || !v || !r->HasDocument()) return;
+    if (IsSplitFocused()) m_splitZoomFitMode = ::brink::ZoomFitMode::FitPage;
+    else if (auto s = ActiveSession()) s->zoomFitMode = ::brink::ZoomFitMode::FitPage;
+
+    const auto& vp = v->State();
+    const uint32_t cur = r->CurrentPageIndex(vp);
+    const float z = r->FitPageZoom(v->EffectiveWidthDip(), vp.viewportHeightDip, cur);
+    v->SetZoomCentered(z, r->PageCenterYDip(cur, z, vp.viewportHeightDip), false);
+    r->ScheduleVisibleTiles(v->State(), true);
+    RequestActivePaneRender();
     UpdateStatusText();
 }
 
@@ -1092,8 +1592,25 @@ void MainWindow::OnFullScreenClicked(winrt::Windows::Foundation::IInspectable co
 void MainWindow::OnOrganizePagesClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { if (m_organizerOpen) ClosePageOrganizer(); else OpenPageOrganizer(); }
 void MainWindow::OnOcrPageClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { if (m_ocrActive) CloseOcrOverlay(); else RunOcrOnCurrentPageAsync(); }
 void MainWindow::OnToggleSplitViewClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&) { if (m_splitOpen) CloseSplitView(); else OpenSplitView(); }
+
+void MainWindow::OnToggleSplitOrientationClicked(winrt::Windows::Foundation::IInspectable const&, xaml::RoutedEventArgs const&)
+{
+    if (m_syncingControls) return;
+    m_splitHorizontal = !m_splitHorizontal;
+    m_appState.splitHorizontal = m_splitHorizontal;
+    if (m_splitOpen) ApplySplitOrientationLayout();
+    RefreshToolbarUi();
+}
+
 void MainWindow::OnRootSizeChanged(winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const& e) { UpdateResponsiveToolbar(e.NewSize().Width); }
-void MainWindow::OnSplitterPointerEntered(winrt::Windows::Foundation::IInspectable const&, xaml::Input::PointerRoutedEventArgs const&) { m_cursorIsSizeWE = true; SetCursor(LoadCursorW(nullptr, IDC_SIZEWE)); }
-void MainWindow::OnSplitterPointerExited(winrt::Windows::Foundation::IInspectable const&, xaml::Input::PointerRoutedEventArgs const&) { if (!m_resizingSplit && !m_resizingSidebar) { m_cursorIsSizeWE = false; SetCursor(LoadCursorW(nullptr, IDC_ARROW)); } }
+void MainWindow::OnSplitterPointerEntered(winrt::Windows::Foundation::IInspectable const&, xaml::Input::PointerRoutedEventArgs const&)
+{
+    m_cursorIsSizeWE = true;
+    SetCursor(LoadCursorW(nullptr, m_splitHorizontal ? IDC_SIZENS : IDC_SIZEWE));
+}
+void MainWindow::OnSplitterPointerExited(winrt::Windows::Foundation::IInspectable const&, xaml::Input::PointerRoutedEventArgs const&)
+{
+    if (!m_resizingSplit && !m_resizingSidebar) { m_cursorIsSizeWE = false; SetCursor(LoadCursorW(nullptr, IDC_ARROW)); }
+}
 
 } // namespace winrt::brink::implementation

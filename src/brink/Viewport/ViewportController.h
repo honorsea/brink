@@ -14,14 +14,14 @@ namespace brink
 {
 
 // Compositor-thread inertial scrolling, focal-point pinch-to-zoom, horizontal rails/X-lock,
-// discrete single/spread page-stepping, and smooth mouse-wheel scrolling via InteractionTracker.
+// discrete single/spread/multi-page stepping, and smooth mouse-wheel scrolling via InteractionTracker.
 class ViewportController
 {
 public:
     using ChangedCallback = std::function<void(const ViewportState& state, bool settled)>;
     using DiscreteStepCallback = std::function<void(int deltaPages)>;
 
-    static constexpr float kMinZoom = 0.25f;
+    static constexpr float kMinZoom = 0.10f;
     static constexpr float kMaxZoom = 8.0f;
 
     ViewportController();
@@ -38,12 +38,22 @@ public:
     void SetDiscretePageMode(bool enabled, DiscreteStepCallback onStep = nullptr);
 
     void SetZoomAndScroll(float zoom, float scrollX, float scrollY, bool animate = false);
+    void SetZoomCentered(float zoom, float scrollY, bool animate = false);
     void ZoomAroundPoint(float newZoom, float focalXDip, float focalYDip);
     void ScrollBy(float deltaXDip, float deltaYDip, bool animate = true);
     void ScrollToY(float targetYDip, bool animate = true);
     void CancelInertia();
 
     const ViewportState& State() const noexcept { return m_state; }
+    float LeftInsetDip() const noexcept { return m_leftInsetDip; }
+    float EffectiveWidthDip() const noexcept { return std::max(1.0f, m_state.viewportWidthDip - m_leftInsetDip); }
+    float CenterScrollX(float zoom) const noexcept;
+    float MinScrollX(float zoom) const noexcept;
+    float MaxScrollX(float zoom) const noexcept;
+    float MinScrollY(float zoom) const noexcept;
+    float MaxScrollY(float zoom) const noexcept;
+    float ClampScrollX(float x, float zoom) const noexcept;
+    float ClampScrollY(float y, float zoom) const noexcept;
 
     void OnPointerPressed(winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args);
     void OnPointerWheelChanged(winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args,
@@ -62,13 +72,8 @@ private:
     void AnimatePositionTo(float x, float y, int durationMs);
     void SetScrollGain(float gain, bool smooth = true);
     void ResetMomentum();
-    float MinScrollX(float zoom) const noexcept;
-    float MaxScrollX(float zoom) const noexcept;
-    float MinScrollY(float zoom) const noexcept;
-    float MaxScrollY(float zoom) const noexcept;
-    float ClampScrollX(float x, float zoom) const noexcept;
-    float ClampScrollY(float y, float zoom) const noexcept;
     float DocumentAccelFactor() const noexcept;
+    bool DiscreteFitsVertically(float zoom) const noexcept;
 
     winrt::Microsoft::UI::Composition::Compositor m_compositor{ nullptr };
     winrt::Microsoft::UI::Composition::Interactions::InteractionTracker m_tracker{ nullptr };
@@ -86,12 +91,21 @@ private:
     bool m_discreteMode = false;
     int m_discreteWheelAccum = 0;
     std::chrono::steady_clock::time_point m_lastDiscreteStepTime{};
+    std::chrono::steady_clock::time_point m_lastScrollInsideTime{};
+
+    // Discrete multi-page continuous touchpad/touch tracking
+    float m_discreteAnchorY = 0.0f;
+    float m_interactStartScale = 1.0f;
+    int m_discreteSwipeDir = 0;
+    int m_discreteStepsThisGesture = 0;
+    bool m_pinchedThisGesture = false;
+    bool m_suppressDiscreteVirtualCallback = false;
 
     // Unified momentum state for mouse wheel + touchpad/touch acceleration
     std::chrono::steady_clock::time_point m_lastWheelTime{}, m_lastFlingTime{}, m_lastValueTime{};
     int m_lastWheelSign = 0, m_lastFlingSign = 0;
     float m_wheelEnergy = 0.0f, m_scrollEnergy = 0.0f, m_scrollGain = 1.0f;
-    float m_interactStartY = 0.0f;
+    float m_interactStartY = 0.0f, m_lastScrollY = 0.0f;
     bool m_inActiveTouchDrag = false, m_curveArmedThisSwipe = false;
     bool m_scaleClampedThisGesture = false;
 };

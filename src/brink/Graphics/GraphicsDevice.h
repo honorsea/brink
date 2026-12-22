@@ -34,6 +34,7 @@ public:
     GraphicsDevice& operator=(const GraphicsDevice&) = delete;
 
     bool Initialize(winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel const& panel);
+    bool InitializeShared(winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel const& panel, GraphicsDevice& primary);
     bool Resize(uint32_t widthPx, uint32_t heightPx, float dpiScale);
     void Trim();
     void Shutdown();

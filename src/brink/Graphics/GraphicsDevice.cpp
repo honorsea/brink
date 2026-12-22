@@ -13,9 +13,30 @@ bool GraphicsDevice::Initialize(winrt::Microsoft::UI::Xaml::Controls::SwapChainP
     return CreateDeviceResources() && CreateSwapChain(16, 16, 1.0f);
 }
 
+bool GraphicsDevice::InitializeShared(winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel const& panel, GraphicsDevice& primary)
+{
+    std::lock_guard lock(m_renderMutex);
+    ScopedRenderLock pl(primary);
+    if (!primary.m_d3dDevice || !primary.m_d2dDevice || !primary.m_dxgiFactory)
+        return Initialize(panel);
+    m_panel = panel;
+    m_dxgiFactory = primary.m_dxgiFactory;
+    m_d3dDevice = primary.m_d3dDevice;
+    m_d3dContext = primary.m_d3dContext;
+    m_d2dFactory = primary.m_d2dFactory;
+    m_d2dMultithread = primary.m_d2dMultithread;
+    m_d2dDevice = primary.m_d2dDevice;
+    if (FAILED(m_d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_ENABLE_MULTITHREADED_OPTIMIZATIONS, m_d2dContext.put())))
+        return false;
+    m_d2dContext->SetUnitMode(D2D1_UNIT_MODE_DIPS);
+    ++m_deviceGeneration;
+    return CreateSwapChain(16, 16, 1.0f);
+}
+
 void GraphicsDevice::Trim()
 {
     ScopedRenderLock lock(*this);
+    if (m_d3dContext) { m_d3dContext->ClearState(); m_d3dContext->Flush(); }
     if (!m_d3dDevice) return;
     winrt::com_ptr<IDXGIDevice3> dev3;
     if (SUCCEEDED(m_d3dDevice->QueryInterface(IID_PPV_ARGS(dev3.put())))) dev3->Trim();
@@ -28,9 +49,15 @@ void GraphicsDevice::Shutdown()
     m_targetBitmap = nullptr;
     if (m_frameLatencyWaitable) { CloseHandle(m_frameLatencyWaitable); m_frameLatencyWaitable = nullptr; }
     if (m_panel) { try { m_panel.as<ISwapChainPanelNative>()->SetSwapChain(nullptr); } catch (...) {} }
-    m_swapChain = nullptr; m_d2dContext = nullptr; m_d2dDevice = nullptr;
-    m_d2dMultithread = nullptr; m_d2dFactory = nullptr; m_d3dContext = nullptr;
-    m_d3dDevice = nullptr; m_dxgiFactory = nullptr; m_panel = nullptr;
+    m_swapChain = nullptr; m_d2dContext = nullptr;
+    if (m_d3dContext) { m_d3dContext->Flush(); }
+    if (m_d3dDevice)
+    {
+        winrt::com_ptr<IDXGIDevice3> dev3;
+        if (SUCCEEDED(m_d3dDevice->QueryInterface(IID_PPV_ARGS(dev3.put())))) dev3->Trim();
+    }
+    m_d2dDevice = nullptr; m_d2dMultithread = nullptr; m_d2dFactory = nullptr;
+    m_d3dContext = nullptr; m_d3dDevice = nullptr; m_dxgiFactory = nullptr; m_panel = nullptr;
 }
 
 bool GraphicsDevice::CreateDeviceResources()

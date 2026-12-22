@@ -2,10 +2,14 @@
 
 ## Current & Upcoming
 
-### v0.1.9.5 (In Progress)
+### v0.1.9.5
+- **Viewing & Navigation:** Decoupled Continuous Scroll toggle from Single / Two-Page / Multi-Page (`2–16` custom count) views; orientation-aware Two-Page pairing (portrait/mixed side-by-side, dual-landscape stacked); zero-margin centered Full Screen; smooth multi-page discrete touchpad scrolling; active-row Fit-to-Width/Fit-to-Page for mixed-size PDFs; edge-aware arrow-key navigation; refined pinch-to-zoom.
+- **Markup, Stylus & Shapes:** Unified stylus routing across Pan, Smart-Text Highlighter, Shapes, TextBox, and Sticky Notes; automatic Markup Mode entry on first stylus touch per document; individual ink stroke selection/move/resize/recolor in Pan mode; re-click selected tool icon to open its flyout; Auto-Shape toggle moved to Pen flyout; arbitrary 3-vertex triangle recognition & gentle 45° magnetic line/arrow snapping; `ClearInk` atomically clears ink + smart-text highlights.
+- **OCR, Organizer, Split-Screen & Printing:** Viewport-cropped active-pane OCR with freeform drag-to-select & `Ctrl+A`; fixed Organizer drag-drop + Move Left/Right index desync, mirrored Rotate Left glyph, and localized `Dışarı Aktar…`; Split-Screen active-pane focus routing, Horizontal/Vertical split toggle, discrete/continuous sync scroll, and shared D3D11/D2D1 GPU device with `Trim()` + `HeapCompact()` on close; native Windows 11 `PrintManager` + `PrintDocument` with live preview & full printer options; fixed first-right-click busy cursor.
 - Root repository cleanup, AGPLv3 `LICENSE`, and lean documentation structure (`README.md`, `AGENTS.md`, `docs/`).
 
 ### v2+ Planned
+- **Intelligent Ink Recognition:** **Ink-to-Text** (handwriting conversion to editable PDF `/FreeText`) and **Ink-to-Math** (handwritten equations to crisp LaTeX / vector math formulas).
 - **Distribution & ARM64:** Microsoft Store / Azure Trusted Signing, auto-updates, and `ARM64` `.msixbundle`.
 - **Additional Formats:** EPUB, CBZ, and XPS behind `IDocumentEngine`.
 - **Pro PDF & Markup Tools:** Digital signature verification & visual stamps, content-destroying redaction, image insertion, cross-page text selection, PDF size optimization, and PNG/JPEG page export.

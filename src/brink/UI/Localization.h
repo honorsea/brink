@@ -247,6 +247,25 @@ enum class Str : uint16_t
     PropSignatures,
     DigitallySigned,
 
+    // v0.1.9.5 additions
+    MultiPageView,
+    MultiPageDialogTitle,
+    MultiPageCountPrompt,
+    Apply,
+    SplitHorizontalTip,
+    SplitVerticalTip,
+    HorizontalSplit,
+    DeleteShape,
+    DeleteStroke,
+    RotatePageCardTip,
+    DuplicatePageCardTip,
+    DeletePageCardTip,
+    OcrRecognizingViewport,
+    OcrNoTextInView,
+    PrintScale,
+    PrintFitToPage,
+    PrintActualSize,
+
     Count
 };
 
@@ -339,7 +358,7 @@ private:
         L"Erase all ink on page",
         L"Erase all ink in document",
         L"Shapes (S)",
-        L"Shape & auto-shape options",
+        L"Shape options",
         L"Text box (T)",
         L"Sticky note (N)",
         L"Undo (Ctrl+Z)",
@@ -362,7 +381,7 @@ private:
         L"Size",
         L"Snap to text",
         L"Pressure sensitivity",
-        L"Auto-shape: hold at end of a hand-drawn stroke to snap into a clean shape",
+        L"Auto-shape",
         L"Rectangle",
         L"Rounded rectangle",
         L"Oval",
@@ -462,9 +481,9 @@ private:
         L"Windows OCR failed on this page.",
         L"Could not render page for OCR.",
         L"No text found on this page",
-        L" lines detected - click lines to select",
+        L" lines detected",
         L" line(s) selected",
-        L"Click lines to select or Copy all",
+        L"Select lines or Copy all",
         L"Copy all text",
         L"Copy selected",
         L"Copied all text to clipboard!",
@@ -514,7 +533,26 @@ private:
         L"Creator",
         L"Producer",
         L"Signatures",
-        L"Digitally signed"
+        L"Digitally signed",
+
+        // v0.1.9.5 additions
+        L"Multi-page view\u2026",
+        L"Multi-page view",
+        L"Pages displayed at once (2\u201316)",
+        L"Apply",
+        L"Switch to top/bottom split",
+        L"Switch to side-by-side split",
+        L"Horizontal split",
+        L"Delete shape",
+        L"Delete stroke",
+        L"Rotate 90\u00B0 clockwise",
+        L"Duplicate page",
+        L"Delete page",
+        L"Recognizing visible text\u2026",
+        L"No text found in view",
+        L"Scale",
+        L"Fit to page",
+        L"Actual size (100%)"
     }};
 
     static constexpr std::array<const wchar_t*, static_cast<size_t>(Str::Count)> kTr = {{
@@ -577,7 +615,7 @@ private:
         L"Sayfadaki t\u00FCm m\u00FCrekkebi sil",
         L"Belgedeki t\u00FCm m\u00FCrekkebi sil",
         L"\u015Eekiller (S)",
-        L"\u015Eekil ve otomatik \u015Fekil se\u00E7enekleri",
+        L"\u015Eekil se\u00E7enekleri",
         L"Metin kutusu (T)",
         L"Yap\u0131\u015Fkan not (N)",
         L"Geri al (Ctrl+Z)",
@@ -600,7 +638,7 @@ private:
         L"Boyut",
         L"Metne hizala",
         L"Bas\u0131n\u00E7 hassasiyeti",
-        L"Otomatik \u015Fekil: d\u00FCzg\u00FCn \u015Fekle d\u00F6n\u00FC\u015Ft\u00FCrmek i\u00E7in \u00E7izim sonunda bekleyin",
+        L"Otomatik \u015Fekil",
         L"Dikd\u00F6rtgen",
         L"Yuvarlat\u0131lm\u0131\u015F dikd\u00F6rtgen",
         L"Oval",
@@ -691,7 +729,7 @@ private:
         L"Se\u00E7ilenleri sil",
         L"Bo\u015F sayfa",
         L"Birle\u015Ftir\u2026",
-        L"Ay\u0131kla\u2026",
+        L"D\u0131\u015Far\u0131 Aktar\u2026",
         L"T\u00FCm\u00FCn\u00FC se\u00E7",
 
         // OCR overlay
@@ -700,9 +738,9 @@ private:
         L"Bu sayfada Windows OCR ba\u015Far\u0131s\u0131z oldu.",
         L"OCR i\u00E7in sayfa olu\u015Fturulamad\u0131.",
         L"Bu sayfada metin bulunamad\u0131",
-        L" sat\u0131r alg\u0131land\u0131 - se\u00E7mek i\u00E7in sat\u0131rlara t\u0131klay\u0131n",
+        L" sat\u0131r alg\u0131land\u0131",
         L" sat\u0131r se\u00E7ildi",
-        L"Se\u00E7mek i\u00E7in sat\u0131rlara t\u0131klay\u0131n veya t\u00FCm\u00FCn\u00FC kopyalay\u0131n",
+        L"Sat\u0131r se\u00E7in veya t\u00FCm\u00FCn\u00FC kopyalay\u0131n",
         L"T\u00FCm metni kopyala",
         L"Se\u00E7ileni kopyala",
         L"T\u00FCm metin panoya kopyaland\u0131!",
@@ -752,7 +790,26 @@ private:
         L"Olu\u015Fturan",
         L"\u00DCretici",
         L"\u0130mzalar",
-        L"Dijital imzal\u0131"
+        L"Dijital imzal\u0131",
+
+        // v0.1.9.5 additions
+        L"\u00C7oklu sayfa g\u00F6r\u00FCn\u00FCm\u00FC\u2026",
+        L"\u00C7oklu sayfa g\u00F6r\u00FCn\u00FCm\u00FC",
+        L"Ayn\u0131 anda g\u00F6sterilecek sayfa say\u0131s\u0131 (2\u201316)",
+        L"Uygula",
+        L"Yatay b\u00F6lmeye ge\u00E7 (\u00FCst/alt)",
+        L"Dikey b\u00F6lmeye ge\u00E7 (yan yana)",
+        L"Yatay b\u00F6lme",
+        L"\u015Eekli sil",
+        L"\u00C7izgiyi sil",
+        L"Sa\u011Fa 90\u00B0 d\u00F6nd\u00FCr",
+        L"Sayfay\u0131 \u00E7o\u011Falt",
+        L"Sayfay\u0131 sil",
+        L"G\u00F6r\u00FCn\u00FCr metin tan\u0131n\u0131yor\u2026",
+        L"G\u00F6r\u00FCn\u00FCmde metin bulunamad\u0131",
+        L"\u00D6l\u00E7ek",
+        L"Sayfaya s\u0131\u011Fd\u0131r",
+        L"Ger\u00E7ek boyut (%100)"
     }};
 };
 

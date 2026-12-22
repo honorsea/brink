@@ -14,6 +14,97 @@ using namespace ::brink::ui;
 namespace winrt::brink::implementation
 {
 
+namespace
+{
+
+// Compute a block-aware 1-step shift left (dir < 0) or right (dir > 0) for arbitrary (contiguous or scattered) selections.
+std::vector<uint32_t> ComputeShiftedOrder(uint32_t total, const std::vector<uint32_t>& sel, int dir, bool& outChanged)
+{
+    outChanged = false;
+    std::vector<uint32_t> order(total);
+    for (uint32_t i = 0; i < total; ++i) order[i] = i;
+    if (total < 2 || sel.empty()) return order;
+
+    std::set<uint32_t> active(sel.begin(), sel.end());
+    if (dir < 0)
+    {
+        for (uint32_t p : sel)
+        {
+            if (p > 0 && p < total && !active.contains(p - 1))
+            {
+                std::swap(order[p], order[p - 1]);
+                active.erase(p);
+                active.insert(p - 1);
+                outChanged = true;
+            }
+        }
+    }
+    else
+    {
+        for (auto it = sel.rbegin(); it != sel.rend(); ++it)
+        {
+            const uint32_t p = *it;
+            if (p + 1 < total && !active.contains(p + 1))
+            {
+                std::swap(order[p], order[p + 1]);
+                active.erase(p);
+                active.insert(p + 1);
+                outChanged = true;
+            }
+        }
+    }
+    return order;
+}
+
+} // namespace
+
+void MainWindow::SyncOrganizerCard(ctrl::StackPanel const& sp, uint32_t pageIndex, uint32_t totalPages)
+{
+    if (sp.Children().Size() < 3) return;
+    if (auto br = sp.Children().GetAt(0).try_as<ctrl::Border>())
+    {
+        if (auto img = br.Child().try_as<ctrl::Image>())
+        {
+            m_organizerImages[pageIndex] = img;
+            if (auto it = m_thumbSources.find(pageIndex); it != m_thumbSources.end()) img.Source(it->second);
+            else { img.Source(nullptr); RequestOrganizerThumbnail(pageIndex); }
+        }
+    }
+    if (auto tb = sp.Children().GetAt(1).try_as<ctrl::TextBlock>())
+        tb.Text(std::wstring(T(Str::PagePrefix)) + std::to_wstring(pageIndex + 1));
+
+    if (auto row = sp.Children().GetAt(2).try_as<ctrl::StackPanel>())
+    {
+        for (uint32_t i = 0; i < row.Children().Size(); ++i)
+        {
+            if (auto b = row.Children().GetAt(i).try_as<ctrl::Button>())
+            {
+                const auto tag = b.Tag().try_as<winrt::hstring>().value_or(L"");
+                if (b.DataContext() == nullptr)
+                {
+                    b.Click([this, b, tag](auto const&, auto const&) {
+                        if (m_organizerOpPending) return;
+                        if (auto dc = b.DataContext().try_as<uint32_t>())
+                        {
+                            if (tag == L"rot") DispatchPageOp({ ::brink::PageOpKind::Rotate, { *dc }, 90, {}, 0, 0, 0 });
+                            else if (tag == L"dup") DispatchPageOp({ ::brink::PageOpKind::Duplicate, { *dc }, 0, {}, 0, 0, 0 });
+                            else if (tag == L"del") DispatchPageOp({ ::brink::PageOpKind::Delete, { *dc }, 0, {}, 0, 0, 0 });
+                        }
+                    });
+                }
+                b.DataContext(winrt::box_value(pageIndex));
+                if (tag == L"rot")      ctrl::ToolTipService::SetToolTip(b, winrt::box_value(T(Str::RotatePageCardTip)));
+                else if (tag == L"dup") ctrl::ToolTipService::SetToolTip(b, winrt::box_value(T(Str::DuplicatePageCardTip)));
+                else if (tag == L"del")
+                {
+                    ctrl::ToolTipService::SetToolTip(b, winrt::box_value(T(Str::DeletePageCardTip)));
+                    b.IsEnabled(totalPages > 1);
+                }
+            }
+        }
+    }
+}
+
 void MainWindow::OpenPageOrganizer()
 {
     auto s = ActiveSession();
@@ -21,18 +112,30 @@ void MainWindow::OpenPageOrganizer()
     CloseAllInlineOverlays(true);
     if (m_barMode != BarMode::Reading) SetBarMode(BarMode::Reading);
 
+    // Rebuild if language switched since first creation so all labels & tooltips stay localized.
+    if (m_organizerLoaded && m_organizerBuiltTr != L10n::IsTurkish())
+    {
+        m_organizerLoaded = false;
+        m_organizerPanel = nullptr;
+        m_organizerGrid = nullptr;
+        PageOrganizerHost().Content(nullptr);
+    }
+
     if (!m_organizerLoaded)
     {
         m_organizerLoaded = true;
-        ctrl::Grid panel;
-        if (auto bg = xaml::Application::Current().Resources().TryLookup(winrt::box_value(L"SolidBackgroundFillColorBaseBrush")).try_as<media::Brush>())
-            panel.Background(bg);
+        m_organizerBuiltTr = L10n::IsTurkish();
+
+        auto panel = xaml::Markup::XamlReader::Load(
+            L"<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' "
+            L"Background='{ThemeResource SolidBackgroundFillColorBaseBrush}'/>").as<ctrl::Grid>();
         SetRows(panel, { { 0, xaml::GridUnitType::Auto }, { 1, xaml::GridUnitType::Star } });
 
-        // Top action bar (includes Duplicate button!)
-        ctrl::Border bar; bar.Padding({ 14, 6, 14, 6 }); bar.BorderThickness({ 0, 0, 0, 1 });
-        if (auto surf = xaml::Application::Current().Resources().TryLookup(winrt::box_value(L"LayerFillColorDefaultBrush")).try_as<media::Brush>()) bar.Background(surf);
-        if (auto br = xaml::Application::Current().Resources().TryLookup(winrt::box_value(L"CardStrokeColorDefaultBrush")).try_as<media::Brush>()) bar.BorderBrush(br);
+        auto bar = xaml::Markup::XamlReader::Load(
+            L"<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' "
+            L"Padding='14,6,14,6' BorderThickness='0,0,0,1' "
+            L"Background='{ThemeResource LayerFillColorDefaultBrush}' "
+            L"BorderBrush='{ThemeResource CardStrokeColorDefaultBrush}'/>").as<ctrl::Border>();
 
         ctrl::Grid barGrid;
         SetCols(barGrid, { { 0, xaml::GridUnitType::Auto }, { 1, xaml::GridUnitType::Star }, { 0, xaml::GridUnitType::Auto } });
@@ -44,22 +147,41 @@ void MainWindow::OpenPageOrganizer()
 
         ctrl::StackPanel actions; actions.Orientation(ctrl::Orientation::Horizontal); actions.Spacing(3); actions.HorizontalAlignment(xaml::HorizontalAlignment::Center);
         auto moveSelected = [this](int dir) {
+            if (m_organizerOpPending) return;
             auto ses = ActiveSession(); auto sel = GetSelectedOrganizerPages();
             if (!ses || sel.empty()) return;
-            const uint32_t n = ses->metadata.pageCount;
-            std::vector<uint32_t> order(n);
-            for (uint32_t i = 0; i < n; ++i) order[i] = i;
-            if (dir < 0) { for (uint32_t p : sel) if (p > 0) std::swap(order[p], order[p - 1]); }
-            else { for (auto it = sel.rbegin(); it != sel.rend(); ++it) if (*it + 1 < n) std::swap(order[*it], order[*it + 1]); }
-            DispatchPageOp({ ::brink::PageOpKind::Reorder, std::move(order), 0, {}, 0, 0, 0 });
+            bool changed = false;
+            auto order = ComputeShiftedOrder(ses->metadata.pageCount, sel, dir, changed);
+            if (changed) DispatchPageOp({ ::brink::PageOpKind::Reorder, std::move(order), 0, {}, 0, 0, 0 });
         };
 
         m_orgMoveLeftBtn  = MakeIconBtn(L"\xE72B", T(Str::MoveLeftTip), [moveSelected]() { moveSelected(-1); });
         m_orgMoveRightBtn = MakeIconBtn(L"\xE72A", T(Str::MoveRightTip), [moveSelected]() { moveSelected(1); });
-        m_orgRotCcwBtn    = MakeIconBtn(L"\xE7A7", T(Str::RotateLeft90Tip), [this]() { DispatchPageOp({ ::brink::PageOpKind::Rotate, GetSelectedOrganizerPages(), 270, {}, 0, 0, 0 }); });
-        m_orgRotCwBtn     = MakeIconBtn(L"\xE7AD", T(Str::RotateRight90Tip), [this]() { DispatchPageOp({ ::brink::PageOpKind::Rotate, GetSelectedOrganizerPages(), 90, {}, 0, 0, 0 }); });
-        m_orgDuplicateBtn = MakeIconBtn(L"\xE8C8", T(Str::DuplicateSelectedTip), [this]() { DispatchPageOp({ ::brink::PageOpKind::Duplicate, GetSelectedOrganizerPages(), 0, {}, 0, 0, 0 }); });
-        m_orgDeleteBtn    = MakeIconBtn(L"\xE74D", T(Str::DeleteSelectedTip), [this]() { DispatchPageOp({ ::brink::PageOpKind::Delete, GetSelectedOrganizerPages(), 0, {}, 0, 0, 0 }); });
+
+        // Rotate Left uses the exact horizontally mirrored Rotate Right icon (\xE7AD).
+        m_orgRotCcwBtn    = MakeIconBtn(L"\xE7AD", T(Str::RotateLeft90Tip), [this]() {
+            if (auto sel = GetSelectedOrganizerPages(); !sel.empty())
+                DispatchPageOp({ ::brink::PageOpKind::Rotate, std::move(sel), 270, {}, 0, 0, 0 });
+        });
+        if (auto ic = m_orgRotCcwBtn.Content().try_as<ctrl::FontIcon>())
+        {
+            media::ScaleTransform flip; flip.ScaleX(-1.0);
+            ic.RenderTransformOrigin({ 0.5, 0.5 });
+            ic.RenderTransform(flip);
+        }
+
+        m_orgRotCwBtn     = MakeIconBtn(L"\xE7AD", T(Str::RotateRight90Tip), [this]() {
+            if (auto sel = GetSelectedOrganizerPages(); !sel.empty())
+                DispatchPageOp({ ::brink::PageOpKind::Rotate, std::move(sel), 90, {}, 0, 0, 0 });
+        });
+        m_orgDuplicateBtn = MakeIconBtn(L"\xE8C8", T(Str::DuplicateSelectedTip), [this]() {
+            if (auto sel = GetSelectedOrganizerPages(); !sel.empty())
+                DispatchPageOp({ ::brink::PageOpKind::Duplicate, std::move(sel), 0, {}, 0, 0, 0 });
+        });
+        m_orgDeleteBtn    = MakeIconBtn(L"\xE74D", T(Str::DeleteSelectedTip), [this]() {
+            if (auto sel = GetSelectedOrganizerPages(); !sel.empty())
+                DispatchPageOp({ ::brink::PageOpKind::Delete, std::move(sel), 0, {}, 0, 0, 0 });
+        });
         auto blankBtn     = MakeLabeledBtn(L"\xE710", T(Str::BlankPage), [this]() {
             auto sel = GetSelectedOrganizerPages();
             auto ses = ActiveSession();
@@ -67,7 +189,9 @@ void MainWindow::OpenPageOrganizer()
             DispatchPageOp({ ::brink::PageOpKind::InsertBlank, {}, 0, {}, at, 595.28f, 841.89f });
         });
         auto mergeBtn     = MakeLabeledBtn(L"\xE8B7", T(Str::MergeEllipsis), [this]() { PickMergePdfAsync(); });
-        m_orgExtractBtn   = MakeLabeledBtn(L"\xE8A7", T(Str::ExtractEllipsis), [this]() { if (auto sel = GetSelectedOrganizerPages(); !sel.empty()) PickExtractPdfAsync(std::move(sel)); });
+        m_orgExtractBtn   = MakeLabeledBtn(L"\xE8A7", T(Str::ExtractEllipsis), [this]() {
+            if (auto sel = GetSelectedOrganizerPages(); !sel.empty()) PickExtractPdfAsync(std::move(sel));
+        });
 
         for (auto const& b : { m_orgMoveLeftBtn, m_orgMoveRightBtn, m_orgRotCcwBtn, m_orgRotCwBtn, m_orgDuplicateBtn, m_orgDeleteBtn, blankBtn, mergeBtn, m_orgExtractBtn })
             actions.Children().Append(b);
@@ -95,56 +219,49 @@ void MainWindow::OpenPageOrganizer()
         if (auto dt = xaml::Application::Current().Resources().TryLookup(winrt::box_value(L"OrganizerCardTemplate")).try_as<xaml::DataTemplate>())
             m_organizerGrid.ItemTemplate(dt);
 
-        m_organizerGrid.SelectionChanged([this](auto const&, auto const&) { UpdateOrganizerActionButtons(); });
+        m_organizerGrid.SelectionChanged([this](auto const&, auto const&) {
+            if (!m_organizerReordering) UpdateOrganizerActionButtons();
+        });
+        // Double-click a page card to jump straight to that page and close Organizer.
+        m_organizerGrid.DoubleTapped([this](auto const&, auto const&) {
+            if (m_organizerOpPending) return;
+            auto sel = GetSelectedOrganizerPages();
+            if (sel.size() == 1)
+            {
+                const uint32_t targetPage = sel[0];
+                ClosePageOrganizer();
+                JumpToPage(targetPage, false, false);
+            }
+        });
         m_organizerGrid.DragItemsStarting([this](auto const&, auto const&) {
+            if (m_organizerOpPending) { m_organizerDragOrderBefore.clear(); return; }
             m_organizerDragOrderBefore.clear();
             for (auto const& it : m_organizerGrid.Items()) m_organizerDragOrderBefore.push_back(winrt::unbox_value<uint32_t>(it));
         });
         m_organizerGrid.DragItemsCompleted([this](auto const&, auto const&) {
-            if (m_organizerReordering || m_organizerDragOrderBefore.empty()) return;
+            if (m_organizerReordering || m_organizerOpPending || m_organizerDragOrderBefore.empty()) return;
             std::vector<uint32_t> n2o;
             for (auto const& it : m_organizerGrid.Items()) n2o.push_back(winrt::unbox_value<uint32_t>(it));
-            if (n2o.size() == m_organizerDragOrderBefore.size() && n2o != m_organizerDragOrderBefore)
-                DispatchPageOp({ ::brink::PageOpKind::Reorder, std::move(n2o), 0, {}, 0, 0, 0 });
+            const bool changed = (n2o.size() == m_organizerDragOrderBefore.size() && n2o != m_organizerDragOrderBefore);
+            m_organizerDragOrderBefore.clear();
+            if (changed) DispatchPageOp({ ::brink::PageOpKind::Reorder, std::move(n2o), 0, {}, 0, 0, 0 });
         });
 
         m_organizerGrid.ContainerContentChanging([this](auto const&, ctrl::ContainerContentChangingEventArgs const& e) {
-            if (e.InRecycleQueue() || e.Phase() != 0) return;
-            const uint32_t p = winrt::unbox_value<uint32_t>(e.Item());
-            if (auto sp = e.ItemContainer().ContentTemplateRoot().try_as<ctrl::StackPanel>())
+            if (e.InRecycleQueue())
             {
-                if (auto br = sp.Children().GetAt(0).try_as<ctrl::Border>())
-                    if (auto img = br.Child().try_as<ctrl::Image>())
-                    {
-                        m_organizerImages[p] = img;
-                        if (auto it = m_thumbSources.find(p); it != m_thumbSources.end()) img.Source(it->second);
-                        else { img.Source(nullptr); RequestOrganizerThumbnail(p); }
-                    }
-                if (auto tb = sp.Children().GetAt(1).try_as<ctrl::TextBlock>()) tb.Text(std::wstring(T(Str::PagePrefix)) + std::to_wstring(p + 1));
-                if (auto row = sp.Children().GetAt(2).try_as<ctrl::StackPanel>())
-                {
-                    for (uint32_t i = 0; i < row.Children().Size(); ++i)
-                    {
-                        if (auto b = row.Children().GetAt(i).try_as<ctrl::Button>())
-                        {
-                            // Store page index inside DataContext via Tag lookup once; rewire cleanly via Tag string
-                            const auto tag = b.Tag().try_as<winrt::hstring>().value_or(L"");
-                            if (b.DataContext() == nullptr)
-                            {
-                                b.Click([this, b, tag](auto const&, auto const&) {
-                                    if (auto dc = b.DataContext().try_as<uint32_t>())
-                                    {
-                                        if (tag == L"rot") DispatchPageOp({ ::brink::PageOpKind::Rotate, { *dc }, 90, {}, 0, 0, 0 });
-                                        else if (tag == L"dup") DispatchPageOp({ ::brink::PageOpKind::Duplicate, { *dc }, 0, {}, 0, 0, 0 });
-                                        else if (tag == L"del") DispatchPageOp({ ::brink::PageOpKind::Delete, { *dc }, 0, {}, 0, 0, 0 });
-                                    }
-                                });
-                            }
-                            b.DataContext(winrt::box_value(p));
-                        }
-                    }
-                }
+                if (auto sp = e.ItemContainer().ContentTemplateRoot().try_as<ctrl::StackPanel>(); sp && sp.Children().Size() >= 1)
+                    if (auto br = sp.Children().GetAt(0).try_as<ctrl::Border>())
+                        if (auto img = br.Child().try_as<ctrl::Image>())
+                            std::erase_if(m_organizerImages, [&img](const auto& kv) { return kv.second == img; });
+                return;
             }
+            if (e.Phase() != 0) return;
+            const uint32_t p = (e.ItemIndex() >= 0) ? static_cast<uint32_t>(e.ItemIndex()) : winrt::unbox_value<uint32_t>(e.Item());
+            auto ses = ActiveSession();
+            const uint32_t total = ses ? ses->metadata.pageCount : 1u;
+            if (auto sp = e.ItemContainer().ContentTemplateRoot().try_as<ctrl::StackPanel>())
+                SyncOrganizerCard(sp, p, total);
         });
 
         ctrl::Grid::SetRow(bar, 0); ctrl::Grid::SetRow(m_organizerGrid, 1);
@@ -155,6 +272,7 @@ void MainWindow::OpenPageOrganizer()
     }
 
     m_organizerOpen = true;
+    m_organizerOpPending = false;
     PageOrganizerHost().Visibility(xaml::Visibility::Visible);
     RefreshPageOrganizerGrid();
 }
@@ -162,6 +280,7 @@ void MainWindow::OpenPageOrganizer()
 void MainWindow::ClosePageOrganizer()
 {
     m_organizerOpen = false;
+    m_organizerOpPending = false;
     PageOrganizerHost().Visibility(xaml::Visibility::Collapsed);
     m_organizerImages.clear();
 }
@@ -179,19 +298,25 @@ void MainWindow::RefreshPageOrganizerGrid()
     UpdateOrganizerActionButtons();
 }
 
-// Smooth, zero-flicker in-place update preserving cached thumbnails & selection!
+// Smooth, zero-flicker in-place update preserving cached thumbnails, normalizing Items() to [0..N-1],
+// and refreshing per-card button DataContexts so Move Left/Right after Drag-and-Drop is 100% deterministic.
 void MainWindow::ApplyIncrementalOrganizerOp(const ::brink::PageOpResult& r)
 {
+    m_organizerOpPending = false;
     auto s = ActiveSession();
     if (!s || !m_organizerGrid) return;
 
-    auto prevSel = GetSelectedOrganizerPages();
+    // For drag-drop Reorder, WinUI already mutated Items() in-place before DragItemsCompleted fired,
+    // so read selected boxed old-page IDs BEFORE normalizing Items() back to [0..N-1].
+    std::vector<uint32_t> prevSelectedOldIds;
+    for (auto const& it : m_organizerGrid.SelectedItems())
+        prevSelectedOldIds.push_back(winrt::unbox_value<uint32_t>(it));
+
     std::unordered_map<uint32_t, media::Imaging::SoftwareBitmapSource> nextSources;
     std::vector<uint32_t> nextSel;
 
     if (r.kind == ::brink::PageOpKind::Rotate)
     {
-        // Only invalidate and re-render the rotated page(s); untouched cards stay 100% still!
         for (uint32_t p : r.pageIndices)
         {
             m_thumbSources.erase(p);
@@ -211,7 +336,8 @@ void MainWindow::ApplyIncrementalOrganizerOp(const ::brink::PageOpResult& r)
             o2n[op] = np;
             if (auto it = m_thumbSources.find(op); it != m_thumbSources.end()) nextSources[np] = it->second;
         }
-        for (uint32_t op : prevSel) if (auto it = o2n.find(op); it != o2n.end()) nextSel.push_back(it->second);
+        for (uint32_t op : prevSelectedOldIds)
+            if (auto it = o2n.find(op); it != o2n.end()) nextSel.push_back(it->second);
     }
     else if (r.kind == ::brink::PageOpKind::Delete)
     {
@@ -246,31 +372,33 @@ void MainWindow::ApplyIncrementalOrganizerOp(const ::brink::PageOpResult& r)
     s->thumbPending.clear(); s->thumbLoaded.clear();
     for (const auto& [p, _] : m_thumbSources) s->thumbLoaded.insert(p);
 
-    // Adjust item count in-place without clearing unchanged containers!
+    // Strictly normalize Items() to [0, 1, ..., targetN - 1] so subsequent Move/Delete/Drag operations
+    // NEVER read stale pre-drag boxed indices!
     m_organizerReordering = true;
+    m_organizerImages.clear();
     const uint32_t targetN = r.newPageCount;
-    while (m_organizerGrid.Items().Size() > targetN) m_organizerGrid.Items().RemoveAtEnd();
-    while (m_organizerGrid.Items().Size() < targetN) m_organizerGrid.Items().Append(winrt::box_value(m_organizerGrid.Items().Size()));
+    auto items = m_organizerGrid.Items();
     m_organizerGrid.SelectedItems().Clear();
+    while (items.Size() > targetN) items.RemoveAtEnd();
+    while (items.Size() < targetN) items.Append(winrt::box_value(items.Size()));
+    for (uint32_t i = 0; i < targetN; ++i)
+    {
+        if (winrt::unbox_value<uint32_t>(items.GetAt(i)) != i)
+            items.SetAt(i, winrt::box_value(i));
+    }
 
-    // Update visible containers' images & labels directly in-place (0 flicker, keeps scroll position!)
+    // Update all realized containers' images, localized labels, and button DataContexts in-place.
     for (uint32_t i = 0; i < targetN; ++i)
     {
         if (auto c = m_organizerGrid.ContainerFromIndex(static_cast<int32_t>(i)).try_as<ctrl::GridViewItem>())
             if (auto sp = c.ContentTemplateRoot().try_as<ctrl::StackPanel>())
-            {
-                if (auto br = sp.Children().GetAt(0).try_as<ctrl::Border>())
-                    if (auto img = br.Child().try_as<ctrl::Image>())
-                    {
-                        m_organizerImages[i] = img;
-                        if (auto it = m_thumbSources.find(i); it != m_thumbSources.end()) img.Source(it->second);
-                        else { img.Source(nullptr); RequestOrganizerThumbnail(i); }
-                    }
-                if (auto tb = sp.Children().GetAt(1).try_as<ctrl::TextBlock>()) tb.Text(L"Page " + std::to_wstring(i + 1));
-            }
+                SyncOrganizerCard(sp, i, targetN);
     }
+
+    std::sort(nextSel.begin(), nextSel.end());
+    nextSel.erase(std::unique(nextSel.begin(), nextSel.end()), nextSel.end());
     for (uint32_t idx : nextSel)
-        if (idx < targetN) m_organizerGrid.SelectedItems().Append(m_organizerGrid.Items().GetAt(idx));
+        if (idx < targetN) m_organizerGrid.SelectedItems().Append(items.GetAt(idx));
     m_organizerReordering = false;
     UpdateOrganizerActionButtons();
 }
@@ -287,8 +415,16 @@ std::vector<uint32_t> MainWindow::GetSelectedOrganizerPages() const
 {
     std::vector<uint32_t> out;
     if (!m_organizerGrid) return out;
-    for (auto const& it : m_organizerGrid.SelectedItems()) out.push_back(winrt::unbox_value<uint32_t>(it));
+    // Always read visual indices via SelectedRanges() so selection stays exact even for virtualized items.
+    for (auto const& rng : m_organizerGrid.SelectedRanges())
+    {
+        const int32_t first = rng.FirstIndex();
+        const uint32_t len = rng.Length();
+        if (first < 0) continue;
+        for (uint32_t k = 0; k < len; ++k) out.push_back(static_cast<uint32_t>(first) + k);
+    }
     std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
 
@@ -298,25 +434,39 @@ void MainWindow::UpdateOrganizerActionButtons()
     const uint32_t total = s ? s->metadata.pageCount : 0;
     const auto sel = GetSelectedOrganizerPages();
     const bool hasSel = !sel.empty();
+    const bool ready = !m_organizerOpPending;
     if (m_organizerStatusText)
     {
         std::wstring st = std::to_wstring(total) + (total == 1 ? T(Str::PageSingularSuffix) : T(Str::PagesPluralSuffix));
         if (hasSel) st += L" \u2022 " + std::to_wstring(sel.size()) + T(Str::SelectedSuffix);
         m_organizerStatusText.Text(st);
     }
-    if (m_orgMoveLeftBtn)  m_orgMoveLeftBtn.IsEnabled(hasSel && sel.front() > 0);
-    if (m_orgMoveRightBtn) m_orgMoveRightBtn.IsEnabled(hasSel && sel.back() + 1 < total);
-    if (m_orgRotCcwBtn)    m_orgRotCcwBtn.IsEnabled(hasSel);
-    if (m_orgRotCwBtn)     m_orgRotCwBtn.IsEnabled(hasSel);
-    if (m_orgDuplicateBtn) m_orgDuplicateBtn.IsEnabled(hasSel);
-    if (m_orgDeleteBtn)    m_orgDeleteBtn.IsEnabled(hasSel && sel.size() < total);
-    if (m_orgExtractBtn)   m_orgExtractBtn.IsEnabled(hasSel);
+    bool canLeft = false, canRight = false;
+    if (hasSel && ready)
+    {
+        ComputeShiftedOrder(total, sel, -1, canLeft);
+        ComputeShiftedOrder(total, sel, +1, canRight);
+    }
+    if (m_orgMoveLeftBtn)  m_orgMoveLeftBtn.IsEnabled(canLeft);
+    if (m_orgMoveRightBtn) m_orgMoveRightBtn.IsEnabled(canRight);
+    if (m_orgRotCcwBtn)    m_orgRotCcwBtn.IsEnabled(hasSel && ready);
+    if (m_orgRotCwBtn)     m_orgRotCwBtn.IsEnabled(hasSel && ready);
+    if (m_orgDuplicateBtn) m_orgDuplicateBtn.IsEnabled(hasSel && ready);
+    if (m_orgDeleteBtn)    m_orgDeleteBtn.IsEnabled(hasSel && ready && sel.size() < total);
+    if (m_orgExtractBtn)   m_orgExtractBtn.IsEnabled(hasSel && ready);
 }
 
 void MainWindow::DispatchPageOp(::brink::PageOpRequest req)
 {
     auto s = ActiveSession();
-    if (s && s->isOpen && s->worker) s->worker->RequestPageOp(s->docId, std::move(req));
+    if (!s || !s->isOpen || !s->worker) return;
+    if (m_organizerOpen && req.kind != ::brink::PageOpKind::Extract)
+    {
+        if (m_organizerOpPending) return;
+        m_organizerOpPending = true;
+        UpdateOrganizerActionButtons();
+    }
+    s->worker->RequestPageOp(s->docId, std::move(req));
 }
 
 winrt::Windows::Foundation::IAsyncAction MainWindow::PickMergePdfAsync()

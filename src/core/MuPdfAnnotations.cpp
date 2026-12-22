@@ -376,12 +376,13 @@ bool WriteShapeAnnot(fz_context* ctx, pdf_document* doc, pdf_page* page, const f
     }
     else if (sh.kind == ShapeKind::Triangle)
     {
-        // Note: PDF Y increases upward, so top apex in normalized space is ry0 + rh in PDF space!
-        const fz_point apex = fz_transform_point({ (sb.x0 + sb.x1) * 0.5f + fb.x0, sb.y0 + fb.y0 }, f2p);
-        const fz_point brPt = fz_transform_point({ sb.x1 + fb.x0, sb.y1 + fb.y0 }, f2p);
-        const fz_point blPt = fz_transform_point({ sb.x0 + fb.x0, sb.y1 + fb.y0 }, f2p);
+        float ax = 0, ay = 0, bx = 0, by = 0, cx = 0, cy = 0;
+        sh.TriangleVertices(ax, ay, bx, by, cx, cy);
+        const fz_point v0 = fz_transform_point({ ax + fb.x0, ay + fb.y0 }, f2p);
+        const fz_point v1 = fz_transform_point({ bx + fb.x0, by + fb.y0 }, f2p);
+        const fz_point v2 = fz_transform_point({ cx + fb.x0, cy + fb.y0 }, f2p);
         std::snprintf(buf, sizeof(buf), "%.3f %.3f m %.3f %.3f l %.3f %.3f l h %s\n",
-            apex.x - raw.x0, apex.y - raw.y0, brPt.x - raw.x0, brPt.y - raw.y0, blPt.x - raw.x0, blPt.y - raw.y0, paintOp);
+            v0.x - raw.x0, v0.y - raw.y0, v1.x - raw.x0, v1.y - raw.y0, v2.x - raw.x0, v2.y - raw.y0, paintOp);
         ap += buf;
     }
     else
@@ -430,6 +431,18 @@ bool WriteShapeAnnot(fz_context* ctx, pdf_document* doc, pdf_page* page, const f
                 pdf_obj* le = pdf_dict_put_array(ctx, ao, PDF_NAME(LE), 2);
                 pdf_array_push_name(ctx, le, "None"); pdf_array_push_name(ctx, le, "OpenArrow");
             }
+        }
+        else if (aType == PDF_ANNOT_POLYGON)
+        {
+            float ax = 0, ay = 0, bx = 0, by = 0, cx = 0, cy = 0;
+            sh.TriangleVertices(ax, ay, bx, by, cx, cy);
+            const fz_point v0 = fz_transform_point({ ax + fb.x0, ay + fb.y0 }, f2p);
+            const fz_point v1 = fz_transform_point({ bx + fb.x0, by + fb.y0 }, f2p);
+            const fz_point v2 = fz_transform_point({ cx + fb.x0, cy + fb.y0 }, f2p);
+            pdf_obj* varr = pdf_dict_put_array(ctx, ao, PDF_NAME(Vertices), 6);
+            pdf_array_push_real(ctx, varr, v0.x); pdf_array_push_real(ctx, varr, v0.y);
+            pdf_array_push_real(ctx, varr, v1.x); pdf_array_push_real(ctx, varr, v1.y);
+            pdf_array_push_real(ctx, varr, v2.x); pdf_array_push_real(ctx, varr, v2.y);
         }
         AttachFormAppearance(ctx, doc, a, raw, ap.data(), ap.size(), fillBm, fillAlpha, nullptr);
         ok = true;

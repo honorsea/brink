@@ -54,11 +54,23 @@ struct TextQuad
     }
 };
 
-enum class ReadingLayoutMode : uint8_t
+enum class PageViewMode : uint8_t
 {
-    Continuous = 0,
-    SinglePageFit = 1,
-    TwoPageSpread = 2
+    SinglePage = 0,
+    TwoPage = 1,
+    MultiPage = 2
+};
+
+struct LayoutOptions
+{
+    PageViewMode pageMode = PageViewMode::SinglePage;
+    bool continuousScroll = true;
+    bool twoPageCoverOffset = true;
+    uint32_t multiPageCount = 4; // 2..16 pages simultaneously when pageMode == MultiPage
+    float viewportAspect = 1.6f; // Viewport width/height ratio for optimal MultiPage packing
+    bool fullScreen = false;     // Zero outer padding in fullscreen mode
+
+    bool operator==(const LayoutOptions&) const noexcept = default;
 };
 
 // Text-snapping PDF /Highlight annotation.
@@ -131,9 +143,33 @@ struct ShapeAnnot
     bool hasFill = false;
     InkColor fillColor{ 0.11f, 0.36f, 1.00f, 0.22f };
     bool hasStroke = true;
+    float x2 = 0.0f;
+    float y2 = 0.0f;
+    bool hasCustomTriangle = false;
+
+    void TriangleVertices(float& ax, float& ay, float& bx, float& by, float& cx, float& cy) const noexcept
+    {
+        if (hasCustomTriangle)
+        {
+            ax = x0; ay = y0; bx = x1; by = y1; cx = x2; cy = y2;
+            return;
+        }
+        const float l = std::min(x0, x1), r = std::max(x0, x1);
+        const float t = std::min(y0, y1), b = std::max(y0, y1);
+        ax = (l + r) * 0.5f; ay = t; bx = r; by = b; cx = l; cy = b;
+    }
 
     PdfRect Bounds() const noexcept
     {
+        if (kind == ShapeKind::Triangle && hasCustomTriangle)
+        {
+            return PdfRect{
+                std::min({ x0, x1, x2 }),
+                std::min({ y0, y1, y2 }),
+                std::max({ x0, x1, x2 }),
+                std::max({ y0, y1, y2 })
+            };
+        }
         return PdfRect{
             std::min(x0, x1),
             std::min(y0, y1),

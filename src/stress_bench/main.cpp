@@ -272,8 +272,36 @@ bool TestM2_SaveRoundTripAndSig()
 bool TestM3_LayoutTextSearchState()
 {
     std::vector<brink::PageSize> sizes(5, { 612, 792 });
-    auto spread = brink::PageLayoutCalculator::Compute(sizes, brink::ReadingLayoutMode::TwoPageSpread, true);
+    brink::LayoutOptions twoOpts{};
+    twoOpts.pageMode = brink::PageViewMode::TwoPage;
+    twoOpts.continuousScroll = true;
+    twoOpts.twoPageCoverOffset = true;
+    auto spread = brink::PageLayoutCalculator::Compute(sizes, twoOpts);
     CHECK_TRUE(spread.pages.size() == 5 && spread.pages[0].spreadRow == 0 && spread.pages[1].spreadRow == 1 && spread.pages[2].spreadRow == 1, "Two-page cover offset layout");
+    CHECK_TRUE(spread.pages[1].yPt == spread.pages[2].yPt && spread.pages[2].xPt > spread.pages[1].xPt, "Two portrait pages placed side-by-side");
+
+    // Two landscape pages stack vertically; portrait+landscape stays side-by-side
+    std::vector<brink::PageSize> mixedSizes = { { 842, 595 }, { 842, 595 }, { 595, 842 }, { 842, 595 } };
+    brink::LayoutOptions pairOpts{};
+    pairOpts.pageMode = brink::PageViewMode::TwoPage;
+    pairOpts.twoPageCoverOffset = false;
+    auto mixed = brink::PageLayoutCalculator::Compute(mixedSizes, pairOpts);
+    CHECK_TRUE(mixed.pages[0].spreadRow == 0 && mixed.pages[1].spreadRow == 0 && mixed.pages[1].yPt > mixed.pages[0].yPt, "Two landscape pages stacked vertically");
+    CHECK_TRUE(mixed.pages[2].spreadRow == 1 && mixed.pages[3].spreadRow == 1 && mixed.pages[3].xPt > mixed.pages[2].xPt, "Portrait + landscape placed side-by-side");
+
+    // Multi-page grid (4 per view) & Fullscreen zero outer padding
+    brink::LayoutOptions multiOpts{};
+    multiOpts.pageMode = brink::PageViewMode::MultiPage;
+    multiOpts.multiPageCount = 4;
+    multiOpts.viewportAspect = 1.6f;
+    auto multi = brink::PageLayoutCalculator::Compute(sizes, multiOpts);
+    CHECK_TRUE(multi.pages.size() == 5 && multi.pages[0].spreadRow == 0 && multi.pages[3].spreadRow == 0 && multi.pages[4].spreadRow == 1, "Multi-page groups 4 pages per view");
+
+    brink::LayoutOptions fsOpts{};
+    fsOpts.pageMode = brink::PageViewMode::SinglePage;
+    fsOpts.fullScreen = true;
+    auto fsLayout = brink::PageLayoutCalculator::Compute(sizes, fsOpts);
+    CHECK_TRUE(fsLayout.pages[0].xPt == 0.0f && fsLayout.pages[0].yPt == 0.0f && fsLayout.totalWidthPt == 612.0f, "Full-screen removes outer margins");
 
     TempTestDir dir(L"m3");
     const fs::path pdf = dir.path / L"doc.pdf", stPath = dir.path / L"state.json";
@@ -471,7 +499,41 @@ bool TestM7_ClearInkAutoShapeCacheAndShutdown()
     for (int i = 0; i < 10; ++i) triPts.push_back({ 160.0f - i * 12.0f, 140.0f, 0.5f });
     for (int i = 0; i <= 10; ++i) triPts.push_back({ 40.0f + i * 6.0f, 140.0f - i * 10.0f, 0.5f });
     auto rTri = brink::RecognizeShape(0, triPts, { 0, 0, 0, 1 }, 2.0f);
-    CHECK_TRUE(rTri.has_value() && rTri->kind == brink::ShapeKind::Triangle, "RecognizeShape detects Triangle");
+    CHECK_TRUE(rTri.has_value() && rTri->kind == brink::ShapeKind::Triangle && rTri->hasCustomTriangle, "RecognizeShape detects custom-vertex Triangle");
+
+    // Arbitrary right-angled triangle preserves non-isosceles geometry
+    std::vector<brink::InkPoint> rightTri;
+    for (int i = 0; i < 12; ++i) rightTri.push_back({ 40.0f, 40.0f + i * 10.0f, 0.5f });
+    for (int i = 0; i < 12; ++i) rightTri.push_back({ 40.0f + i * 14.0f, 160.0f, 0.5f });
+    for (int i = 0; i <= 12; ++i) rightTri.push_back({ 208.0f - i * 14.0f, 160.0f - i * 10.0f, 0.5f });
+    auto rRightTri = brink::RecognizeShape(0, rightTri, { 0, 0, 0, 1 }, 2.0f);
+    CHECK_TRUE(rRightTri.has_value() && rRightTri->kind == brink::ShapeKind::Triangle && rRightTri->hasCustomTriangle, "RecognizeShape detects arbitrary right triangle");
+
+    // Gentle 45-degree magnetic line snapping (4.5 deg tolerance)
+    {
+        float sx = 100.0f, sy = 104.0f; // ~2.3 deg off 0 deg -> snaps to horizontal
+        CHECK_TRUE(brink::SnapLineEndpointAngle(0.0f, 100.0f, sx, sy, 4.5f) && std::fabs(sy - 100.0f) < 0.05f, "SnapLineEndpointAngle snaps within 4.5 deg of 0 deg");
+        float dx = 100.0f, dy = 103.0f; // ~45.8 deg -> snaps to 45 deg
+        CHECK_TRUE(brink::SnapLineEndpointAngle(0.0f, 0.0f, dx, dy, 4.5f) && std::fabs(dx - dy) < 0.05f, "SnapLineEndpointAngle snaps within 4.5 deg of 45 deg");
+        float fx = 100.0f, fy = 36.4f; // ~20 deg -> must NOT snap
+        CHECK_TRUE(!brink::SnapLineEndpointAngle(0.0f, 0.0f, fx, fy, 4.5f) && std::fabs(fy - 36.4f) < 0.01f, "SnapLineEndpointAngle leaves 20 deg unsnapped");
+    }
+
+    // ClearInk clears both ink strokes AND smart-text highlights atomically, and Undo restores both
+    {
+        brink::AnnotationStore clearStore;
+        const uint64_t sid = clearStore.AddStroke(MakeStroke(0, 20, 20, 120, 20));
+        clearStore.AddHighlight({ 0, 0, { 1, 0.9f, 0.2f, 0.45f }, { brink::TextQuad::FromRect({ 20, 50, 140, 68 }) }, {}, "hl" });
+        CHECK_TRUE(clearStore.HitTestStroke(0, 70.0f, 20.0f, 6.0f).value_or(0) == sid, "HitTestStroke finds individual ink stroke");
+        auto movedStroke = clearStore.TryGetStroke(sid);
+        CHECK_TRUE(movedStroke.has_value(), "TryGetStroke returns stroke copy");
+        for (auto& pt : movedStroke->points) { pt.x += 25.0f; pt.y += 15.0f; }
+        const uint64_t sid2 = clearStore.UpdateStrokeFull(sid, *movedStroke);
+        CHECK_TRUE(sid2 != 0 && clearStore.HitTestStroke(0, 95.0f, 35.0f, 6.0f).value_or(0) == sid2, "UpdateStrokeFull moves individual ink stroke");
+        CHECK_TRUE(clearStore.ClearInk(0) && clearStore.GetPageStrokes(0).empty() && clearStore.GetPageHighlights(0).empty(), "ClearInk removes both strokes and smart-text highlights");
+        CHECK_TRUE(clearStore.Undo() && clearStore.GetPageStrokes(0).size() == 1 && clearStore.GetPageHighlights(0).size() == 1, "Undo restores both strokes and highlights after ClearInk");
+        CHECK_TRUE(clearStore.RemoveStroke(sid2) && clearStore.GetPageStrokes(0).empty(), "RemoveStroke deletes single selected stroke");
+    }
 
     // 3. TrimDisplayListCache(0) actually frees down to 0 bytes (fixed M7 bug!)
     TempTestDir dir(L"m7");
@@ -484,13 +546,18 @@ bool TestM7_ClearInkAutoShapeCacheAndShutdown()
     eng.TrimDisplayListCache(0);
     CHECK_TRUE(eng.DisplayListCacheBytes() == 0, "TrimDisplayListCache(0) drops cache to exactly 0 bytes");
 
-    // 4. AppStateStore persists usePrecisionEraser & autoShape + prunes stale recentMeta
+    // 4. AppStateStore persists usePrecisionEraser, autoShape, layout options, splitHorizontal & prunes stale recentMeta
     brink::PersistedAppState st{}, loaded{};
     st.toolPresets.usePrecisionEraser = true; st.toolPresets.autoShape = true;
+    st.defaultPageMode = brink::PageViewMode::MultiPage;
+    st.defaultContinuousScroll = false;
+    st.defaultMultiPageCount = 6;
+    st.splitHorizontal = true;
     brink::AppStateStore::RecordFileOpened(st, pdf.wstring());
     st.recentMeta[L"c:\\stale\\unlisted.pdf"] = { L"c:\\stale\\unlisted.pdf", 99, 1234, 1 };
     CHECK_TRUE(brink::AppStateStore::Save(stPath.wstring(), st) && brink::AppStateStore::Load(stPath.wstring(), loaded), "Save/load M7 state");
     CHECK_TRUE(loaded.toolPresets.usePrecisionEraser && loaded.toolPresets.autoShape, "Persisted eraser mode & autoShape");
+    CHECK_TRUE(loaded.defaultPageMode == brink::PageViewMode::MultiPage && !loaded.defaultContinuousScroll && loaded.defaultMultiPageCount == 6 && loaded.splitHorizontal, "Persisted layout & split orientation");
     CHECK_TRUE(loaded.recentMeta.size() == 1, "Stale recentMeta pruned on save");
 
     // 5. DocumentWorker RequestClose + clean Shutdown exits rapidly (< 200ms)

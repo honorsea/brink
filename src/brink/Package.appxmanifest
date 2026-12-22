@@ -9,7 +9,7 @@
   <Identity
     Name="brink.pdf"
     Publisher="CN=brink"
-    Version="0.1.9.4" />
+    Version="0.1.9.5" />
 
   <Properties>
     <DisplayName>brink</DisplayName>

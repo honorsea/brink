@@ -95,8 +95,20 @@ bool AppStateStore::Load(const std::wstring& path, PersistedAppState& outState)
             p.shapeWidthPt = std::clamp(t.value("shapeWidthPt", 2.0f), 0.5f, 16.0f);
         }
 
-        if (int v = root.value("defaultLayout", 0); v >= 0 && v <= 2) outState.defaultLayout = static_cast<ReadingLayoutMode>(v);
+        if (root.contains("defaultPageMode"))
+        {
+            if (int v = root.value("defaultPageMode", 0); v >= 0 && v <= 2) outState.defaultPageMode = static_cast<PageViewMode>(v);
+            outState.defaultContinuousScroll = root.value("defaultContinuousScroll", true);
+        }
+        else if (root.contains("defaultLayout"))
+        {
+            const int legacy = root.value("defaultLayout", 0);
+            outState.defaultPageMode = (legacy == 2) ? PageViewMode::TwoPage : PageViewMode::SinglePage;
+            outState.defaultContinuousScroll = (legacy == 0);
+        }
         outState.defaultTwoPageCoverOffset = root.value("defaultTwoPageCoverOffset", true);
+        outState.defaultMultiPageCount = std::clamp(root.value("defaultMultiPageCount", 4u), 2u, 16u);
+        outState.splitHorizontal = root.value("splitHorizontal", false);
         if (int v = root.value("themeMode", 0); v >= 0 && v <= 2) outState.themeMode = static_cast<AppThemeMode>(v);
         if (int v = root.value("language", 0); v >= 0 && v <= 2) outState.language = static_cast<AppLanguage>(v);
         outState.darkPaperInDarkMode = root.value("darkPaperInDarkMode", false);
@@ -128,13 +140,24 @@ bool AppStateStore::Load(const std::wstring& path, PersistedAppState& outState)
             for (auto f = it->begin(); f != it->end(); ++f)
             {
                 if (!f.value().is_object()) continue;
-                const int lm = f.value().value("layout", 0);
-                outState.fileStates[Utf8ToWide(f.key())] = {
-                    f.value().value("lastPage", 0u),
-                    std::clamp(f.value().value("zoom", 0.0f), 0.0f, 8.0f),
-                    (lm >= 0 && lm <= 2) ? static_cast<ReadingLayoutMode>(lm) : ReadingLayoutMode::Continuous,
-                    f.value().value("twoPageCoverOffset", true)
-                };
+                FileReadingState fs{};
+                fs.lastPage = f.value().value("lastPage", 0u);
+                fs.zoom = std::clamp(f.value().value("zoom", 0.0f), 0.0f, 8.0f);
+                if (f.value().contains("pageMode"))
+                {
+                    const int pm = f.value().value("pageMode", 0);
+                    fs.pageMode = (pm >= 0 && pm <= 2) ? static_cast<PageViewMode>(pm) : PageViewMode::SinglePage;
+                    fs.continuousScroll = f.value().value("continuousScroll", true);
+                }
+                else
+                {
+                    const int lm = f.value().value("layout", 0);
+                    fs.pageMode = (lm == 2) ? PageViewMode::TwoPage : PageViewMode::SinglePage;
+                    fs.continuousScroll = (lm == 0);
+                }
+                fs.twoPageCoverOffset = f.value().value("twoPageCoverOffset", true);
+                fs.multiPageCount = std::clamp(f.value().value("multiPageCount", 4u), 2u, 16u);
+                outState.fileStates[Utf8ToWide(f.key())] = fs;
             }
         }
     }
@@ -151,7 +174,7 @@ bool AppStateStore::Save(const std::wstring& path, const PersistedAppState& stat
 
     const auto& p = state.toolPresets;
     json root = {
-        { "version", 1 },
+        { "version", 2 },
         { "window", {
             { "valid", state.window.valid }, { "x", state.window.x }, { "y", state.window.y },
             { "width", state.window.width }, { "height", state.window.height }, { "maximized", state.window.maximized }
@@ -166,8 +189,11 @@ bool AppStateStore::Save(const std::wstring& path, const PersistedAppState& stat
             { "shapeFillColor", ColorToJson(p.shapeFillColor) }, { "shapeHasStroke", p.shapeHasStroke }, { "shapeHasFill", p.shapeHasFill },
             { "shapeWidthPt", p.shapeWidthPt }
         }},
-        { "defaultLayout", static_cast<int>(state.defaultLayout) },
+        { "defaultPageMode", static_cast<int>(state.defaultPageMode) },
+        { "defaultContinuousScroll", state.defaultContinuousScroll },
         { "defaultTwoPageCoverOffset", state.defaultTwoPageCoverOffset },
+        { "defaultMultiPageCount", state.defaultMultiPageCount },
+        { "splitHorizontal", state.splitHorizontal },
         { "themeMode", static_cast<int>(state.themeMode) },
         { "language", static_cast<int>(state.language) },
         { "darkPaperInDarkMode", state.darkPaperInDarkMode },
@@ -200,7 +226,10 @@ bool AppStateStore::Save(const std::wstring& path, const PersistedAppState& stat
         if (written++ >= kMaxFileStates) return;
         fstates[WideToUtf8(k)] = {
             { "lastPage", rs.lastPage }, { "zoom", rs.zoom },
-            { "layout", static_cast<int>(rs.layout) }, { "twoPageCoverOffset", rs.twoPageCoverOffset }
+            { "pageMode", static_cast<int>(rs.pageMode) },
+            { "continuousScroll", rs.continuousScroll },
+            { "twoPageCoverOffset", rs.twoPageCoverOffset },
+            { "multiPageCount", rs.multiPageCount }
         };
     };
     for (const auto& rk : recentKeys)

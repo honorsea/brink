@@ -38,6 +38,10 @@ public:
 
     // Ink strokes + ClearInk (undoable) + Auto-Shape replacement (undoable)
     uint64_t AddStroke(InkStroke stroke);
+    uint64_t UpdateStrokeFull(uint64_t id, const InkStroke& updated);
+    bool RemoveStroke(uint64_t id);
+    bool TryGetStroke(uint64_t id, InkStroke& out) const;
+    std::optional<uint64_t> HitTestStroke(uint32_t pageIndex, float xPt, float yPt, float pad = 6.0f) const;
     size_t ClearInk(std::optional<uint32_t> pageIndex = std::nullopt);
     uint64_t ReplaceStrokeWithShape(uint64_t strokeId, ShapeAnnot shape);
     std::vector<InkStroke> GetPageStrokes(uint32_t pageIndex) const;

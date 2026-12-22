@@ -18,6 +18,7 @@ namespace brink
 {
 
 enum class SidebarTab : uint8_t { Tabs = 0, Outline = 1, Thumbnails = 2, Search = 3, Annotations = 4 };
+enum class ZoomFitMode : uint8_t { Manual = 0, FitWidth = 1, FitPage = 2 };
 
 struct DocumentSession
 {
@@ -30,6 +31,7 @@ struct DocumentSession
     bool isOpen = false, isOpening = false;
     bool hasDigitalSignatures = false, hasStructuralOrFormEdits = false;
     bool saveInProgress = false, closeAfterSave = false;
+    bool hasStylusAutoEnteredMarkup = false;
     std::wstring transientStatusSuffix;
 
     // Worker is created lazily on first OpenFile so empty New Tabs allocate 0 OS threads & 0 MuPDF contexts.
@@ -41,8 +43,8 @@ struct DocumentSession
     uint32_t pendingRestorePage = 0;
     float pendingRestoreZoom = 0.0f;
     bool applyPendingRestoreOnOpen = false;
-    ReadingLayoutMode layoutMode = ReadingLayoutMode::Continuous;
-    bool twoPageCoverOffset = true;
+    LayoutOptions layout{};
+    ZoomFitMode zoomFitMode = ZoomFitMode::FitWidth;
 
     std::unordered_map<uint32_t, PageTextData> textPages;
     std::unordered_set<uint32_t> textPending;
@@ -73,8 +75,10 @@ struct DocumentSession
         isOpen = false; isOpening = false; docId = 0;
         hasDigitalSignatures = false; hasStructuralOrFormEdits = false;
         saveInProgress = false; closeAfterSave = false;
+        hasStylusAutoEnteredMarkup = false;
         transientStatusSuffix.clear();
         hasSavedViewport = false;
+        zoomFitMode = ZoomFitMode::FitWidth;
         textPages.clear(); textPending.clear();
         outlineRequested = false; outlineLoaded = false; outline.clear();
         thumbPending.clear(); thumbLoaded.clear();

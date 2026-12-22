@@ -28,11 +28,15 @@ void MainWindow::EnsureSidebarLoaded()
         panel.BorderBrush(br);
     panel.RightTapped([this](auto const&, xaml::Input::RightTappedRoutedEventArgs const& e) {
         ctrl::MenuFlyout m;
+        m.ShouldConstrainToRootBounds(true);
         AddMenuItem(m, m_verticalTabs ? T(Str::TurnOffVerticalTabs) : T(Str::TurnOnVerticalTabs), L"\xE8A0", [this]() { ApplyVerticalTabsMode(!m_verticalTabs); });
         AddMenuItem(m, T(Str::NewTab), L"\xE710", [this]() { CreateSession(true); });
         AddMenuItem(m, T(Str::ClosePane), L"\xE711", [this]() { SetSidebarVisible(false, m_sidebarTab); });
         ApplyThemeToFlyout(m);
-        ctrl::Primitives::FlyoutShowOptions opts; opts.Position(e.GetPosition(RootGrid()));
+        const auto pt = e.GetPosition(RootGrid());
+        ctrl::Primitives::FlyoutShowOptions opts;
+        opts.Position(pt);
+        opts.ExclusionRect(winrt::Windows::Foundation::Rect{ pt.X - 4.0f, pt.Y - 4.0f, 8.0f, 8.0f });
         m.ShowAt(RootGrid(), opts);
         e.Handled(true);
     });
@@ -232,6 +236,7 @@ void MainWindow::EnsureSidebarLoaded()
         m_sidebarWidth = std::clamp(m_sidebarResizeStartW + dx, 240.0, 480.0);
         m_sidebarPanel.Width(m_sidebarWidth);
         if (m_viewport) { m_viewport->SetLeftInset(static_cast<float>(m_sidebarWidth), false); RequestRender(); }
+        if (m_splitOpen) ApplySplitOrientationLayout();
         EmptyStatePanel().Margin({ m_sidebarWidth, 0, 0, 0 });
         e.Handled(true);
     });
@@ -255,7 +260,8 @@ void MainWindow::SetSidebarVisible(bool visible, ::brink::SidebarTab tab)
     if (visible) { EnsureSidebarLoaded(); m_sidebarTab = tab; }
     SidebarHost().Visibility(visible ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
     EmptyStatePanel().Margin({ visible ? m_sidebarWidth : 0.0, 0, 0, 0 });
-    if (m_viewport) m_viewport->SetLeftInset(visible ? static_cast<float>(m_sidebarWidth) : 0.0f, true);
+    if (m_viewport) m_viewport->SetLeftInset(visible ? static_cast<float>(m_sidebarWidth) : 0.0f, !m_fullScreen);
+    if (m_splitOpen) ApplySplitOrientationLayout();
     if (visible)
     {
         UpdateSidebarTabVisuals();

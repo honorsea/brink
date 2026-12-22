@@ -63,15 +63,29 @@ bool ShapeHitBySegment(const ShapeAnnot& sh, float ax, float ay, float bx, float
     }
     if (sh.kind == ShapeKind::Triangle)
     {
-        const float mx = (b.x0 + b.x1) * 0.5f;
-        return SegmentsWithinRadius(ax, ay, bx, by, mx, b.y0, b.x1, b.y1, pad) ||
-               SegmentsWithinRadius(ax, ay, bx, by, b.x1, b.y1, b.x0, b.y1, pad) ||
-               SegmentsWithinRadius(ax, ay, bx, by, b.x0, b.y1, mx, b.y0, pad);
+        float vx0 = 0, vy0 = 0, vx1 = 0, vy1 = 0, vx2 = 0, vy2 = 0;
+        sh.TriangleVertices(vx0, vy0, vx1, vy1, vx2, vy2);
+        return SegmentsWithinRadius(ax, ay, bx, by, vx0, vy0, vx1, vy1, pad) ||
+               SegmentsWithinRadius(ax, ay, bx, by, vx1, vy1, vx2, vy2, pad) ||
+               SegmentsWithinRadius(ax, ay, bx, by, vx2, vy2, vx0, vy0, pad);
     }
     return SegmentsWithinRadius(ax, ay, bx, by, b.x0, b.y0, b.x1, b.y0, pad) ||
            SegmentsWithinRadius(ax, ay, bx, by, b.x1, b.y0, b.x1, b.y1, pad) ||
            SegmentsWithinRadius(ax, ay, bx, by, b.x1, b.y1, b.x0, b.y1, pad) ||
            SegmentsWithinRadius(ax, ay, bx, by, b.x0, b.y1, b.x0, b.y0, pad);
+}
+
+bool PointInTriangle(float px, float py, float ax, float ay, float bx, float by, float cx, float cy) noexcept
+{
+    auto sign = [](float x1, float y1, float x2, float y2, float x3, float y3) noexcept {
+        return (x1 - x3) * (y2 - y3) - (x2 - x3) * (y1 - y3);
+    };
+    const float d1 = sign(px, py, ax, ay, bx, by);
+    const float d2 = sign(px, py, bx, by, cx, cy);
+    const float d3 = sign(px, py, cx, cy, ax, ay);
+    const bool hasNeg = (d1 < 0.0f) || (d2 < 0.0f) || (d3 < 0.0f);
+    const bool hasPos = (d1 > 0.0f) || (d2 > 0.0f) || (d3 > 0.0f);
+    return !(hasNeg && hasPos);
 }
 
 bool HighlightHitBySegment(const HighlightAnnot& hl, float ax, float ay, float bx, float by, float pad) noexcept
@@ -260,6 +274,39 @@ uint64_t AnnotationStore::AddStroke(InkStroke stroke)
     return AddItem(m_pages, &UndoEntry::addedStrokes, std::move(stroke));
 }
 
+uint64_t AnnotationStore::UpdateStrokeFull(uint64_t id, const InkStroke& updated)
+{
+    std::lock_guard lock(m_mutex);
+    for (auto& [_, vec] : m_pages)
+    {
+        for (auto& s : vec)
+        {
+            if (s.id != id) continue;
+            InkStroke fresh = updated;
+            fresh.id = AllocateStrokeId();
+            fresh.pageIndex = s.pageIndex;
+            fresh.RecomputeBounds();
+            const uint64_t newId = fresh.id;
+            UndoEntry e{};
+            e.removedStrokes.push_back(s);
+            e.addedStrokes.push_back(fresh);
+            s = std::move(fresh);
+            PushUndoLocked(std::move(e));
+            return newId;
+        }
+    }
+    return 0;
+}
+
+bool AnnotationStore::RemoveStroke(uint64_t id) { return RemoveItemById(m_pages, &UndoEntry::removedStrokes, id); }
+bool AnnotationStore::TryGetStroke(uint64_t id, InkStroke& out) const { return TryGetItem(m_pages, id, out); }
+std::optional<uint64_t> AnnotationStore::HitTestStroke(uint32_t p, float x, float y, float pad) const
+{
+    return HitTestItem(m_pages, p, [&](const InkStroke& s) {
+        return HitTestStrokeCapsule(s, x, y, x, y, pad);
+    });
+}
+
 size_t AnnotationStore::ClearInk(std::optional<uint32_t> pageIndex)
 {
     std::lock_guard lock(m_mutex);
@@ -272,14 +319,22 @@ size_t AnnotationStore::ClearInk(std::optional<uint32_t> pageIndex)
             e.removedStrokes = std::move(it->second);
             m_pages.erase(it);
         }
+        if (auto it = m_highlights.find(*pageIndex); it != m_highlights.end())
+        {
+            e.removedHighlights = std::move(it->second);
+            m_highlights.erase(it);
+        }
     }
     else
     {
         for (auto& [_, vec] : m_pages)
             for (auto& s : vec) e.removedStrokes.push_back(std::move(s));
         m_pages.clear();
+        for (auto& [_, vec] : m_highlights)
+            for (auto& h : vec) e.removedHighlights.push_back(std::move(h));
+        m_highlights.clear();
     }
-    const size_t removed = e.removedStrokes.size();
+    const size_t removed = e.removedStrokes.size() + e.removedHighlights.size();
     if (removed > 0) PushUndoLocked(std::move(e));
     return removed;
 }
@@ -418,8 +473,16 @@ bool AnnotationStore::TryGetShape(uint64_t id, ShapeAnnot& out) const { return T
 std::optional<uint64_t> AnnotationStore::HitTestShape(uint32_t p, float x, float y, float pad) const
 {
     return HitTestItem(m_shapes, p, [&](const ShapeAnnot& sh) {
-        if (sh.hasFill && sh.kind != ShapeKind::Line && sh.kind != ShapeKind::Arrow && sh.Bounds().Contains(x, y, pad))
-            return true;
+        if (sh.hasFill && sh.kind != ShapeKind::Line && sh.kind != ShapeKind::Arrow)
+        {
+            if (sh.kind == ShapeKind::Triangle)
+            {
+                float ax = 0, ay = 0, bx = 0, by = 0, cx = 0, cy = 0;
+                sh.TriangleVertices(ax, ay, bx, by, cx, cy);
+                if (PointInTriangle(x, y, ax, ay, bx, by, cx, cy)) return true;
+            }
+            else if (sh.Bounds().Contains(x, y, pad)) return true;
+        }
         return ShapeHitBySegment(sh, x, y, x, y, pad);
     });
 }
@@ -507,38 +570,53 @@ bool AnnotationStore::ApplyWholeStrokeErase(uint32_t pageIndex, float ax, float 
 bool AnnotationStore::ApplyPrecisionErase(uint32_t pageIndex, float ax, float ay, float bx, float by, float r)
 {
     std::lock_guard lock(m_mutex);
-    auto it = m_pages.find(pageIndex);
-    if (it == m_pages.end()) return false;
-
-    auto& vec = it->second;
-    bool anyHit = false;
-    for (const auto& stroke : vec)
-        if (HitTestStrokeCapsule(stroke, ax, ay, bx, by, r)) { anyHit = true; break; }
-    if (!anyHit) return false;
-
-    std::vector<InkStroke> next;
-    next.reserve(vec.size() + 4);
     UndoEntry standalone{};
     bool changed = false;
 
-    for (auto& stroke : vec)
+    if (auto it = m_pages.find(pageIndex); it != m_pages.end())
     {
-        auto split = SplitStrokeByEraser(stroke, ax, ay, bx, by, r, [this]() { return AllocateStrokeId(); });
-        if (!split.modified) { next.push_back(std::move(stroke)); continue; }
-        changed = true;
-        if (m_inEraseGesture)
+        auto& vec = it->second;
+        bool anyHit = false;
+        for (const auto& stroke : vec)
+            if (HitTestStrokeCapsule(stroke, ax, ay, bx, by, r)) { anyHit = true; break; }
+        if (anyHit)
         {
-            if (!m_eraseCreatedIds.contains(stroke.id)) m_eraseTouchedOriginals.try_emplace(stroke.id, std::move(stroke));
-            for (auto& p : split.pieces) { m_eraseCreatedIds.insert(p.id); next.push_back(std::move(p)); }
-        }
-        else
-        {
-            standalone.removedStrokes.push_back(std::move(stroke));
-            for (auto& p : split.pieces) { standalone.addedStrokes.push_back(p); next.push_back(std::move(p)); }
+            std::vector<InkStroke> next;
+            next.reserve(vec.size() + 4);
+            bool splitAny = false;
+            for (auto& stroke : vec)
+            {
+                auto split = SplitStrokeByEraser(stroke, ax, ay, bx, by, r, [this]() { return AllocateStrokeId(); });
+                if (!split.modified) { next.push_back(std::move(stroke)); continue; }
+                splitAny = true;
+                if (m_inEraseGesture)
+                {
+                    if (!m_eraseCreatedIds.contains(stroke.id)) m_eraseTouchedOriginals.try_emplace(stroke.id, std::move(stroke));
+                    for (auto& p : split.pieces) { m_eraseCreatedIds.insert(p.id); next.push_back(std::move(p)); }
+                }
+                else
+                {
+                    standalone.removedStrokes.push_back(std::move(stroke));
+                    for (auto& p : split.pieces) { standalone.addedStrokes.push_back(p); next.push_back(std::move(p)); }
+                }
+            }
+            if (splitAny)
+            {
+                changed = true;
+                if (next.empty()) m_pages.erase(it); else vec = std::move(next);
+            }
+            else vec = std::move(next);
         }
     }
-    if (!changed) { vec = std::move(next); return false; }
-    if (next.empty()) m_pages.erase(it); else vec = std::move(next);
+
+    changed |= EraseMatchingLocked(m_highlights, pageIndex,
+        [&](const HighlightAnnot& h) { return HighlightHitBySegment(h, ax, ay, bx, by, r); },
+        m_eraseTouchedHighlights, standalone.removedHighlights);
+    changed |= EraseMatchingLocked(m_shapes, pageIndex,
+        [&](const ShapeAnnot& sh) { return ShapeHitBySegment(sh, ax, ay, bx, by, r); },
+        m_eraseTouchedShapes, standalone.removedShapes);
+
+    if (!changed) return false;
     if (!m_inEraseGesture) PushUndoLocked(std::move(standalone));
     else { UpdateTotalCountLocked(); m_revision.fetch_add(1, std::memory_order_acq_rel); }
     return true;
@@ -664,7 +742,19 @@ void AnnotationStore::RotatePageAnnotations(uint32_t pageIndex, int deltaDegrees
     if (auto it = m_notes.find(pageIndex); it != m_notes.end())
         for (auto& n : it->second) { const PdfRect rr = rotRect(n.PinRect()); n.xPt = rr.x0; n.yPt = rr.y0; touched = true; }
     if (auto it = m_shapes.find(pageIndex); it != m_shapes.end())
-        for (auto& sh : it->second) { rotPt(sh.x0, sh.y0); rotPt(sh.x1, sh.y1); touched = true; }
+        for (auto& sh : it->second)
+        {
+            if (sh.kind == ShapeKind::Triangle && !sh.hasCustomTriangle)
+            {
+                float ax = 0, ay = 0, bx = 0, by = 0, cx = 0, cy = 0;
+                sh.TriangleVertices(ax, ay, bx, by, cx, cy);
+                sh.hasCustomTriangle = true;
+                sh.x0 = ax; sh.y0 = ay; sh.x1 = bx; sh.y1 = by; sh.x2 = cx; sh.y2 = cy;
+            }
+            rotPt(sh.x0, sh.y0); rotPt(sh.x1, sh.y1);
+            if (sh.hasCustomTriangle) rotPt(sh.x2, sh.y2);
+            touched = true;
+        }
 
     if (touched)
     {

@@ -37,11 +37,26 @@ constexpr float kDiscreteMarginPt = 10.0f;
 
 TileRenderer::TileRenderer(DocumentWorker* worker) : m_worker(worker) {}
 
+void TileRenderer::SetCacheBudgets(size_t lowResBytes, size_t tileBytes) noexcept
+{
+    std::lock_guard lk(m_stateMutex);
+    m_maxLowResGpuBytes = std::max<size_t>(2ull * 1024ull * 1024ull, lowResBytes);
+    m_maxTileGpuBytes = std::max<size_t>(8ull * 1024ull * 1024ull, tileBytes);
+    EvictLowResLocked();
+    EvictTilesLocked();
+}
+
+float TileRenderer::DiscreteMarginPtLocked() const noexcept
+{
+    return m_layout.fullScreen ? 0.0f : kDiscreteMarginPt;
+}
+
 void TileRenderer::ClearGpuResourcesLocked()
 {
     m_lowResLru.clear(); m_lowResMap.clear(); m_lowResPending.clear(); m_lowResGpuBytes = 0;
     m_tileLru.clear(); m_tileMap.clear(); m_tilePending.clear(); m_tileGpuBytes = 0;
     m_dryInkCache.clear();
+    m_selectedStrokeInk = nullptr;
     m_wetInk = nullptr; m_wetActive = false; m_wetStroke = {};
     m_lastRasterPixelScale = 0.0f; m_activeScaleBucket = 0;
     ReleaseScratchLocked();
@@ -54,13 +69,15 @@ void TileRenderer::ClearTransientOverlaysLocked()
     m_selection = {}; m_searchByPage.clear(); m_editingFreeTextId = 0;
     m_hasPreviewHighlight = false; m_previewHighlightQuads.clear();
     m_formRectsByPage.clear(); m_hasEditingFormWidget = false;
-    m_hasPreviewShape = false; m_hasReadAloudHighlight = false; m_readAloudQuads.clear();
+    m_hasPreviewShape = false; m_hasSelectedShape = false;
+    m_hasSelectedStroke = false; m_selectedStrokeInk = nullptr;
+    m_hasReadAloudHighlight = false; m_readAloudQuads.clear();
     m_eraserCursorActive = false;
 }
 
 void TileRenderer::SetActiveSession(
     DocumentWorker* worker, AnnotationStore* store, uint64_t docId,
-    const DocumentMetadata& metadata, ReadingLayoutMode layoutMode, bool twoPageCoverOffset)
+    const DocumentMetadata& metadata, const LayoutOptions& layout)
 {
     std::lock_guard lock(m_stateMutex);
     ClearGpuResourcesLocked();
@@ -68,7 +85,7 @@ void TileRenderer::SetActiveSession(
     m_worker = worker; m_annotationStore = store; m_docId = docId;
     m_generation = m_worker ? m_worker->BumpGeneration() : 0;
     m_lastStoreRevision = 0;
-    m_layoutMode = layoutMode; m_twoPageCoverOffset = twoPageCoverOffset;
+    m_layout = layout;
     m_discretePageIndex = 0;
     m_pageSizes = metadata.pageSizes;
     RecomputeLayoutLocked();
@@ -79,55 +96,114 @@ void TileRenderer::ClearDocument()
     std::lock_guard lock(m_stateMutex);
     ClearGpuResourcesLocked();
     ClearTransientOverlaysLocked();
-    m_docId = 0; m_pageSizes.clear(); m_pages.clear();
+    m_docId = 0; m_pageSizes.clear(); m_pages.clear(); m_rows.clear();
     m_contentWidthPt = m_contentHeightPt = 0.0f;
     m_discreteContentWidthPt = m_discreteContentHeightPt = 0.0f;
+    m_discreteRowMinXPt = m_discreteRowTopPt = 0.0f;
 }
 
-void TileRenderer::SetLayoutMode(ReadingLayoutMode mode, bool twoPageCoverOffset)
+void TileRenderer::SetLayoutOptions(const LayoutOptions& layout)
 {
     std::lock_guard lock(m_stateMutex);
-    if (m_layoutMode == mode && m_twoPageCoverOffset == twoPageCoverOffset) return;
-    m_layoutMode = mode; m_twoPageCoverOffset = twoPageCoverOffset;
+    if (m_layout.pageMode == layout.pageMode &&
+        m_layout.continuousScroll == layout.continuousScroll &&
+        m_layout.twoPageCoverOffset == layout.twoPageCoverOffset &&
+        m_layout.multiPageCount == layout.multiPageCount &&
+        m_layout.fullScreen == layout.fullScreen &&
+        std::abs(m_layout.viewportAspect - layout.viewportAspect) < 0.02f)
+        return;
+    m_layout = layout;
     RecomputeLayoutLocked();
 }
 
-ReadingLayoutMode TileRenderer::LayoutMode() const noexcept { std::lock_guard lk(m_stateMutex); return m_layoutMode; }
-bool TileRenderer::TwoPageCoverOffset() const noexcept { std::lock_guard lk(m_stateMutex); return m_twoPageCoverOffset; }
+LayoutOptions TileRenderer::Layout() const noexcept { std::lock_guard lk(m_stateMutex); return m_layout; }
+
+void TileRenderer::SetFullScreen(bool fullScreen)
+{
+    std::lock_guard lock(m_stateMutex);
+    if (m_layout.fullScreen == fullScreen) return;
+    m_layout.fullScreen = fullScreen;
+    RecomputeLayoutLocked();
+}
+
+bool TileRenderer::SetViewportAspect(float aspect)
+{
+    std::lock_guard lock(m_stateMutex);
+    aspect = std::clamp(aspect, 0.3f, 5.0f);
+    if (m_layout.pageMode != PageViewMode::MultiPage)
+    {
+        m_layout.viewportAspect = aspect;
+        return false;
+    }
+    if (std::abs(m_layout.viewportAspect - aspect) < 0.04f) return false;
+    float avgW = 612.0f, avgH = 792.0f;
+    if (!m_pageSizes.empty())
+    {
+        double sw = 0, sh = 0;
+        const size_t sample = std::min<size_t>(m_pageSizes.size(), 32);
+        for (size_t i = 0; i < sample; ++i) { sw += m_pageSizes[i].widthPt; sh += m_pageSizes[i].heightPt; }
+        avgW = static_cast<float>(sw / sample); avgH = static_cast<float>(sh / sample);
+    }
+    const uint32_t oldCols = PageLayoutCalculator::ComputeOptimalMultiColumns(m_layout.multiPageCount, avgW, avgH, m_layout.viewportAspect);
+    const uint32_t newCols = PageLayoutCalculator::ComputeOptimalMultiColumns(m_layout.multiPageCount, avgW, avgH, aspect);
+    m_layout.viewportAspect = aspect;
+    if (oldCols == newCols) return false;
+    RecomputeLayoutLocked();
+    return true;
+}
+
 bool TileRenderer::HasDocument() const noexcept { std::lock_guard lk(m_stateMutex); return m_docId != 0 && !m_pages.empty(); }
 uint32_t TileRenderer::PageCount() const noexcept { std::lock_guard lk(m_stateMutex); return static_cast<uint32_t>(m_pages.size()); }
 
-void TileRenderer::ActiveRowDimensionsPtLocked(uint32_t pageIndex, float& outW, float& outH, float& outRowTopY) const noexcept
+void TileRenderer::ActiveRowBoundsPtLocked(uint32_t pageIndex, float& outMinX, float& outW, float& outH, float& outRowTopY) const noexcept
 {
-    if (m_pages.empty()) { outW = 612.0f; outH = 792.0f; outRowTopY = 0.0f; return; }
+    if (m_pages.empty() || m_rows.empty()) { outMinX = 0.0f; outW = 612.0f; outH = 792.0f; outRowTopY = 0.0f; return; }
     pageIndex = std::min(pageIndex, static_cast<uint32_t>(m_pages.size() - 1));
-    const uint32_t row = m_pages[pageIndex].spreadRow;
-    float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
-    for (const auto& p : m_pages)
-    {
-        if (p.spreadRow != row) continue;
-        minX = std::min(minX, p.xPt); maxX = std::max(maxX, p.xPt + p.widthPt);
-        minY = std::min(minY, p.yPt); maxY = std::max(maxY, p.yPt + p.heightPt);
-    }
-    outW = std::max(1.0f, maxX - minX);
-    outH = std::max(1.0f, maxY - minY);
-    outRowTopY = minY;
+    const uint32_t rowIdx = std::min(m_pages[pageIndex].spreadRow, static_cast<uint32_t>(m_rows.size() - 1));
+    const RowSpan& rs = m_rows[rowIdx];
+    outMinX = rs.minX;
+    outW = std::max(1.0f, rs.maxX - rs.minX);
+    outH = std::max(1.0f, rs.bottomY - rs.topY);
+    outRowTopY = rs.topY;
 }
 
 void TileRenderer::RecomputeLayoutLocked()
 {
-    const auto layout = PageLayoutCalculator::Compute(m_pageSizes, m_layoutMode, m_twoPageCoverOffset);
+    const auto layout = PageLayoutCalculator::Compute(m_pageSizes, m_layout);
     m_pages = layout.pages;
     m_contentWidthPt = layout.contentWidthPt;
     m_contentHeightPt = layout.contentHeightPt;
+    m_rows.clear();
+    for (uint32_t i = 0; i < static_cast<uint32_t>(m_pages.size()); ++i)
+    {
+        const auto& p = m_pages[i];
+        if (m_rows.empty() || p.spreadRow >= m_rows.size())
+            m_rows.push_back({ i, i, p.yPt, p.yPt + p.heightPt, p.xPt, p.xPt + p.widthPt });
+        else
+        {
+            auto& r = m_rows[p.spreadRow];
+            r.lastPage = i;
+            r.topY = std::min(r.topY, p.yPt);
+            r.bottomY = std::max(r.bottomY, p.yPt + p.heightPt);
+            r.minX = std::min(r.minX, p.xPt);
+            r.maxX = std::max(r.maxX, p.xPt + p.widthPt);
+        }
+    }
     if (!m_pages.empty())
     {
         m_discretePageIndex = std::min(m_discretePageIndex, static_cast<uint32_t>(m_pages.size() - 1));
-        float rw = 0, rh = 0, rtop = 0;
-        ActiveRowDimensionsPtLocked(m_discretePageIndex, rw, rh, rtop);
-        m_discreteContentWidthPt = rw + 2.0f * kDiscreteMarginPt;
-        m_discreteContentHeightPt = rh + 2.0f * kDiscreteMarginPt;
+        float rminX = 0, rw = 0, rh = 0, rtop = 0;
+        ActiveRowBoundsPtLocked(m_discretePageIndex, rminX, rw, rh, rtop);
+        const float margin = DiscreteMarginPtLocked();
+        m_discreteRowMinXPt = rminX;
         m_discreteRowTopPt = rtop;
+        m_discreteContentWidthPt = rw + 2.0f * margin;
+        m_discreteContentHeightPt = rh + 2.0f * margin;
+    }
+    else
+    {
+        m_discreteContentWidthPt = m_discreteContentHeightPt = 0.0f;
+        m_discreteRowMinXPt = m_discreteRowTopPt = 0.0f;
     }
 }
 
@@ -136,105 +212,123 @@ void TileRenderer::SetDiscreteActivePage(uint32_t pageIndex)
     std::lock_guard lock(m_stateMutex);
     if (m_pages.empty()) return;
     m_discretePageIndex = std::min(pageIndex, static_cast<uint32_t>(m_pages.size() - 1));
-    float rw = 0, rh = 0, rtop = 0;
-    ActiveRowDimensionsPtLocked(m_discretePageIndex, rw, rh, rtop);
-    m_discreteContentWidthPt = rw + 2.0f * kDiscreteMarginPt;
-    m_discreteContentHeightPt = rh + 2.0f * kDiscreteMarginPt;
+    float rminX = 0, rw = 0, rh = 0, rtop = 0;
+    ActiveRowBoundsPtLocked(m_discretePageIndex, rminX, rw, rh, rtop);
+    const float margin = DiscreteMarginPtLocked();
+    m_discreteRowMinXPt = rminX;
     m_discreteRowTopPt = rtop;
+    m_discreteContentWidthPt = rw + 2.0f * margin;
+    m_discreteContentHeightPt = rh + 2.0f * margin;
 }
 
 uint32_t TileRenderer::NextSpreadRowPage(uint32_t cur) const noexcept
 {
     std::lock_guard lock(m_stateMutex);
-    if (m_pages.empty()) return 0;
+    if (m_pages.empty() || m_rows.empty()) return 0;
     cur = std::min(cur, static_cast<uint32_t>(m_pages.size() - 1));
     const uint32_t curRow = m_pages[cur].spreadRow;
-    for (uint32_t i = cur + 1; i < m_pages.size(); ++i)
-        if (m_pages[i].spreadRow > curRow) return i;
+    if (curRow + 1 < m_rows.size()) return m_rows[curRow + 1].firstPage;
     return cur;
 }
 
 uint32_t TileRenderer::PrevSpreadRowPage(uint32_t cur) const noexcept
 {
     std::lock_guard lock(m_stateMutex);
-    if (m_pages.empty()) return 0;
+    if (m_pages.empty() || m_rows.empty()) return 0;
     cur = std::min(cur, static_cast<uint32_t>(m_pages.size() - 1));
     const uint32_t curRow = m_pages[cur].spreadRow;
     if (curRow == 0) return 0;
-    for (uint32_t i = 0; i < m_pages.size(); ++i)
-        if (m_pages[i].spreadRow == curRow - 1) return i;
-    return 0;
+    return m_rows[curRow - 1].firstPage;
 }
 
 float TileRenderer::ContentWidthPt() const noexcept
 {
     std::lock_guard lk(m_stateMutex);
-    return (m_layoutMode != ReadingLayoutMode::Continuous) ? m_discreteContentWidthPt : m_contentWidthPt;
+    return !m_layout.continuousScroll ? m_discreteContentWidthPt : m_contentWidthPt;
 }
 
 float TileRenderer::ContentHeightPt() const noexcept
 {
     std::lock_guard lk(m_stateMutex);
-    return (m_layoutMode != ReadingLayoutMode::Continuous) ? m_discreteContentHeightPt : m_contentHeightPt;
+    return !m_layout.continuousScroll ? m_discreteContentHeightPt : m_contentHeightPt;
 }
 
 void TileRenderer::PageLocalOriginPtLocked(uint32_t pageIndex, float& outXPt, float& outYPt) const noexcept
 {
     const PageLayout& p = m_pages[pageIndex];
-    if (m_layoutMode == ReadingLayoutMode::Continuous) { outXPt = p.xPt; outYPt = p.yPt; return; }
-    float rw = 0, rh = 0, rtop = 0;
-    ActiveRowDimensionsPtLocked(m_discretePageIndex, rw, rh, rtop);
-    const float rowMinX = (m_contentWidthPt - rw) * 0.5f;
-    outXPt = kDiscreteMarginPt + (p.xPt - rowMinX);
-    outYPt = kDiscreteMarginPt + (p.yPt - rtop);
+    if (m_layout.continuousScroll) { outXPt = p.xPt; outYPt = p.yPt; return; }
+    const float margin = DiscreteMarginPtLocked();
+    outXPt = margin + (p.xPt - m_discreteRowMinXPt);
+    outYPt = margin + (p.yPt - m_discreteRowTopPt);
 }
 
-float TileRenderer::FitWidthZoom(float viewportWidthDip) const noexcept
+float TileRenderer::FitWidthZoom(float viewportWidthDip, uint32_t pageIndex) const noexcept
 {
     std::lock_guard lock(m_stateMutex);
     if (m_pages.empty() || viewportWidthDip <= 32.0f) return 1.333333f;
-    const float totalWPt = (m_layoutMode != ReadingLayoutMode::Continuous) ? m_discreteContentWidthPt : m_contentWidthPt;
-    return std::clamp(std::max(1.0f, viewportWidthDip - 2.0f) / std::max(1.0f, totalWPt), 0.25f, 8.0f);
+    float minX = 0, rw = 0, rh = 0, rtop = 0;
+    ActiveRowBoundsPtLocked(pageIndex, minX, rw, rh, rtop);
+    const float padDip = m_layout.fullScreen ? 0.0f : 16.0f;
+    return std::clamp(std::max(1.0f, viewportWidthDip - padDip) / std::max(1.0f, rw), 0.10f, 8.0f);
 }
 
-// Maximize page/spread height cleanly to fill the viewport with crisp symmetrical ~12 DIP padding.
+// Maximize active page/spread cleanly to fill the viewport (edge-to-edge in fullscreen, ~12 DIP margin windowed).
 float TileRenderer::FitPageZoom(float viewportWidthDip, float viewportHeightDip, uint32_t pageIndex) const noexcept
 {
     std::lock_guard lock(m_stateMutex);
     if (m_pages.empty() || viewportWidthDip <= 32.0f || viewportHeightDip <= 32.0f) return 1.333333f;
-    float rw = 0, rh = 0, rtop = 0;
-    ActiveRowDimensionsPtLocked(pageIndex, rw, rh, rtop);
-    const float zw = std::max(1.0f, viewportWidthDip - 24.0f) / std::max(1.0f, rw);
-    const float zh = std::max(1.0f, viewportHeightDip - 24.0f) / std::max(1.0f, rh);
-    return std::clamp(std::min(zw, zh), 0.25f, 8.0f);
+    float minX = 0, rw = 0, rh = 0, rtop = 0;
+    ActiveRowBoundsPtLocked(pageIndex, minX, rw, rh, rtop);
+    const float padDip = m_layout.fullScreen ? 0.0f : 24.0f;
+    const float zw = std::max(1.0f, viewportWidthDip - padDip) / std::max(1.0f, rw);
+    const float zh = std::max(1.0f, viewportHeightDip - padDip) / std::max(1.0f, rh);
+    return std::clamp(std::min(zw, zh), 0.10f, 8.0f);
 }
 
 uint32_t TileRenderer::CurrentPageIndex(const ViewportState& vp) const noexcept
 {
     std::lock_guard lock(m_stateMutex);
     if (m_pages.empty()) return 0;
-    if (m_layoutMode != ReadingLayoutMode::Continuous) return m_discretePageIndex;
-    const float centerYPt = (vp.scrollY + vp.viewportHeightDip * 0.5f) / std::max(0.05f, vp.zoom);
-    auto it = std::lower_bound(m_pages.begin(), m_pages.end(), centerYPt,
-        [](const PageLayout& p, float y) { return (p.yPt + p.heightPt) < y; });
-    if (it == m_pages.end()) return static_cast<uint32_t>(m_pages.size() - 1);
-    return it->pageIndex;
+    if (!m_layout.continuousScroll) return m_discretePageIndex;
+    const float z = std::max(0.05f, vp.zoom);
+    const float visTop = vp.scrollY / z;
+    const float visBot = (vp.scrollY + vp.viewportHeightDip) / z;
+    const float visMid = (visTop + visBot) * 0.5f;
+    uint32_t first = 0, last = 0;
+    FindVisiblePagesLocked(visTop, visBot, first, last);
+    uint32_t bestPage = first;
+    float bestOverlap = -1.0f;
+    float bestDist = 1e30f;
+    for (uint32_t p = first; p <= last && p < m_pages.size(); ++p)
+    {
+        const auto& pg = m_pages[p];
+        const float ov = std::max(0.0f, std::min(visBot, pg.yPt + pg.heightPt) - std::max(visTop, pg.yPt));
+        const float dist = std::abs((pg.yPt + pg.heightPt * 0.5f) - visMid);
+        if (ov > bestOverlap + 0.5f || (std::abs(ov - bestOverlap) <= 0.5f && dist < bestDist - 0.5f))
+        {
+            bestOverlap = ov;
+            bestDist = dist;
+            bestPage = p;
+        }
+    }
+    return bestPage;
 }
 
 float TileRenderer::PageTopYDip(uint32_t pageIndex, float zoom) const noexcept
 {
     std::lock_guard lock(m_stateMutex);
     if (m_pages.empty()) return 0.0f;
-    if (m_layoutMode != ReadingLayoutMode::Continuous) return 0.0f;
+    if (!m_layout.continuousScroll) return 0.0f;
     pageIndex = std::min(pageIndex, static_cast<uint32_t>(m_pages.size() - 1));
-    return std::max(0.0f, (m_pages[pageIndex].yPt - PageLayoutCalculator::kPageGapPt * 0.5f) * zoom);
+    const float pad = m_layout.fullScreen ? 0.0f : (PageLayoutCalculator::kPageGapPt * 0.5f);
+    return std::max(0.0f, (m_pages[pageIndex].yPt - pad) * zoom);
 }
 
 float TileRenderer::PageCenterYDip(uint32_t pageIndex, float zoom, float viewportHeightDip) const noexcept
 {
     std::lock_guard lock(m_stateMutex);
     if (m_pages.empty()) return 0.0f;
-    if (m_layoutMode != ReadingLayoutMode::Continuous)
+    if (!m_layout.continuousScroll)
         return (m_discreteContentHeightPt * zoom - viewportHeightDip) * 0.5f;
     pageIndex = std::min(pageIndex, static_cast<uint32_t>(m_pages.size() - 1));
     const auto& p = m_pages[pageIndex];
@@ -265,23 +359,57 @@ bool TileRenderer::PageRectDip(uint32_t pageIndex, const ViewportState& vp,
     return true;
 }
 
+std::vector<VisiblePageCrop> TileRenderer::VisibleViewportRegions(const ViewportState& vp, float leftInsetDip) const
+{
+    std::lock_guard lock(m_stateMutex);
+    std::vector<VisiblePageCrop> out;
+    if (m_pages.empty() || vp.viewportWidthDip <= 1.0f || vp.viewportHeightDip <= 1.0f) return out;
+    const float z = std::max(0.05f, vp.zoom);
+    uint32_t first = 0, last = 0;
+    FindVisiblePagesLocked(vp.scrollY / z, (vp.scrollY + vp.viewportHeightDip) / z, first, last);
+    const float viewL = std::max(0.0f, leftInsetDip);
+    const float viewT = 0.0f;
+    const float viewR = vp.viewportWidthDip;
+    const float viewB = vp.viewportHeightDip;
+    for (uint32_t p = first; p <= last && p < m_pages.size(); ++p)
+    {
+        float ox = 0, oy = 0;
+        PageLocalOriginPtLocked(p, ox, oy);
+        const auto& pg = m_pages[p];
+        const float pL = ox * z - vp.scrollX, pT = oy * z - vp.scrollY;
+        const float pR = pL + pg.widthPt * z, pB = pT + pg.heightPt * z;
+        const float iL = std::max(viewL, pL), iT = std::max(viewT, pT);
+        const float iR = std::min(viewR, pR), iB = std::min(viewB, pB);
+        if (iR - iL <= 4.0f || iB - iT <= 4.0f) continue;
+        PdfRect crop{
+            std::clamp((iL - pL) / z, 0.0f, pg.widthPt),
+            std::clamp((iT - pT) / z, 0.0f, pg.heightPt),
+            std::clamp((iR - pL) / z, 0.0f, pg.widthPt),
+            std::clamp((iB - pT) / z, 0.0f, pg.heightPt)
+        };
+        if (crop.Width() > 4.0f && crop.Height() > 4.0f) out.push_back({ p, crop });
+    }
+    return out;
+}
+
 void TileRenderer::FindVisiblePagesLocked(float visTopPt, float visBotPt, uint32_t& outFirst, uint32_t& outLast) const noexcept
 {
-    if (m_pages.empty()) { outFirst = outLast = 0; return; }
-    if (m_layoutMode != ReadingLayoutMode::Continuous)
+    if (m_pages.empty() || m_rows.empty()) { outFirst = outLast = 0; return; }
+    if (!m_layout.continuousScroll)
     {
-        const uint32_t row = m_pages[m_discretePageIndex].spreadRow;
-        outFirst = m_discretePageIndex; outLast = m_discretePageIndex;
-        while (outFirst > 0 && m_pages[outFirst - 1].spreadRow == row) --outFirst;
-        while (outLast + 1 < m_pages.size() && m_pages[outLast + 1].spreadRow == row) ++outLast;
+        const uint32_t rowIdx = std::min(m_pages[m_discretePageIndex].spreadRow, static_cast<uint32_t>(m_rows.size() - 1));
+        outFirst = m_rows[rowIdx].firstPage;
+        outLast = m_rows[rowIdx].lastPage;
         return;
     }
-    auto it = std::lower_bound(m_pages.begin(), m_pages.end(), visTopPt,
-        [](const PageLayout& p, float y) { return (p.yPt + p.heightPt) < y; });
-    outFirst = (it == m_pages.end()) ? static_cast<uint32_t>(m_pages.size() - 1) : static_cast<uint32_t>(it - m_pages.begin());
-    while (outFirst > 0 && m_pages[outFirst - 1].yPt + m_pages[outFirst - 1].heightPt >= visTopPt) --outFirst;
-    outLast = outFirst;
-    while (outLast + 1 < m_pages.size() && m_pages[outLast + 1].yPt <= visBotPt) ++outLast;
+    // m_rows is strictly monotonic in topY & bottomY regardless of mixed page heights inside a spread/grid row!
+    auto it = std::lower_bound(m_rows.begin(), m_rows.end(), visTopPt,
+        [](const RowSpan& r, float y) { return r.bottomY < y; });
+    size_t r0 = (it == m_rows.end()) ? (m_rows.size() - 1) : static_cast<size_t>(it - m_rows.begin());
+    size_t r1 = r0;
+    while (r1 + 1 < m_rows.size() && m_rows[r1 + 1].topY <= visBotPt) ++r1;
+    outFirst = m_rows[r0].firstPage;
+    outLast = m_rows[r1].lastPage;
 }
 
 bool TileRenderer::HitTestPage(float cx, float cy, const ViewportState& vp, uint32_t& outPage, float& outX, float& outY) const noexcept
@@ -349,6 +477,7 @@ void TileRenderer::SetDarkPaperEnabled(bool e) noexcept { std::lock_guard lk(m_s
 bool TileRenderer::DarkPaperEnabled() const noexcept { std::lock_guard lk(m_stateMutex); return m_darkPaperEnabled; }
 void TileRenderer::SetPreviewShape(bool a, const ShapeAnnot& s) { std::lock_guard lk(m_stateMutex); m_hasPreviewShape = a; m_previewShape = s; }
 void TileRenderer::SetSelectedShapeOverlay(bool a, const ShapeAnnot& s) { std::lock_guard lk(m_stateMutex); m_hasSelectedShape = a; m_selectedShape = s; }
+void TileRenderer::SetSelectedStrokeOverlay(bool a, const InkStroke& s) { std::lock_guard lk(m_stateMutex); m_hasSelectedStroke = a; m_selectedStroke = s; m_selectedStrokeInk = nullptr; }
 void TileRenderer::SetReadAloudHighlight(uint32_t p, const std::vector<TextQuad>& q) { std::lock_guard lk(m_stateMutex); m_hasReadAloudHighlight = !q.empty(); m_readAloudPage = p; m_readAloudQuads = q; }
 void TileRenderer::ClearReadAloudHighlight() { std::lock_guard lk(m_stateMutex); m_hasReadAloudHighlight = false; m_readAloudQuads.clear(); }
 void TileRenderer::SetEraserCursor(bool a, float x, float y, float r) noexcept { std::lock_guard lk(m_stateMutex); m_eraserCursorActive = a; m_eraserCursorXDip = x; m_eraserCursorYDip = y; m_eraserCursorRadiusDip = r; }
@@ -523,7 +652,7 @@ void TileRenderer::OnTileReady(GraphicsDevice& gfx, TileResult&& res)
 
 void TileRenderer::EvictLowResLocked()
 {
-    while (m_lowResGpuBytes > kMaxLowResGpuBytes && m_lowResLru.size() > 2)
+    while (m_lowResGpuBytes > m_maxLowResGpuBytes && m_lowResLru.size() > 2)
     {
         m_lowResGpuBytes = (m_lowResGpuBytes >= m_lowResLru.back().bytes) ? (m_lowResGpuBytes - m_lowResLru.back().bytes) : 0;
         m_lowResMap.erase(m_lowResLru.back().pageIndex);
@@ -533,7 +662,7 @@ void TileRenderer::EvictLowResLocked()
 
 void TileRenderer::EvictTilesLocked()
 {
-    while (m_tileGpuBytes > kMaxTileGpuBytes && m_tileLru.size() > 4)
+    while (m_tileGpuBytes > m_maxTileGpuBytes && m_tileLru.size() > 4)
     {
         m_tileGpuBytes = (m_tileGpuBytes >= m_tileLru.back().bytes) ? (m_tileGpuBytes - m_tileLru.back().bytes) : 0;
         m_tileMap.erase(m_tileLru.back().key);
@@ -751,10 +880,7 @@ void TileRenderer::PruneDryInkCacheLocked()
     const uint64_t rev = m_annotationStore->Revision();
     if (rev == m_lastStoreRevision) return;
     m_lastStoreRevision = rev;
-    if (m_dryInkCache.empty()) return;
-    std::unordered_set<uint64_t> live;
-    for (const auto& s : m_annotationStore->GetAllStrokesSnapshot()) live.insert(s.id);
-    std::erase_if(m_dryInkCache, [&live](const auto& kv) { return !live.contains(kv.first); });
+    m_dryInkCache.clear();
 }
 
 ID2D1Ink* TileRenderer::GetOrCreateDryInkLocked(ID2D1DeviceContext3* ctx, const InkStroke& s)
@@ -861,8 +987,20 @@ void TileRenderer::DrawStrokeListLocked(ID2D1DeviceContext3* ctx, const VisibleP
     for (const auto& s : info.dryStrokes)
     {
         if (s.kind != kind) continue;
+        if (m_hasSelectedStroke && s.id == m_selectedStroke.id) continue;
         if (ID2D1Ink* ink = GetOrCreateDryInkLocked(ctx, s))
         { m_solidBrush->SetColor(ToD2D(s.color)); ctx->DrawInk(ink, m_solidBrush.get(), m_inkStyle.get()); }
+    }
+    if (m_hasSelectedStroke && m_selectedStroke.pageIndex == info.pageIndex && m_selectedStroke.kind == kind && !m_selectedStroke.points.empty())
+    {
+        if (!m_selectedStrokeInk)
+        {
+            std::vector<InkPoint> built; built.reserve(m_selectedStroke.points.size());
+            for (const auto& pt : m_selectedStroke.points)
+                AppendPointToInkLocked(ctx, m_selectedStrokeInk, built, m_selectedStroke, pt);
+        }
+        if (m_selectedStrokeInk)
+        { m_solidBrush->SetColor(ToD2D(m_selectedStroke.color)); ctx->DrawInk(m_selectedStrokeInk.get(), m_solidBrush.get(), m_inkStyle.get()); }
     }
     if (m_wetActive && m_wetInk && m_wetStroke.pageIndex == info.pageIndex && m_wetStroke.kind == kind)
     { m_solidBrush->SetColor(ToD2D(m_wetStroke.color)); ctx->DrawInk(m_wetInk.get(), m_solidBrush.get(), m_inkStyle.get()); }
@@ -909,6 +1047,25 @@ void TileRenderer::DrawPageOverlaysLocked(ID2D1DeviceContext3* ctx, const Visibl
     // 3. Pen ink
     DrawStrokeListLocked(ctx, info, InkStrokeKind::Pen);
 
+    const float invZ = 1.0f / std::max(0.25f, zoom);
+    const float hr = 4.5f * invZ;
+    auto drawHandle = [&](float hx, float hy) {
+        const auto e = D2D1::Ellipse(D2D1::Point2F(hx, hy), hr, hr);
+        m_solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f)); ctx->FillEllipse(e, m_solidBrush.get());
+        m_solidBrush->SetColor(D2D1::ColorF(0.0f, 0.47f, 0.84f, 0.95f)); ctx->DrawEllipse(e, m_solidBrush.get(), 1.4f * invZ);
+    };
+
+    // Selected ink stroke selection frame & 4 corner resize handles
+    if (m_hasSelectedStroke && m_selectedStroke.pageIndex == info.pageIndex && !m_selectedStroke.points.empty())
+    {
+        const PdfRect sb = m_selectedStroke.bounds;
+        const float pad = std::max(3.0f, m_selectedStroke.baseWidthPt * 0.6f) + 2.0f * invZ;
+        const float x0 = sb.x0 - pad, y0 = sb.y0 - pad, x1 = sb.x1 + pad, y1 = sb.y1 + pad;
+        m_solidBrush->SetColor(D2D1::ColorF(0.0f, 0.47f, 0.84f, 0.78f));
+        ctx->DrawRectangle(D2D1::RectF(x0, y0, x1, y1), m_solidBrush.get(), 1.1f * invZ);
+        drawHandle(x0, y0); drawHandle(x1, y0); drawHandle(x1, y1); drawHandle(x0, y1);
+    }
+
     // 4. Vector shapes (+ live preview / auto-shape / selected shape fill + resize handles)
     auto drawShape = [&](const ShapeAnnot& sh) {
         const float sw = std::max(0.5f, sh.strokeWidthPt);
@@ -941,12 +1098,14 @@ void TileRenderer::DrawPageOverlaysLocked(ID2D1DeviceContext3* ctx, const Visibl
             winrt::com_ptr<ID2D1PathGeometry> geo;
             if (fac && SUCCEEDED(fac->CreatePathGeometry(geo.put())))
             {
+                float vx[3], vy[3];
+                sh.TriangleVertices(vx, vy);
                 winrt::com_ptr<ID2D1GeometrySink> sink;
                 if (SUCCEEDED(geo->Open(sink.put())))
                 {
-                    sink->BeginFigure(D2D1::Point2F((b.x0 + b.x1) * 0.5f, b.y0), doFill ? D2D1_FIGURE_BEGIN_FILLED : D2D1_FIGURE_BEGIN_HOLLOW);
-                    sink->AddLine(D2D1::Point2F(b.x1, b.y1));
-                    sink->AddLine(D2D1::Point2F(b.x0, b.y1));
+                    sink->BeginFigure(D2D1::Point2F(vx[0], vy[0]), doFill ? D2D1_FIGURE_BEGIN_FILLED : D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink->AddLine(D2D1::Point2F(vx[1], vy[1]));
+                    sink->AddLine(D2D1::Point2F(vx[2], vy[2]));
                     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
                     sink->Close();
                 }
@@ -980,18 +1139,19 @@ void TileRenderer::DrawPageOverlaysLocked(ID2D1DeviceContext3* ctx, const Visibl
     if (m_hasSelectedShape && m_selectedShape.pageIndex == info.pageIndex)
     {
         drawShape(m_selectedShape);
-        // Selection bounding frame + crisp resize handles
-        const float invZ = 1.0f / std::max(0.25f, zoom);
-        const float hr = 4.5f * invZ;
-        auto drawHandle = [&](float hx, float hy) {
-            const auto e = D2D1::Ellipse(D2D1::Point2F(hx, hy), hr, hr);
-            m_solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f)); ctx->FillEllipse(e, m_solidBrush.get());
-            m_solidBrush->SetColor(D2D1::ColorF(0.0f, 0.47f, 0.84f, 0.95f)); ctx->DrawEllipse(e, m_solidBrush.get(), 1.4f * invZ);
-        };
         if (m_selectedShape.kind == ShapeKind::Line || m_selectedShape.kind == ShapeKind::Arrow)
         {
             drawHandle(m_selectedShape.x0, m_selectedShape.y0);
             drawHandle(m_selectedShape.x1, m_selectedShape.y1);
+        }
+        else if (m_selectedShape.kind == ShapeKind::Triangle && m_selectedShape.hasCustomTriangle)
+        {
+            const PdfRect sb = m_selectedShape.Bounds();
+            m_solidBrush->SetColor(D2D1::ColorF(0.0f, 0.47f, 0.84f, 0.45f));
+            ctx->DrawRectangle(D2D1::RectF(sb.x0 - 2.0f * invZ, sb.y0 - 2.0f * invZ, sb.x1 + 2.0f * invZ, sb.y1 + 2.0f * invZ), m_solidBrush.get(), 1.0f * invZ);
+            float vx[3], vy[3];
+            m_selectedShape.TriangleVertices(vx, vy);
+            drawHandle(vx[0], vy[0]); drawHandle(vx[1], vy[1]); drawHandle(vx[2], vy[2]);
         }
         else
         {
@@ -1083,6 +1243,7 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
                     for (const auto& s : info.dryStrokes) if (s.kind == InkStrokeKind::Highlighter) { anyHl = true; break; }
                 }
                 if ((m_hasPreviewHighlight && m_previewHighlightPage == p && !m_previewHighlightQuads.empty()) ||
+                    (m_hasSelectedStroke && m_selectedStroke.pageIndex == p && m_selectedStroke.kind == InkStrokeKind::Highlighter) ||
                     (m_wetActive && m_wetStroke.pageIndex == p && m_wetStroke.kind == InkStrokeKind::Highlighter))
                     anyHl = true;
                 visible.push_back(std::move(info));
@@ -1090,6 +1251,7 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
         }
 
         ID2D1DeviceContext3* ctx = gfx.D2DContext();
+        const bool drawShadow = !m_layout.fullScreen;
         const bool useDark = m_darkPaperEnabled && !visible.empty() && EnsureDarkPaperEffectLocked(gfx);
         const bool useMul = anyHl && EnsureHighlighterScratchLocked(gfx);
         if (!useDark && !useMul && m_hlPageScratch) ReleaseScratchLocked();
@@ -1099,7 +1261,7 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
         {
             ctx->SetTarget(m_hlPageScratch.get());
             ctx->BeginDraw(); ctx->SetTransform(D2D1::Matrix3x2F::Identity()); ctx->Clear(D2D1::ColorF(0, 0, 0, 0));
-            for (const auto& info : visible) DrawPageBaseLocked(ctx, info, zoom, dpiScale, !useDark);
+            for (const auto& info : visible) DrawPageBaseLocked(ctx, info, zoom, dpiScale, drawShadow && !useDark);
             ctx->EndDraw();
 
             if (useMul)
@@ -1121,7 +1283,7 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
         ctx->Clear(D2D1::ColorF(0, 0, 0, 0));
         ctx->SetTransform(D2D1::Matrix3x2F::Identity());
 
-        if (useDark)
+        if (useDark && drawShadow)
         {
             m_solidBrush->SetColor(D2D1::ColorF(0, 0, 0, 0.22f));
             for (const auto& info : visible)
@@ -1130,13 +1292,16 @@ void TileRenderer::Render(GraphicsDevice& gfx, const ViewportState& vp)
         if (useDark && useMul) { m_darkPaperEffect->SetInput(0, m_hlPageScratch.get()); m_multiplyBlendEffect->SetInputEffect(0, m_darkPaperEffect.get()); m_multiplyBlendEffect->SetInput(1, m_hlInkScratch.get()); ctx->DrawImage(m_multiplyBlendEffect.get()); }
         else if (useDark)      { m_darkPaperEffect->SetInput(0, m_hlPageScratch.get()); ctx->DrawImage(m_darkPaperEffect.get()); }
         else if (useMul)       { m_multiplyBlendEffect->SetInput(0, m_hlPageScratch.get()); m_multiplyBlendEffect->SetInput(1, m_hlInkScratch.get()); ctx->DrawImage(m_multiplyBlendEffect.get()); }
-        else                   { for (const auto& info : visible) DrawPageBaseLocked(ctx, info, zoom, dpiScale, true); }
+        else                   { for (const auto& info : visible) DrawPageBaseLocked(ctx, info, zoom, dpiScale, drawShadow); }
 
         for (const auto& info : visible)
         {
             DrawPageOverlaysLocked(ctx, info, zoom);
-            m_solidBrush->SetColor(D2D1::ColorF(0, 0, 0, 0.10f));
-            ctx->DrawRectangle(info.pageRect, m_solidBrush.get(), 1.0f / dpiScale);
+            if (!m_layout.fullScreen)
+            {
+                m_solidBrush->SetColor(D2D1::ColorF(0, 0, 0, 0.10f));
+                ctx->DrawRectangle(info.pageRect, m_solidBrush.get(), 1.0f / dpiScale);
+            }
         }
 
         if (m_eraserCursorActive && m_solidBrush)

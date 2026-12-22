@@ -69,36 +69,40 @@ The collapsible Left Panel opens and closes with native Windows 11 slide transit
 
 ## 4. Document Canvas & Viewing Modes
 
-- **PDF Page Surface:** Standard A4 ratio (at `100%` zoom) with editorial padding.
+- **PDF Page Surface:** Crisp page surfaces with editorial padding in windowed mode and zero outer padding in Full Screen mode.
 - **Reading Layout / View Dropdown Options:**
-  - *Continuous scroll:* Single vertical column of pages.
-  - *Single page fit:* Displays only the current page centered in the viewport.
-  - *Two page spread:* Symmetrical 2-column grid.
-  - *Fit to width / Fit to page:* Dynamically computes exact scale from viewport dimensions.
-  - *Full screen presentation:* Hides all chrome and makes the app full-screen.
+  - *Continuous scroll (independent toggle, on by default):* Switches smoothly between infinite scroll and discrete page/row turns across any page mode.
+  - *Single page (default):* One page per row.
+  - *Two pages:* Orientation-aware pairing — two portrait pages or one portrait + one landscape page sit side-by-side; two landscape pages stack vertically.
+  - *Multi-page…:* Opens a compact dialog (`2–16` pages) packing pages cleanly into an aspect-aware grid.
+  - *Split screen:* Supports both side-by-side (vertical) and stacked (horizontal) layouts with active-pane focus routing and continuous/discrete scroll sync.
+  - *Fit to width / Fit to page:* Fits the active row/page accurately even across mixed-size PDFs.
+  - *Full screen presentation:* Hides all chrome, removes outer padding, and centers the page edge-to-edge.
 - **Zoom & Navigation Gestures:**
-  - Supports `Ctrl + Scroll Wheel`, trackpad pinch-to-zoom, two-finger touch pinch-to-zoom, and middle-mouse drag panning.
+  - Supports `Ctrl + Scroll Wheel`, trackpad pinch-to-zoom, two-finger touch pinch-to-zoom, edge-aware arrow keys, and middle-mouse drag panning.
   - Zoom Dropdown presets: `50%`, `75%`, `100%`, `125%`, `150%`, `200%`, `300%`, (horizontal divider), `Fit to width`, `Fit to page`, `Actual size`.
 
 ---
 
 ## 5. Markup & Annotation Tools
 
+- **Toolbar Interaction:** Clicking a tool selects it; clicking an already-selected tool's icon opens its options flyout directly. Touching a document for the first time with a stylus automatically enters Markup Mode.
+- **Select / Pan Tool:** Selects, moves, resizes, recolors, and deletes Shapes, Text Boxes, Sticky Notes, and individual Ink strokes.
 - **Pen Tool & Flyout:**
   - Icon: Tapered vertical nib whose interior dynamically fills with the selected pen color.
   - Flyout:
-    - **Colors:** Circular swatches covering grayscale, reds/oranges/yellows, greens/blues/purples, earth tones, and pastels etc. Active swatch has a crisp concentric ring.
+    - **Colors:** Circular swatches covering grayscale, reds/oranges/yellows, greens/blues/purples, earth tones, and pastels. Active swatch has a crisp concentric ring.
     - **Size:** Real-time wave preview updating color and stroke width live as the slider moves.
-    - **Pressure sensitivity:** Native Windows 11 `ToggleSwitch`.
+    - **Pressure sensitivity & Auto-shape:** Native Windows 11 `ToggleSwitch` controls (Auto-shape supports arbitrary 3-vertex triangles and gentle 45° magnetic line/arrow angle snapping).
 - **Highlighter Tool & Flyout:**
   - Icon: Slanted broad chisel marker filled with active color.
-  - Flyout: Circular color swatches, live wave preview, and size slider.
-- **Eraser Tool:** Eraser icon with ground line; removes individual ink strokes or shapes on pointer click/drag.
+  - Flyout: Circular color swatches, live wave preview, size slider, and Snap-to-text toggle (works with both mouse and stylus).
+- **Eraser Tool:** Eraser icon with ground line; removes individual ink strokes, smart-text highlights, or shapes on pointer click/drag.
   - Icon: Eraser icon that changes to its current mode.
-  - Flyout: Two options: Whole stroke eraser and precision segment eraser.
+  - Flyout: Whole-stroke eraser, precision segment eraser, Clear page ink, Clear document ink.
 - **Shapes Tool & Flyout:**
   - Icon: Overlapping circle and rounded square.
-  - Supports Rectangle, Rounded Rectangle, Ellipse, Line, and Arrow with stroke color dots and width slider.
+  - Supports Rectangle, Rounded Rectangle, Ellipse, Triangle, Line, and Arrow with stroke/fill colors and width slider.
 - **Freeform Transparent Text Box Tool:**
   - Click (default width) or click-and-drag (custom initial width) anywhere on a page to place a transparent, borderless-at-rest, auto-growing text box with `Segoe UI` 1:1 wrap-width parity.
   - Selecting or focusing reveals a dashed accent outline, a right-edge width resize grip (`SizeWestEast` cursor), and a floating mini format strip (Move handle, 6 concentric color swatches including White, `A-` / `A+` size, Bold, Italic, Delete, Done).

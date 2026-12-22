@@ -28,6 +28,12 @@ struct ViewportState
     bool isInteracting = false, isFastScrolling = false;
 };
 
+struct VisiblePageCrop
+{
+    uint32_t pageIndex = 0;
+    PdfRect visiblePt{}; // Visible region of this page in 72-DPI page points
+};
+
 class TileRenderer
 {
 public:
@@ -41,14 +47,17 @@ public:
     explicit TileRenderer(DocumentWorker* worker = nullptr);
     ~TileRenderer() = default;
 
+    void SetCacheBudgets(size_t lowResBytes, size_t tileBytes) noexcept;
+
     void SetActiveSession(DocumentWorker* worker, AnnotationStore* store, uint64_t docId,
-                          const DocumentMetadata& metadata, ReadingLayoutMode layoutMode, bool twoPageCoverOffset);
+                          const DocumentMetadata& metadata, const LayoutOptions& layout);
     void ClearDocument();
 
-    void SetLayoutMode(ReadingLayoutMode mode, bool twoPageCoverOffset);
-    ReadingLayoutMode LayoutMode() const noexcept;
-    bool TwoPageCoverOffset() const noexcept;
-    bool IsDiscreteMode() const noexcept { return LayoutMode() != ReadingLayoutMode::Continuous; }
+    void SetLayoutOptions(const LayoutOptions& layout);
+    LayoutOptions Layout() const noexcept;
+    bool IsDiscreteMode() const noexcept { return !Layout().continuousScroll; }
+    void SetFullScreen(bool fullScreen);
+    bool SetViewportAspect(float aspect);
 
     void SetDiscreteActivePage(uint32_t pageIndex);
     uint32_t NextSpreadRowPage(uint32_t currentPage) const noexcept;
@@ -58,8 +67,8 @@ public:
     uint32_t PageCount() const noexcept;
     float ContentWidthPt() const noexcept;
     float ContentHeightPt() const noexcept;
-    float FitWidthZoom(float viewportWidthDip) const noexcept;
-    float FitPageZoom(float viewportWidthDip, float viewportHeightDip, uint32_t pageIndex) const noexcept;
+    float FitWidthZoom(float viewportWidthDip, uint32_t pageIndex = 0) const noexcept;
+    float FitPageZoom(float viewportWidthDip, float viewportHeightDip, uint32_t pageIndex = 0) const noexcept;
 
     uint32_t CurrentPageIndex(const ViewportState& vp) const noexcept;
     float PageTopYDip(uint32_t pageIndex, float zoom) const noexcept;
@@ -67,6 +76,7 @@ public:
     float MatchFocusYDip(uint32_t pageIndex, float matchMidYPt, float zoom, float viewportHeightDip) const noexcept;
     bool PageRectDip(uint32_t pageIndex, const ViewportState& vp,
                      float& outLeftDip, float& outTopDip, float& outWidthDip, float& outHeightDip) const noexcept;
+    std::vector<VisiblePageCrop> VisibleViewportRegions(const ViewportState& vp, float leftInsetDip = 0.0f) const;
 
     bool HitTestPage(float canvasXDip, float canvasYDip, const ViewportState& vp,
                      uint32_t& outPageIndex, float& outPageXPt, float& outPageYPt) const noexcept;
@@ -92,6 +102,7 @@ public:
     bool DarkPaperEnabled() const noexcept;
     void SetPreviewShape(bool active, const ShapeAnnot& shape);
     void SetSelectedShapeOverlay(bool active, const ShapeAnnot& shape);
+    void SetSelectedStrokeOverlay(bool active, const InkStroke& stroke);
     void SetReadAloudHighlight(uint32_t pageIndex, const std::vector<TextQuad>& quads);
     void ClearReadAloudHighlight();
 
@@ -126,12 +137,13 @@ private:
         std::vector<ShapeAnnot> shapes;
     };
 
+    float DiscreteMarginPtLocked() const noexcept;
     void RecomputeLayoutLocked();
     void ClearGpuResourcesLocked();
     void ClearTransientOverlaysLocked();
     void FindVisiblePagesLocked(float visTopPt, float visBottomPt, uint32_t& outFirst, uint32_t& outLast) const noexcept;
     void PageLocalOriginPtLocked(uint32_t pageIndex, float& outXPt, float& outYPt) const noexcept;
-    void ActiveRowDimensionsPtLocked(uint32_t pageIndex, float& outW, float& outH, float& outRowTopY) const noexcept;
+    void ActiveRowBoundsPtLocked(uint32_t pageIndex, float& outMinX, float& outW, float& outH, float& outRowTopY) const noexcept;
     void EvictLowResLocked();
     void EvictTilesLocked();
     size_t PruneDistantPagesLocked(uint32_t firstVis, uint32_t lastVis);
@@ -156,14 +168,20 @@ private:
     AnnotationStore* m_annotationStore = nullptr;
     mutable std::mutex m_stateMutex;
 
+    size_t m_maxLowResGpuBytes = kMaxLowResGpuBytes;
+    size_t m_maxTileGpuBytes = kMaxTileGpuBytes;
+
+    struct RowSpan { uint32_t firstPage = 0, lastPage = 0; float topY = 0.0f, bottomY = 0.0f, minX = 0.0f, maxX = 0.0f; };
+
     uint64_t m_docId = 0, m_generation = 0, m_deviceGeneration = 0;
     std::vector<PageSize> m_pageSizes;
     std::vector<PageLayout> m_pages;
-    ReadingLayoutMode m_layoutMode = ReadingLayoutMode::Continuous;
-    bool m_twoPageCoverOffset = true;
+    std::vector<RowSpan> m_rows;
+    LayoutOptions m_layout{};
     uint32_t m_discretePageIndex = 0;
     float m_contentWidthPt = 0.0f, m_contentHeightPt = 0.0f;
-    float m_discreteContentWidthPt = 0.0f, m_discreteContentHeightPt = 0.0f, m_discreteRowTopPt = 0.0f;
+    float m_discreteContentWidthPt = 0.0f, m_discreteContentHeightPt = 0.0f;
+    float m_discreteRowMinXPt = 0.0f, m_discreteRowTopPt = 0.0f;
 
     float m_lastRasterPixelScale = 0.0f;
     uint32_t m_activeScaleBucket = 0;
@@ -199,6 +217,9 @@ private:
     ShapeAnnot m_previewShape{};
     bool m_hasSelectedShape = false;
     ShapeAnnot m_selectedShape{};
+    bool m_hasSelectedStroke = false;
+    InkStroke m_selectedStroke{};
+    winrt::com_ptr<ID2D1Ink> m_selectedStrokeInk;
     bool m_hasReadAloudHighlight = false;
     uint32_t m_readAloudPage = 0;
     std::vector<TextQuad> m_readAloudQuads;

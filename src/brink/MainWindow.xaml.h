@@ -91,9 +91,10 @@ struct MainWindow : MainWindowT<MainWindow>
     void OnToolbarRightTapped(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::RightTappedRoutedEventArgs const&);
 
     void OnSidebarToggleChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
-    void OnLayoutContinuousClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnLayoutContinuousToggled(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnLayoutSinglePageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnLayoutTwoPageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnLayoutMultiPageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnCoverOffsetToggled(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnFitWidthClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnFitPageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -101,6 +102,7 @@ struct MainWindow : MainWindowT<MainWindow>
     void OnOrganizePagesClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnOcrPageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnToggleSplitViewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+    void OnToggleSplitOrientationClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
     void OnRootSizeChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const&);
     void OnToolbarLayoutChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const&);
     void OnSplitterPointerEntered(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const&);
@@ -140,6 +142,13 @@ private:
     void HandleDiscretePageStep(int delta);
     void ShutdownAllResources();
 
+    // Active pane routing (Primary vs Split Screen)
+    bool IsSplitFocused() const noexcept;
+    void SetSplitFocused(bool focused);
+    ::brink::TileRenderer* ActiveRenderer() const noexcept;
+    ::brink::ViewportController* ActiveViewport() const noexcept;
+    void RequestActivePaneRender();
+
     // Tabs & Sessions (UI/MainWindow_Tabs.cpp)
     std::shared_ptr<::brink::DocumentSession> CreateSession(bool select);
     void EnsureSessionWorker(const std::shared_ptr<::brink::DocumentSession>& s);
@@ -169,7 +178,8 @@ private:
     void UpdateResponsiveToolbar(double widthDip);
     void UpdateCenterToolbarAlignment();
     void ApplyDarkPaperState();
-    void SetLayoutMode(::brink::ReadingLayoutMode mode);
+    void ApplyLayoutOptions(const ::brink::LayoutOptions& next);
+    winrt::Windows::Foundation::IAsyncAction ShowMultiPageDialogAsync();
     void ToggleFullScreen();
     void JumpToPage(uint32_t pageIndex, bool centerInView = false, bool animate = true);
     void RefreshToolbarUi();
@@ -177,6 +187,8 @@ private:
     void ShowCanvasContextMenu(winrt::Windows::Foundation::Point pt, bool hasSelection, std::string linkUri = {});
     void TriggerSaveActiveSession(bool saveAsCopy);
     void TriggerPrintActiveFile();
+    void TriggerPrintLegacyGdi(std::wstring const& title, ::brink::DocumentWorker* worker, uint64_t docId, uint32_t pageCount);
+    void CleanupPrintResources();
     void TriggerShareActiveFile();
     winrt::Windows::Foundation::IAsyncAction ShowSignatureSaveDialogAsync(uint64_t sid, std::wstring defaultName);
     winrt::Windows::Foundation::IAsyncAction ShowSaveAsPickerAsync(uint64_t sid, std::wstring defaultName, bool saveAsCopy);
@@ -190,6 +202,11 @@ private:
     void ClearTextSelection();
     void CommitSmartHighlightFromSelection();
     void SetCanvasCursor(bool handCursor);
+    void HandleForwardedPenEvent(const ::brink::ForwardedPenEvent& ev);
+    void HandleCanvasPointerDown(float xDip, float yDip, winrt::Microsoft::UI::Xaml::Input::Pointer const& capturePtr, bool& handled);
+    void HandleCanvasPointerMove(float xDip, float yDip, bool& handled);
+    void HandleCanvasPointerUp(float xDip, float yDip, winrt::Microsoft::UI::Xaml::Input::Pointer const& releasePtr, bool& handled);
+    void HandleCanvasPointerCancel();
 
     // Deferred Sidebar (UI/MainWindow_Sidebar.cpp)
     void EnsureSidebarLoaded();
@@ -205,6 +222,7 @@ private:
     void TriggerSearchFromInput();
 
     // Deferred Organize Pages (UI/MainWindow_Organizer.cpp)
+    void SyncOrganizerCard(winrt::Microsoft::UI::Xaml::Controls::StackPanel const& sp, uint32_t pageIndex, uint32_t totalPages);
     void OpenPageOrganizer();
     void ClosePageOrganizer();
     void RefreshPageOrganizerGrid();
@@ -216,7 +234,7 @@ private:
     winrt::Windows::Foundation::IAsyncAction PickMergePdfAsync();
     winrt::Windows::Foundation::IAsyncAction PickExtractPdfAsync(std::vector<uint32_t> pages);
 
-    // Deferred Inline Overlays: FreeText, StickyNote, AcroForms (UI/MainWindow_Overlays.cpp)
+    // Deferred Inline Overlays: FreeText, StickyNote, AcroForms, Shape & Stroke Edit (UI/MainWindow_Overlays.cpp)
     void OpenFreeTextEditor(uint32_t pageIndex, float xPt, float yPt, uint64_t existingId, float initialWidthPt = 200.0f);
     void CommitFreeTextEditor(bool saveChanges);
     void OpenStickyNotePopup(uint32_t pageIndex, float xPt, float yPt, uint64_t existingId);
@@ -230,6 +248,9 @@ private:
     void SelectShapeForEdit(uint64_t shapeId);
     void ClearShapeSelection();
     void ShowSelectedShapeToolbar();
+    void SelectStrokeForEdit(uint64_t strokeId);
+    void ClearStrokeSelection();
+    void ShowSelectedStrokeToolbar();
 
     // Windows.Media.Ocr Snipping-Tool-style Text Actions overlay (UI/MainWindow_Overlays.cpp)
     winrt::Windows::Foundation::IAsyncAction RunOcrOnCurrentPageAsync();
@@ -239,6 +260,9 @@ private:
     void OpenSplitView(std::wstring const& filePath = {}, uint32_t initialPage = 0);
     void CloseSplitView();
     void LoadSplitDocument(std::wstring const& filePath, uint32_t initialPage = 0);
+    void ApplySplitOrientationLayout();
+    void SyncSplitPaneFrom(bool fromPrimary);
+    void HandleSplitDiscretePageStep(int delta);
     void UpdateSplitCanvasSize();
     void RequestSplitRender();
     void RenderSplitFrame();
@@ -302,30 +326,49 @@ private:
     // Selected shape move/resize/reconfigure state
     uint64_t m_selectedShapeId = 0;
     ::brink::ShapeAnnot m_selectedShapeSnapshot{};
-    int m_shapeDragHandle = -1; // -1=none, 0=move body, 1..8=box handles, 10=p0, 11=p1
+    int m_shapeDragHandle = -1; // -1=none, 0=move body, 1..8=box handles, 10=p0, 11=p1, 20..22=triangle vertices
     float m_shapeDragStartXPt = 0, m_shapeDragStartYPt = 0;
     ::brink::ShapeAnnot m_shapeDragOrig{};
     winrt::Microsoft::UI::Xaml::Controls::Border m_shapeMiniBar{ nullptr };
+
+    // Selected individual ink stroke move/resize/recolor state
+    uint64_t m_selectedStrokeId = 0;
+    ::brink::InkStroke m_selectedStrokeSnapshot{};
+    int m_strokeDragHandle = -1; // -1=none, 0=move body, 1=TL, 2=TR, 3=BR, 4=BL
+    float m_strokeDragStartXPt = 0, m_strokeDragStartYPt = 0;
+    ::brink::InkStroke m_strokeDragOrig{};
+    winrt::Microsoft::UI::Xaml::Controls::Border m_strokeMiniBar{ nullptr };
+
     bool m_cursorIsHand = false, m_cursorIsSizeWE = false;
 
-    // Resizable sidebar & split-screen splitter drag state
+    // Resizable sidebar, OCR & split-screen state
     double m_sidebarWidth = 296.0;
     bool m_resizingSidebar = false;
     double m_sidebarResizeStartX = 0.0, m_sidebarResizeStartW = 296.0;
     bool m_ocrActive = false;
-    bool m_splitOpen = false, m_splitCanvasReady = false, m_splitRenderScheduled = false, m_splitSyncScroll = false;
-    bool m_resizingSplit = false;
-    double m_splitRatio = 0.5, m_splitDragStartX = 0.0, m_splitDragStartRatio = 0.5;
+    std::function<void()> m_ocrSelectAllFn, m_ocrCopySelectedFn;
+
+    bool m_splitOpen = false, m_splitCanvasReady = false, m_splitRenderScheduled = false;
+    bool m_splitSyncScroll = false, m_splitFocused = false, m_splitHorizontal = false, m_syncingSplitScroll = false;
+    bool m_resizingSplit = false, m_splitMiddlePanning = false;
+    double m_splitRatio = 0.5, m_splitDragStartPos = 0.0, m_splitDragStartRatio = 0.5;
+    double m_splitMiddleLastX = 0.0, m_splitMiddleLastY = 0.0;
     std::wstring m_splitFilePath;
     uint64_t m_splitDocId = 0;
+    uint32_t m_splitPendingInitialPage = 0;
+    ::brink::DocumentMetadata m_splitMetadata{};
+    ::brink::LayoutOptions m_splitLayout{};
+    ::brink::ZoomFitMode m_splitZoomFitMode = ::brink::ZoomFitMode::FitWidth;
     std::unique_ptr<::brink::DocumentWorker> m_splitWorker;
     std::unique_ptr<::brink::GraphicsDevice> m_splitGraphics;
     std::unique_ptr<::brink::TileRenderer> m_splitRenderer;
     std::unique_ptr<::brink::ViewportController> m_splitViewport;
     winrt::Microsoft::UI::Xaml::Controls::Grid m_splitRoot{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::Border m_splitHeader{ nullptr }, m_splitFocusStrip{ nullptr };
     winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel m_splitCanvas{ nullptr };
     winrt::Microsoft::UI::Xaml::Controls::TextBlock m_splitTitleText{ nullptr }, m_splitPageText{ nullptr };
     winrt::Microsoft::UI::Xaml::Controls::Primitives::ToggleButton m_splitSyncBtn{ nullptr };
+    winrt::Microsoft::UI::Xaml::Controls::Button m_splitOrientBtn{ nullptr };
 
     // Inline overlay state
     bool m_editingFreeText = false;
@@ -378,7 +421,7 @@ private:
     std::unordered_map<uint32_t, winrt::Microsoft::UI::Xaml::Media::Imaging::SoftwareBitmapSource> m_thumbSources;
 
     // Deferred Organizer handles
-    bool m_organizerLoaded = false, m_organizerReordering = false;
+    bool m_organizerLoaded = false, m_organizerReordering = false, m_organizerOpPending = false, m_organizerBuiltTr = false;
     winrt::Microsoft::UI::Xaml::Controls::Grid m_organizerPanel{ nullptr };
     winrt::Microsoft::UI::Xaml::Controls::GridView m_organizerGrid{ nullptr };
     winrt::Microsoft::UI::Xaml::Controls::TextBlock m_organizerStatusText{ nullptr };
@@ -387,7 +430,7 @@ private:
     std::unordered_map<uint32_t, winrt::Microsoft::UI::Xaml::Controls::Image> m_organizerImages;
     std::vector<uint32_t> m_organizerDragOrderBefore;
 
-    // Read Aloud & Share state
+    // Read Aloud, Share & Native Print state
     bool m_readAloudPlaying = false;
     uint32_t m_readAloudPage = 0;
     size_t m_readAloudSentenceIdx = 0;
@@ -400,6 +443,18 @@ private:
     winrt::event_token m_mediaEndedToken{};
     winrt::event_token m_shareDataRequestedToken{};
     winrt::Windows::ApplicationModel::DataTransfer::DataTransferManager m_shareManager{ nullptr };
+
+    winrt::Windows::Graphics::Printing::PrintManager m_printManager{ nullptr };
+    winrt::event_token m_printTaskRequestedToken{};
+    winrt::Microsoft::UI::Xaml::Printing::PrintDocument m_printDoc{ nullptr };
+    winrt::Windows::Graphics::Printing::IPrintDocumentSource m_printDocSource{ nullptr };
+    std::wstring m_printTitle;
+    ::brink::DocumentWorker* m_printWorker = nullptr;
+    uint64_t m_printDocId = 0;
+    uint32_t m_printPageCount = 0, m_printCurrentPage = 0;
+    std::vector<uint32_t> m_printPageIndices;
+    winrt::Windows::Graphics::Printing::PrintPageDescription m_printPageDesc{};
+    bool m_printFitToPage = true;
 };
 
 } // namespace winrt::brink::implementation

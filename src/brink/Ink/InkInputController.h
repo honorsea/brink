@@ -19,8 +19,18 @@
 namespace brink
 {
 
+struct ForwardedPenEvent
+{
+    enum class Kind : uint8_t { Press = 0, Move, Release, Cancel };
+    Kind kind = Kind::Press;
+    uint32_t pointerId = 0;
+    float xDip = 0.0f, yDip = 0.0f;
+    bool isBarrelButton = false;
+};
+
 // Thread 3: Off-UI-thread independent stylus input into Direct2D ID2D1Ink, shared UI Mouse/Touch
-// drawing/erasing, and GoodNotes-style Hold-to-Snap Auto-Shape (0% idle CPU).
+// drawing/erasing, GoodNotes-style Hold-to-Snap Auto-Shape (0% idle CPU), and transparent stylus
+// forwarding to UI-thread tools (Select/Pan, SmartText Highlighter, Shapes, TextBox, StickyNote).
 class InkInputController
 {
 public:
@@ -28,6 +38,8 @@ public:
     {
         std::function<void()> onStrokeStarted;
         std::function<void()> onAnnotationsChanged;
+        std::function<void()> onFirstStylusAutoMarkup;
+        std::function<void(const ForwardedPenEvent&)> onForwardedPenEvent;
     };
 
     InkInputController() = default;
@@ -42,6 +54,7 @@ public:
 
     void UpdateViewportState(const ViewportState& vp) noexcept;
     void UpdateToolSettings(const InkToolSettings& settings) noexcept;
+    void SetAutoMarkupOnFirstPen(bool enabled) noexcept;
     void SetActiveStore(AnnotationStore* store);
 
     bool HandleUiPointerPressed(winrt::Microsoft::UI::Xaml::UIElement const& rel, winrt::Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args);
@@ -60,6 +73,7 @@ private:
         float anchorXPt = 0.0f, anchorYPt = 0.0f;
         float eraserRadiusPt = 10.0f;
         bool fromPen = false;
+        bool snappedDragStarted = false;
         InkStrokeKind inkKind = InkStrokeKind::Pen;
         InkColor strokeColor{};
         float strokeWidthPt = 2.0f;
@@ -90,6 +104,7 @@ private:
     mutable std::mutex m_sharedMutex;
     ViewportState m_viewportState{};
     InkToolSettings m_settings{};
+    std::atomic<bool> m_autoMarkupOnFirstPen{ false };
 
     winrt::Microsoft::UI::Dispatching::DispatcherQueueController m_inkDispatcherController{ nullptr };
     winrt::Microsoft::UI::Input::InputPointerSource m_inputSource{ nullptr };
@@ -99,6 +114,7 @@ private:
     std::mutex m_gestureMutex;
     ActiveGesture m_penGesture{};
     ActiveGesture m_uiGesture{};
+    uint32_t m_forwardedPenId = 0;
 };
 
 } // namespace brink
